@@ -3926,6 +3926,7 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
     was_on = on;
     if (!on || !riding) return set_aim(false, !on ? "gun mode off" : "not riding");
     run_pad.left_trigger = 0;  // LT aims in gun mode (no left grab); RB stays GrabWorld
+    if (!on_board) run_pad.right_trigger = 0;  // 2026-12-10: off the board RT is Skate's throw / board call: never in gun mode
     const ULONGLONG t = GetTickCount64();
     if (reload_until && t >= reload_until) {  // a started reload finishes even if LT was let go
         reload_until = 0;
@@ -3951,7 +3952,10 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
     // (OB_DropBoard: a full LT pull from not-full, offboard_intentions.rs); while riding nothing changes.
     {
         static int lt_ticks = 0;  // ticks left of the synthetic full LT pull
-        if (g->cfg.gun_drop_board && rb && !aiming && !on_board)
+        // only while the board is in hand (possession 1): a second aim with the board on the ground sent the same
+        // LT pull, which Skate reads as "call the board back" (user 2026-12-10)
+        const bool held = g->life_have && g->life.board_possession == 1u;
+        if (g->cfg.gun_drop_board && rb && !aiming && !on_board && held)
             lt_ticks = 3, LOGI("gun: aim while standing: dropping the board (Skate LT)");
         if (lt_ticks > 0) {
             --lt_ticks;

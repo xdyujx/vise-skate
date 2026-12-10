@@ -82,3 +82,9 @@ void set_radio_item(int i, uint64_t item, SetToggleFn fn);
 bool aim_point(const vise::NativeHandle& ped, float hit[3], float normal[3], float fw[3]);
 
 }  // namespace bake_tool
+
+namespace bake_tool {
+// 2026-12-10 (user): Debug "Mark aimed object" on static map geometry: adds a map-area mark (current size and detail)
+// around `hit` to plugins\skate\bake\marks.json, as "Mark aimed region". Tick only. Returns the mark id (0 = not added).
+int add_map_mark(const float hit[3], const float normal[3], const char* note);
+}  // namespace bake_tool
