@@ -3730,21 +3730,12 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
     if (on != was_on) LOGI("gun mode %s", on ? "ON (RB aim, RB + RT fire)" : "off");
     was_on = on;
     if (!on || !riding) return set_aim(false, !on ? "gun mode off" : "not riding");
-    run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~(kXRShoulder | kXB));  // no GrabWorld / brake
+    run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~kXRShoulder);  // no GrabWorld in gun mode
     const ULONGLONG t = GetTickCount64();
-    if (reload_until && t >= reload_until) {
+    if (reload_until && t >= reload_until) {  // a started reload finishes even if RB was let go
         reload_until = 0;
         clip = clip_max;
         LOGI("gun: reloaded (%d)", clip);
-    }
-    {  // B (without LB: LB + B toggles gun mode) = reload
-        static bool prev_b = false;
-        const bool b = (pad.buttons & kXB) && !(pad.buttons & kXLShoulder);
-        if (b && !prev_b && clip_weapon && !reload_until && clip < clip_max) {
-            reload_until = t + static_cast<ULONGLONG>(g->cfg.gun_reload_ms);
-            LOGI("gun: reload (%d of %d left, %d ms)", clip, clip_max, g->cfg.gun_reload_ms);
-        }
-        prev_b = b;
     }
     const bool rb = (pad.buttons & kXRShoulder) != 0;
     if (rb && !aiming) {
@@ -3765,6 +3756,16 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
     if (!aiming) return;
     run_pad.right_trigger = 0;  // RT fires, no grab
     run_pad.right_x = run_pad.right_y = 0;  // right stick turns GTA's camera, no tricks
+    run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~kXB);  // B reloads while aiming (brake otherwise)
+    {
+        static bool prev_b = false;
+        const bool b = (pad.buttons & kXB) && !(pad.buttons & kXLShoulder);  // LB + B toggles gun mode
+        if (b && !prev_b && clip_weapon && !reload_until && clip < clip_max) {
+            reload_until = t + static_cast<ULONGLONG>(g->cfg.gun_reload_ms);
+            LOGI("gun: reload (%d of %d left, %d ms)", clip, clip_max, g->cfg.gun_reload_ms);
+        }
+        prev_b = b;
+    }
     const ULONGLONG now = GetTickCount64();
     if (pad.right_trigger > 128 && now >= next_shot && !reloading()) {
         next_shot = now + static_cast<ULONGLONG>(g->cfg.gun_interval_ms);
