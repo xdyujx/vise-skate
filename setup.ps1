@@ -102,6 +102,7 @@ $WorldIndexEst = if ($PythonWorldData) { 300 } else { 30 }
 $WorldRailsEst = if ($PythonWorldData) { 900 } else { 120 }
 $WorldBoundsEst = if ($PythonWorldData) { 600 } else { 15 }
 $plan = @(@{ Id = 'deps'; Title = 'Check dependencies'; Est = 5 })
+if (-not $CheckOnly -and -not (Test-Path (Join-Path $Gen 'work\names.txt'))) { $plan += @{ Id = 'names'; Title = 'Archive name list (vicerpf)'; Est = 240 } }
 if (-not $CheckOnly -and $Player) {
     $plan += @{ Id = 'python'; Title = 'Python (portable one if needed)'; Est = 60 }
     if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 900 } }
@@ -228,6 +229,23 @@ try {
     $env:VISE_SKATE_PROGRESS = '1'
     $env:PYTHONUNBUFFERED = '1'
     $GenDir = Join-Path $Repo 'tools\gen'
+
+    # vicerpf (and vise-skate-gen through vicerpf-core) find archive entries by name: our own list in generated\work,
+    # never %LOCALAPPDATA%\vicerpf\names.txt (absent on a new PC; apps can see their own copy of it). Built once, no
+    # network: ViceViewerVI's list (the 'names' download) + the game's own lists (--no-scan: ~4 min, 95 % named).
+    $env:VICERPF_NAMES = Join-Path $Gen 'work\names.txt'
+    if (-not (Test-Path -LiteralPath $env:VICERPF_NAMES) -and (Enter-Step 'names')) {
+        $gz = Get-VsStaged $Repo 'names' $Fetch
+        $txt = Join-Path $Gen 'work\vv-names.txt'
+        New-Item -ItemType Directory -Force -Path (Split-Path $txt) | Out-Null
+        $in = [IO.File]::OpenRead($gz); $out = [IO.File]::Create($txt)
+        try { (New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)).CopyTo($out) } finally { $out.Close(); $in.Close() }
+        Write-VsProgress -1 'vicerpf names build'
+        $rc = Invoke-Native $C.Vicerpf @('--names', "$env:VICERPF_NAMES.tmp", 'names', 'build', $C.GameDir, '--offline', '--no-scan', '--add', $txt)
+        if ($rc -ne 0) { throw "vicerpf names build failed (exit $rc)" }
+        Move-Item -Force -LiteralPath "$env:VICERPF_NAMES.tmp" -Destination $env:VICERPF_NAMES
+        End-VsStep done "$((Get-Item -LiteralPath $env:VICERPF_NAMES).Length) bytes"
+    }
 
     function Invoke-Gen([string]$id, [string[]]$outputs, [string]$script, [string[]]$genArgs) {
         if (-not (Enter-Step $id)) { return }

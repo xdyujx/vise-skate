@@ -83,6 +83,22 @@
       "bundle": true
     },
     {
+      "id": "names",
+      "name": "ViceViewerVI public name list (names.txt.gz)",
+      "what": "A list of GTA VI archive file names, collected by the ViceViewerVI project.",
+      "why": "vicerpf finds files in the game's archives by name; with this list setup's names step names 95 % of the entries (the game alone gives 55 %, not enough for the world data).",
+      "licence": "MIT (ViceViewerVI)",
+      "project": "https://github.com/rpfexplorer/ViceViewerVI",
+      "version": "17fe800",
+      "versionUrl": "https://github.com/rpfexplorer/ViceViewerVI/tree/17fe80068866f52c231811d343f04b64ed1c5d6b",
+      "url": "https://raw.githubusercontent.com/rpfexplorer/ViceViewerVI/17fe80068866f52c231811d343f04b64ed1c5d6b/src/names.txt.gz",
+      "file": "vv-names.txt.gz",
+      "size": 3717089,
+      "sha256": "333bf4e57143f091df404005feb8245fa924e752bdcd3342a1433a66d40f8f28",
+      "modes": ["Player", "Dev"],
+      "bundle": false
+    },
+    {
       "id": "vicerpf-core",
       "info": true,
       "name": "vicerpf-core (cargo git dependency)",

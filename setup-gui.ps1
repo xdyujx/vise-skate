@@ -1194,7 +1194,8 @@ function Get-GenDir { $g = $S.Rows.GeneratedDir.Box.Text.Trim(); if ($g) { $g } 
 function Get-NeededDownloads {
     $player = $S.Mode -eq 'Player'
     $sd = if ($player) { [bool]$U.PlSkate.IsChecked } else { [bool]$U.OptSkateData.IsChecked }
-    $ids = @()
+    # vicerpf's name list: built once into <generated>\work\names.txt (setup's names step) from this download
+    $ids = @(if (-not (Test-Path (Join-Path (Get-GenDir) 'work\names.txt'))) { 'names' })
     if ($sd -and -not $S.Rows.SkateDonorDir.Box.Text.Trim()) { $ids += 'donor' }
     $xmaBuilt = Test-Path (Join-Path (Get-GenDir) 'work\skate-xma\target\release\skate-xma.exe')
     if (-not $player -and $sd -and -not $S.Rows.SkateXma.Box.Text.Trim() -and (-not $xmaBuilt -or $U.OptForce.IsChecked)) { $ids += 'sk8v' }
