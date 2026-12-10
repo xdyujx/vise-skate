@@ -3645,8 +3645,8 @@ void stance_tick() {
     LOGI("Skate stance: %s (sv_set_stance(%d) -> %u)", want ? "goofy" : "regular", want, ret);
 }
 
-// 2026-12-10 (user): gun mode (LB + B on the main card page). While riding with a weapon in hand: RB held = aim
-// (GTA's gameplay camera, right stick turns it), RB + RT = fire script bullets toward the screen centre. RB never
+// 2026-12-10 (user): gun mode (LB + B on the main card page). While riding with a weapon in hand: LT held = aim
+// (GTA's gameplay camera, right stick turns it), LT + RT = fire script bullets toward the screen centre. LT never
 // reaches Skate in gun mode; RT and the right stick don't while aiming. Brain: world/skate/notes/
 // 2026-12-10-shooting-while-skating.md (step 1: the Skate pose is untouched, no ammo used).
 namespace gun {
@@ -3665,6 +3665,8 @@ uint32_t shots = 0;
 uint32_t clip_weapon = 0;
 int clip = 0, clip_max = 0;
 ULONGLONG reload_until = 0;
+bool aim_started = false;  // set when an aim starts (the camera drift check resets)
+constexpr uint64_t GAMEPLAY_CAM_COORD = 0xF467A691A6ACDFDFull;  // CAMERA::GET_GAMEPLAY_CAM_COORD -> v3 [name]
 bool reloading() { return reload_until && GetTickCount64() < reload_until; }
 
 void load_clip(const vise::NativeHandle& ped) {
@@ -3682,6 +3684,7 @@ void load_clip(const vise::NativeHandle& ped) {
 void set_aim(bool on, const char* why) {
     if (aiming == on) return;
     aiming = on;
+    aim_started = on;
     camera::g_yield.store(on);
     controls::set_look_passthrough(on);
     LOGI("gun: aim %s (%s, weapon 0x%08X, %u shots so far)", on ? "ON" : "off", why, weapon, shots);
@@ -3743,17 +3746,17 @@ void force_aim() {
 void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
     static bool was_on = false;
     const bool on = camera::g_gun.load();
-    if (on != was_on) LOGI("gun mode %s", on ? "ON (RB aim, RB + RT fire)" : "off");
+    if (on != was_on) LOGI("gun mode %s", on ? "ON (LT aim, RT fire)" : "off");
     was_on = on;
     if (!on || !riding) return set_aim(false, !on ? "gun mode off" : "not riding");
-    run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~kXRShoulder);  // no GrabWorld in gun mode
+    run_pad.left_trigger = 0;  // LT aims in gun mode (no left grab); RB stays GrabWorld
     const ULONGLONG t = GetTickCount64();
-    if (reload_until && t >= reload_until) {  // a started reload finishes even if RB was let go
+    if (reload_until && t >= reload_until) {  // a started reload finishes even if LT was let go
         reload_until = 0;
         clip = clip_max;
         LOGI("gun: reloaded (%d)", clip);
     }
-    const bool rb = (pad.buttons & kXRShoulder) != 0;
+    const bool rb = pad.left_trigger > 128;  // LT held = aim (named rb from the RB version)
     if (rb && !aiming) {
         vise::NativeCall w;
         w.push_handle(player_ped());
@@ -3762,13 +3765,13 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
             static ULONGLONG next_warn = 0;
             if (GetTickCount64() >= next_warn) {
                 next_warn = GetTickCount64() + 3000;
-                LOGI("gun: RB held but no weapon in hand (0x%08X): equip one on foot before skating", weapon);
+                LOGI("gun: LT held but no weapon in hand (0x%08X): equip one on foot before skating", weapon);
             }
             return;
         }
     }
     if (rb && !aiming) load_clip(player_ped());
-    set_aim(rb, rb ? "RB held" : "RB released");
+    set_aim(rb, rb ? "LT held" : "LT released");
     if (!aiming) return;
     run_pad.right_trigger = 0;  // RT fires, no grab
     run_pad.right_x = run_pad.right_y = 0;  // right stick turns GTA's camera, no tricks
@@ -3784,16 +3787,33 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
     }
     const ULONGLONG now = GetTickCount64();
     const bool rt = pad.right_trigger > 128;
-    force_aim();  // GTA's reticle
-    if (rt && now >= next_shot && !reloading()) {
-        next_shot = now + static_cast<ULONGLONG>(g->cfg.gun_interval_ms);
-        if (clip <= 0) {
-            static ULONGLONG next_hint = 0;
-            if (now >= next_hint) next_hint = now + 3000, LOGI("gun: clip empty: press B to reload");
-            return;
+    // 2026-12-10 (user): GTA's camera was left behind the rider after a few aims (forced aim suspected). Once a second:
+    // gameplay camera to ped distance; past 12 m the forced aim stops for the rest of this aim, to test that.
+    static bool no_force = false;
+    static ULONGLONG next_drift = 0;
+    if (aim_started) no_force = false, next_drift = now + 1000, aim_started = false;
+    if (now >= next_drift) {
+        next_drift = now + 1000;
+        vise::NativeCall c;
+        if (nat(GAMEPLAY_CAM_COORD, c, "GET_GAMEPLAY_CAM_COORD")) {
+            const vise::Vec3 cp = c.return_vec3(0), pp = coords(player_ped());
+            const float d = std::sqrt((cp.x - pp.x) * (cp.x - pp.x) + (cp.y - pp.y) * (cp.y - pp.y) + (cp.z - pp.z) * (cp.z - pp.z));
+            LOGI("gun: GTA camera %.1f m from the rider%s", d, no_force ? " (forced aim off)" : "");
+            if (d > 12.0f && !no_force) {
+                no_force = true;
+                LOGW("gun: GTA camera left behind (%.1f m): forced aim (reticle) off for this aim", d);
+            }
         }
+    }
+    if (!no_force) force_aim();  // GTA's reticle
+    if (rt && now >= next_shot && !reloading() && clip > 0) {
+        next_shot = now + static_cast<ULONGLONG>(g->cfg.gun_interval_ms);
         --clip;
         fire(player_ped());
+        if (clip == 0) {  // GTA reloads an empty gun by itself; so do we
+            reload_until = now + static_cast<ULONGLONG>(g->cfg.gun_reload_ms);
+            LOGI("gun: clip empty: reloading (%d ms)", g->cfg.gun_reload_ms);
+        }
     }
 }
 }  // namespace gun

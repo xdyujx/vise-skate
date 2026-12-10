@@ -463,7 +463,7 @@ TickOut tick(const TickIn& in) {
             if (sl.action == Action::stance)
                 std::snprintf(r.text, sizeof(r.text), "Stance: %s", camera::g_goofy.load() ? "Goofy" : "Regular");
             if (sl.action == Action::gun)
-                std::snprintf(r.text, sizeof(r.text), "Gun: %s", camera::g_gun.load() ? "On (RB aim, RT fire)" : "Off");
+                std::snprintf(r.text, sizeof(r.text), "Gun: %s", camera::g_gun.load() ? "On (LT aim, RT fire)" : "Off");
             const bool boost = sl.action == Action::speed_boost || sl.action == Action::jump_boost;
             if (boost) {
                 const bool speed = sl.action == Action::speed_boost;
