@@ -737,6 +737,9 @@ struct Layout {
     // (the window also holds the side card: side_x .. side_x + side_w, bottom-aligned, side_h tall)
     int row0 = 0, nvis = -1;
     float main_w = 0, side_x = 0, side_w = 0, side_h = 0;
+    // 2026-12-10 (user): shortcut-only pages (no list rows) that don't fit flow into 2 columns of col_n rows (no scroll)
+    int cols = 1, col_n = 0;
+    float col_w = 0;
 };
 
 // 2026-12-09 padmenu: text width of a tab label with the current font (0 when it can't be measured)
@@ -823,12 +826,20 @@ Layout measure(Gdi& g, const Frame& f, float s) {
             const float total = std::round(S().editor_h.load() * s);
             L.body_h = std::max(total - L.bar_h, L.thumb > 0.0f ? L.thumb + 2 * std::round(5 * s) : L.slot - L.bar_h);
             const int fit = std::max(1, static_cast<int>((L.body_h - 2 * L.pad) / L.rowh));
-            L.nvis = std::min<int>(fit, f.nrows);
+            bool list = false;
+            for (int i = 0; i < f.nrows; ++i) list = list || f.rows[i].arm == kItem;
+            if (!list && !f.ed && f.nrows > fit) {  // 2026-12-10 (user): shortcut hints side by side, no scrolling
+                L.cols = 2;
+                L.col_n = (f.nrows + 1) / 2;
+                L.col_w = std::ceil(L.pad + L.glyph + L.gap + tw + 2 * s);
+            }
+            L.nvis = std::min<int>(fit, L.cols == 2 ? L.col_n : f.nrows);
             const int hl = f.highlight >= 0 ? f.highlight : 0;
-            L.row0 = std::clamp(hl - L.nvis / 2, 0, std::max(0, f.nrows - L.nvis));
+            L.row0 = L.cols == 2 ? 0 : std::clamp(hl - L.nvis / 2, 0, std::max(0, f.nrows - L.nvis));
             L.rows_y = std::round((L.body_h - L.rowh * std::max(1, L.nvis)) * 0.5f);
-            const float sb = L.nvis < f.nrows ? std::round(6 * s) : 0.0f;
-            L.main_w = L.slot + panel_w + sb;
+            const float sb = L.cols == 1 && L.nvis < f.nrows ? std::round(6 * s) : 0.0f;
+            const int pw2 = L.cols == 2 ? std::max(panel_w, static_cast<int>(std::ceil(2 * L.col_w + L.pad))) : panel_w;
+            L.main_w = L.slot + pw2 + sb;
             L.h = static_cast<int>(L.body_h + L.bar_h);
             L.tab_y = L.body_h + 4 * s;
             // the side card: status / face rows / hints, bottom-aligned with the main card, at most its height
@@ -980,11 +991,15 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
     } else {
         cv.rrect(0.5f, 0.5f, L.w - 0.5f, L.h - 0.5f, 7 * s, kPanel, 0.72f);
     }
-    const float px0 = L.ox, pw = (L.main_w > 0 ? L.main_w : L.w) - L.ox;  // the panel's left edge / width
-    const float text_x = px0 + L.pad + L.glyph + L.gap;
-    const int row0 = L.row0, row1 = L.nvis >= 0 ? L.row0 + L.nvis : f.nrows;  // 2026-12-09 forge2: scrolled window
+    const float sb_x0 = L.ox, sb_w = (L.main_w > 0 ? L.main_w : L.w) - L.ox;  // the panel's left edge / width
+    const int row0 = L.row0, row1 = L.cols == 2 ? f.nrows : L.nvis >= 0 ? L.row0 + L.nvis : f.nrows;  // forge2: scroll
     for (int i = row0; i < row1 && i < f.nrows; ++i) {
-        const float y0 = L.rows_y + L.rowh * (i - row0), cy = y0 + L.rowh * 0.5f;
+        // 2026-12-10 (user): 2 columns: row i goes to column i / col_n, line i % col_n
+        const int col = L.cols == 2 ? i / L.col_n : 0, line = L.cols == 2 ? i % L.col_n : i - row0;
+        if (L.cols == 2 && line >= L.nvis) continue;
+        const float px0 = L.ox + col * L.col_w, pw = L.cols == 2 ? L.col_w : (L.main_w > 0 ? L.main_w : L.w) - L.ox;
+        const float text_x = px0 + L.pad + L.glyph + L.gap;
+        const float y0 = L.rows_y + L.rowh * line, cy = y0 + L.rowh * 0.5f;
         const bool hl = i == f.highlight, fl = i == f.flash_row;
         if (hl || fl) cv.rrect(px0 + L.pad * 0.5f, y0 + s, px0 + pw - L.pad * 0.5f, y0 + L.rowh - s, 4 * s, kBand, 0.85f);
         const Rgb own = fl ? (f.flash_bad ? kBad : kGood) : hl ? kAccent : kArmOwn;
@@ -1024,20 +1039,20 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
         const std::wstring t = widen(f.rows[i].text);
         TextOutW(g.mask_dc, static_cast<int>(std::lround(tx)), ty, t.c_str(), static_cast<int>(t.size()));
         if (f.rows[i].bar >= 0.0f && i != f.progress_row) {  // 2026-12-09 quickmenu: slot bar (cooldown / armed)
-            const float by0 = y0 + L.rowh - 4.5f * s, by1 = by0 + 2.5f * s, bx0 = text_x, bx1 = L.w - L.pad;
+            const float by0 = y0 + L.rowh - 4.5f * s, by1 = by0 + 2.5f * s, bx0 = text_x, bx1 = L.cols == 2 ? px0 + pw - L.pad : L.w - L.pad;
             cv.rrect(bx0, by0, bx1, by1, 1.2f * s, kTrack, 0.9f);
             const float p = std::clamp(f.rows[i].bar, 0.0f, 1.0f);
             if (p > 0.0f) cv.rrect(bx0, by0, bx0 + (bx1 - bx0) * p, by1, 1.2f * s, f.rows[i].dim ? kArmOff : kGood, 1.0f);
         }
         if (i == f.progress_row) {
-            const float by0 = y0 + L.rowh - 4.5f * s, by1 = by0 + 2.5f * s, bx0 = text_x, bx1 = L.w - L.pad;
+            const float by0 = y0 + L.rowh - 4.5f * s, by1 = by0 + 2.5f * s, bx0 = text_x, bx1 = L.cols == 2 ? px0 + pw - L.pad : L.w - L.pad;
             cv.rrect(bx0, by0, bx1, by1, 1.2f * s, kTrack, 0.9f);
             const float p = std::clamp(f.progress, 0.0f, 1.0f);
             if (p > 0.0f) cv.rrect(bx0, by0, bx0 + (bx1 - bx0) * p, by1, 1.2f * s, p >= 1.0f ? kGood : kAccent, 1.0f);
         }
     }
-    if (L.nvis >= 0 && L.nvis < f.nrows) {  // 2026-12-09 forge2: scroll bar (track + thumb) on the panel's right
-        const float x1 = px0 + pw - 3 * s, x0 = x1 - 3 * s, t0 = L.rows_y + 2 * s, t1 = L.rows_y + L.rowh * L.nvis - 2 * s;
+    if (L.cols == 1 && L.nvis >= 0 && L.nvis < f.nrows) {  // 2026-12-09 forge2: scroll bar (track + thumb) on the panel's right
+        const float x1 = sb_x0 + sb_w - 3 * s, x0 = x1 - 3 * s, t0 = L.rows_y + 2 * s, t1 = L.rows_y + L.rowh * L.nvis - 2 * s;
         cv.rrect(x0, t0, x1, t1, 1.5f * s, kTrack, 0.8f);
         const float u0 = static_cast<float>(L.row0) / f.nrows, u1 = static_cast<float>(L.row0 + L.nvis) / f.nrows;
         cv.rrect(x0, t0 + (t1 - t0) * u0, x1, t0 + (t1 - t0) * u1, 1.5f * s, kArmOwn, 1.0f);
