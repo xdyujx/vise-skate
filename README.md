@@ -6,6 +6,19 @@ vendored with our GTA VI changes in [`runtime/`](runtime/) and built by `setup.p
 ride Skate 3's physics, tricks, grinds, bails and sounds on GTA VI's streets, with the game's own collision (the world cache), cars and
 pedestrians as obstacles.
 
+## Quick start (players)
+
+You need GTA VI (Xbox Series 1.0.2.1) on larp with [VISE](https://github.com/letilav0/VISE) installed, and Skate 3 for
+Xbox 360 as an ISO (`Skate3.iso`, a dump of your own disc).
+
+1. Download the zip from the **[latest release](https://github.com/xdyujx/vise-skate/releases/latest)** and unzip it.
+2. Double-click **Setup.cmd** and follow the wizard (15-25 minutes the first time).
+3. Start the game and hold **LB** for the skate card.
+
+Everything below is for developers building from source.
+
+---
+
 **Experimental** (version 0.10.0-exp). Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
 through the larp launcher, with VISE installed.
 

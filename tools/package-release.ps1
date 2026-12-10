@@ -2,7 +2,8 @@
 #
 #   .\tools\package-release.ps1 [-Version 0.1.0] [-SkateXma <skate-xma.exe>] [-Vicerpf <vicerpf.exe>] [-OutDir build\release]
 #
-# Layout of the zip (what 'Setup - Player.cmd' expects):
+# Layout of the zip: at the root only Setup.cmd (starts files\setup-gui.ps1 -Mode Player) and README.md
+# (docs\README-player.md); everything below is in files\:
 #   bin\vise-skate.asi, bin\SkateVRuntime.dll, bin\xex_image.exe, bin\skate-xma.exe   prebuilt (no compilers needed)
 #   bin\vicerpf.exe + licenses\vicerpf\LICENSE                                       optional (vicerpf is MIT)
 #   vise-skate.ini, Setup - Player.cmd, setup-gui.ps1, setup.ps1, install.ps1, setup.config.example.ps1
@@ -109,8 +110,11 @@ if (-not $lgpl) { $lgpl = Join-Path (Split-Path (Split-Path (Split-Path (Split-P
 if (-not $lgpl) { Stop-Package 'the LGPL licence text of skate-xma was not found next to its source (COPYING.LESSER / COPYING / LICENSE): it must ship with skate-xma.exe' }
 
 if (-not $Version) { $Version = (Get-Date -Format 'yyyy.MM.dd') }
-$stage = Join-Path $OutDir "vise-skate-$Version"
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+# The zip's root holds only Setup.cmd and README.md (what players open); everything else is the usual tree in files\,
+# where the scripts find it relative to themselves.
+$root = Join-Path $OutDir "vise-skate-$Version"
+if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+$stage = Join-Path $root 'files'
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 function Copy-In([string]$src, [string]$rel) {
     $dst = Join-Path $stage $rel
@@ -134,13 +138,18 @@ $genTool = Join-Path $Repo 'tools\vise-skate-gen\target\release\vise-skate-gen.e
 if (-not (Test-Path -LiteralPath $genTool)) { Stop-Package "$genTool not built (cargo build --release --locked in tools\vise-skate-gen)" }
 Copy-In $genTool 'bin\vise-skate-gen.exe'
 Copy-In (Join-Path $Repo 'tools\vise-skate-gen\THIRD_PARTY_NOTICES.md') 'licenses\vise-skate-gen\THIRD_PARTY_NOTICES.md'
-foreach ($f in 'vise-skate.ini', 'Setup - Player.cmd', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'downloads.json', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
+foreach ($f in 'vise-skate.ini', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'downloads.json', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
     Copy-In (Join-Path $Repo $f) $f
 }
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'tools') -Filter *.ps1) { if ($f.Name -ne 'package-release.ps1') { Copy-In $f.FullName "tools\$($f.Name)" } }
 # tools\gen\*.py (the Python references) stay out: players run bin\vise-skate-gen.exe; developers clone the repo
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'tools\skate3') -File | Where-Object { $_.Extension -in '.py', '.json' }) { Copy-In $f.FullName "tools\skate3\$($f.Name)" }
-Copy-In (Join-Path $Repo 'docs\README-player.md') 'README-player.md'
+Copy-Item -LiteralPath (Join-Path $Repo 'docs\README-player.md') -Destination (Join-Path $root 'README.md')
+Set-Content -LiteralPath (Join-Path $root 'Setup.cmd') -Encoding ascii -Value @(
+    '@echo off'
+    'rem vise-skate setup: double-click it (the wizard; the files it uses are in files\).'
+    'start "" powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0files\setup-gui.ps1" -Mode Player %*'
+)
 Copy-In $lgpl 'licenses\skate-xma\COPYING.LESSER'
 $srcNote = if ($xmaSrc) { "$($xmaSrc.url) @ $($xmaSrc.commit), folder rust/skate-xma" } else { 'see tools\skate3\upstreams.lock.json' }
 Set-Content -LiteralPath (Join-Path $stage 'licenses\skate-xma\SOURCE.txt') -Encoding ascii -Value @(
@@ -178,12 +187,18 @@ foreach ($it in @(Get-VsDownloads $Repo | Where-Object { $_.bundle })) {
 }
 
 # a last guard: nothing game-derived in the staged tree
-$bad = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
+$bad = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
     $_.Extension -in '.zdr', '.zft', '.ydr', '.rpf', '.zbn', '.skwc', '.svwc', '.glb', '.xex', '.iso', '.bin' -or
     $_.Name -like '*_data.hpp' -or $_.Name -in 'board_models.json', 'ramp_models.json', 'park_assets.json' -or $_.Extension -eq '.png' })
 if ($bad) { Stop-Package "game-derived files in the package: $($bad.FullName -join ', ')" }
 
-$zip = "$stage.zip"
+$zip = "$root.zip"
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+# entry paths with '/', which every unzip tool reads (5.1's Compress-Archive and .NET Framework's ZipFile write '\')
+$za = [IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File) {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $f.FullName.Substring($root.Length + 1).Replace('\', '/'), 'Optimal')
+    }
+} finally { $za.Dispose() }
 Write-Host "package-release: $zip ($([math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green
