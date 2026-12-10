@@ -378,7 +378,7 @@ try {
         if (Test-Path $censusExe) {
             Invoke-Gen 'gen-parkrails' @((Join-Path $data 'park_rails.bin'), (Join-Path $data 'park_assets.json')) 'gen_skate_park_rails.py' @()
         } elseif (Enter-Step 'gen-parkrails') {
-            End-VsStep skip "no $censusExe: the park gets no extra rails (the plugin runs without park_rails.bin)"
+            End-VsStep skip "no ${censusExe}: the park gets no extra rails (the plugin runs without park_rails.bin)"
         }
 
         if ($WorldData) {
