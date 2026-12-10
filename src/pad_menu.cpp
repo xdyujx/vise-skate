@@ -5,6 +5,7 @@
 #include "aim_mark.hpp"  // 2026-12-09 dynobj: Review page cursor rows + mark as solid
 #include "board.hpp"
 #include "auto_coll.hpp"
+#include "camera.hpp"  // 2026-12-10: camera::g_type (Low / High row)
 #include "collision_view.hpp"
 #include "bonewatch.hpp"
 #include "garments.hpp"
@@ -64,6 +65,7 @@ enum class Kind : uint8_t {
     dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
     dbg_auto,       // 2026-12-09 (user): auto collision switch (auto_coll.hpp)
     dbg_coll,       // 2026-12-09 (user): arg = diagcoll::Which (auto_coll.hpp)
+    cam_type,       // 2026-12-10 (user): Skate 3 camera Low / High (camera::g_type)
     dbg_wcache,
     dbg_bw_skel,
     dbg_bw_frame,
@@ -271,6 +273,7 @@ void build(List& l, int page, int level, bool view_on) {
             // 2026-12-10 (user): first row, A cycles Auto -> On -> Off (diagcoll::g_body)
             add(l, Kind::dbg_coll, diagcoll::kBody, -1, "Skater body collision: %s",
                 diagcoll::body_mode_name(diagcoll::g_body.load()));
+            add(l, Kind::cam_type, 0, -1, "Camera: %s", camera::g_type.load() ? "High" : "Low");
             add(l, Kind::dbg_view, 0, view_on ? 1 : 0, "Show Skate collision");
             {  // 2026-12-09 debuglegend: one row per view layer; its check box is the layer's colour (legend)
                 // 2026-12-09 (user): world split into pre-generated (light blue) and auto-generated (deep orange)
@@ -433,6 +436,13 @@ Host activate(const Item& it, bool view_on) {
             diagcoll::g_on[it.arg].store(on);
             logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], on ? "on" : "off");
             flash("%s %s", names[it.arg], on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::cam_type: {  // 2026-12-10 (user): atomic only; plugin_entry's tick sends it and logs the readback
+            const int t = camera::g_type.load() ? 0 : 1;
+            camera::g_type.store(t);
+            logf(VISE_LOG_INFO, "Debug: camera -> %s", t ? "High" : "Low");
+            flash("Camera: %s", t ? "High" : "Low");
             return Host::none;
         }
         case Kind::dbg_hulk: {  // 2026-12-09 nativebump: atomic + env var only; reactions' tick acts

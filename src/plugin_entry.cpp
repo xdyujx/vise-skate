@@ -347,6 +347,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
         const std::string bc = ini_str(path, "body_collision", "auto");
         diagcoll::g_body.store(bc == "on" ? diagcoll::kBodyOn : bc == "off" ? diagcoll::kBodyOff : diagcoll::kBodyAuto);
     }
+    camera::g_type.store(ini_str(path, "camera_type", "high") == "low" ? 0 : 1);  // 2026-12-10 (user)
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3607,6 +3608,21 @@ void world_coll_tick() {
          ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }
 
+// 2026-12-10 (user): Skate 3 camera Low / High (camera::g_type) -> sv_set_camera_type when it changes
+void cam_type_tick() {
+    static int sent = 1;  // the runtime's default (High)
+    Runtime& r = g->run;
+    const int want = camera::g_type.load();
+    if (!r.live() || want == sent) return;
+    sent = want;
+    auto fn = reinterpret_cast<SvSetCameraTypeFn>(GetProcAddress(r.mod, "sv_set_camera_type"));
+    if (!fn) return LOGW("camera type: no sv_set_camera_type export (older runtime)");
+    uint32_t ret = 0;
+    auto f = [&] { ret = fn(r.rt, static_cast<uint32_t>(want)); };
+    if (!guarded(f)) return runtime_fault("sv_set_camera_type");
+    LOGI("Skate camera: %s (sv_set_camera_type(%d) -> %u)", want ? "High" : "Low", want, ret);
+}
+
 namespace nhv {
 // CAMERA::GET_FINAL_RENDERED_CAM_COORD / _ROT / _FOV (profiles/natives.1.0.2.1.json, RVAs 0x03CD2F10 / 0x03CD3090 /
 // 0x03CD2FD0); ROT(i32 order) in radians like GET_GAMEPLAY_CAM_ROT(2) [vise-menu]; FOV unit read at run time
@@ -4687,6 +4703,7 @@ void tick_body() {
             live && (p.skate != SkateState::off || p.cfg.auto_sample || p.guard.wait || bail::active());  // 2026-12-09 bail handoff: + bail
         rt_verbose_tick();  // 0.8.0: debug toggle (default off)
         world_coll_tick();  // 2026-12-09 (user): Debug body / deck collision switches
+        cam_type_tick();    // 2026-12-10 (user): camera Low / High
         push_poll();  // 2026-12-09 clearfast: a push whose clearance ran on the job thread
         if (r & kRBake) bake::request_bake();
         if (r & kRBakeClear) bake::request_clear();

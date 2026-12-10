@@ -20,9 +20,14 @@
 
 #include <skatev_runtime.h>
 
+#include <atomic>
 #include <string>
 
 namespace camera {
+
+// 2026-12-10 (user): Skate 3's camera angle, 0 Low / 1 High (the runtime's default), ini camera_type=low|high; the
+// menu sets it, plugin_entry's tick sends it with sv_set_camera_type.
+inline std::atomic<int> g_type{1};
 
 // Plugin entry (no natives): reads the ini camera* keys.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
