@@ -274,7 +274,8 @@ struct Config {
     bool gun_upper_gta = true;  // 2026-12-10 experiment: GTA arms / head + forced aim while aiming
     bool gun_native_fire = true;  // 2026-12-10: _SHOOT_TRIGGER_AT_COORDS (the gun's own fire) instead of script bullets
     bool gun_force_aim = true;      // 2026-12-10 experiment: _SET_PED_FORCE_AIM(ped, 1) every tick while aiming
-    int gun_free_controls = 2;      // 2026-12-10 experiment: GTA actions while aiming: 0 disabled, 1 all enabled, 2 alternate per aim
+    int gun_free_controls = 0;      // 2026-12-10 experiment: GTA actions while aiming: 0 disabled, 1 all enabled, 2 alternate per aim (no effect seen 13:33)
+    bool gun_matrix_place = true;   // 2026-12-10: move the ped by its matrix while aiming (the teleport natives end the gun task)
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -360,7 +361,8 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_upper_gta = ini_num(path, "gun_upper_gta", 1) != 0;
     c.gun_native_fire = ini_num(path, "gun_native_fire", 1) != 0;
     c.gun_force_aim = ini_num(path, "gun_force_aim", 1) != 0;
-    c.gun_free_controls = std::clamp(static_cast<int>(ini_num(path, "gun_free_controls", 2)), 0, 2);
+    c.gun_free_controls = std::clamp(static_cast<int>(ini_num(path, "gun_free_controls", 0)), 0, 2);
+    c.gun_matrix_place = ini_num(path, "gun_matrix_place", 1) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3708,8 +3710,9 @@ void set_aim(bool on, const char* why) {
         static uint32_t aims = 0;
         const int m = g->cfg.gun_free_controls;
         g_gun_free.store(on && (m == 1 || (m == 2 && (aims++ & 1))));
-        if (on) LOGI("gun: this aim: GTA actions %s, _SET_PED_FORCE_AIM %s", g_gun_free.load() ? "ALL ENABLED" : "disabled (skate set)",
-                     g->cfg.gun_force_aim ? "every tick" : "off");
+        ainj::set_aim_hold(on && g->cfg.gun_matrix_place);
+        if (on) LOGI("gun: this aim: GTA actions %s, _SET_PED_FORCE_AIM %s, ped moved by %s", g_gun_free.load() ? "ALL ENABLED" : "disabled (skate set)",
+                     g->cfg.gun_force_aim ? "every tick" : "off", g->cfg.gun_matrix_place ? "its matrix (no teleport natives)" : "the teleport natives");
         if (!on && g->cfg.gun_force_aim) {
             vise::NativeCall c;
             c.push_handle(player_ped());

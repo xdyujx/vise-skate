@@ -53,5 +53,6 @@ void VISE_CALL menu_hook_place_toggle(void*, int32_t on);
 void VISE_CALL menu_matrix_place_toggle(void*, int32_t on);
 bool hook_place_on();
 bool matrix_place_on();
+void set_aim_hold(bool on);  // 2026-12-10: matrix placement (no teleport natives) while the gun aims
 
 }  // namespace ainj

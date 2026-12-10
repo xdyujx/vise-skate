@@ -54,7 +54,7 @@ struct State {
     float hook_lead = 1.0f, hook_lead_max_ms = 60.0f, hook_max_m = 1.5f, hook_phase = 0.5f;
     uint32_t native_ms = 500;
     float mtx_max_m = 3.0f, min_speed = 1.0f;
-    std::atomic<int> hook_on{0}, mtx_on{0};
+    std::atomic<int> hook_on{0}, mtx_on{0}, aim_hold{0};  // aim_hold: 2026-12-10 gun aim, matrix placement with no timed resync
     // ride state
     bool riding = false, have_prev = false;
     vise::Vec3 prev{};
@@ -298,8 +298,10 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
         }
     }
     s.mtx_wrote_last = false;
-    if (s.mtx_on.load(std::memory_order_relaxed) && !s.mtx_dead && !secmo_owns && have_ent) {
-        const bool resync = !s.mtx_verified || s.last_native_ms == 0 || (s.native_ms && now_ms - s.last_native_ms >= s.native_ms);
+    const bool aim = s.aim_hold.load(std::memory_order_relaxed) != 0;
+    if ((aim || s.mtx_on.load(std::memory_order_relaxed)) && !s.mtx_dead && !secmo_owns && have_ent) {
+        // while aiming no timed resync: the teleport natives end GTA's gun task 0x152 (2026-12-10 log)
+        const bool resync = !s.mtx_verified || s.last_native_ms == 0 || (!aim && s.native_ms && now_ms - s.last_native_ms >= s.native_ms);
         if (!resync) {
             float r[3][3];
             rows_from_heading(heading_rad, r);
@@ -380,5 +382,16 @@ void VISE_CALL menu_hook_place_toggle(void*, int32_t on) { S().hook_on.store(on 
 void VISE_CALL menu_matrix_place_toggle(void*, int32_t on) { S().mtx_on.store(on != 0 ? 1 : 0); }
 bool hook_place_on() { return S().hook_on.load() != 0; }
 bool matrix_place_on() { return S().mtx_on.load() != 0; }
+void set_aim_hold(bool on) {
+    State& s = S();
+    static uint64_t m0 = 0, n0 = 0, r0 = 0;
+    if (on && !s.aim_hold.load()) m0 = s.r_mtx, n0 = s.r_nat, r0 = s.r_ref;
+    if (!on && s.aim_hold.load())
+        logf(VISE_LOG_INFO, "gun aim: matrix placement this aim: %llu matrix writes, %llu teleport-native ticks, %llu refused%s%s%s",
+             static_cast<unsigned long long>(s.r_mtx - m0), static_cast<unsigned long long>(s.r_nat - n0),
+             static_cast<unsigned long long>(s.r_ref - r0), s.mtx_dead ? " (matrix placement DEAD: row check failed)" : "",
+             s.mtx_why.empty() ? "" : ", last refusal: ", s.mtx_why.c_str());
+    s.aim_hold.store(on ? 1 : 0);
+}
 
 }  // namespace ainj
