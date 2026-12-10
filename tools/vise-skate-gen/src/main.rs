@@ -5,6 +5,8 @@
 //!   vise-skate-gen world-cache [options]      world collision tiles (gen_skate_world_cache.py)
 //!   vise-skate-gen placement-index            prop placement index: placements.sqlite + names.tsv under
 //!                                             generated/work/extracted/_analysis/objrails (gen_skate_object_rails.py index)
+//!   vise-skate-gen map-rails [--out DIR] [--only S] [--only-meta S] [--no-props]
+//!                                             map grind rails, SKRL cells (gen_skate_map_rails.py; same options)
 //!   vise-skate-gen compare-tiles <a> <b>      two world-cache output folders: headers + decompressed payloads
 //!
 //! Common options / environment (as setup.ps1 sets them for the Python generators):
@@ -23,6 +25,7 @@
 
 mod compress;
 mod game;
+mod maprails;
 mod placement;
 mod pymath;
 mod simplify;
@@ -242,6 +245,18 @@ fn real_main() -> Result<()> {
             let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
             placement::run(&game, &an, &log, &prog)
         }
+        "map-rails" => {
+            let opts = maprails::Opts {
+                out: a.val("--out")?.map(PathBuf::from).unwrap_or_else(|| gen.join("work").join("extracted").join("_analysis").join("maprails").join("prebake")),
+                only: a.val("--only")?.unwrap_or_default(),
+                only_meta: a.val("--only-meta")?.unwrap_or_default(),
+                props: !a.flag("--no-props"),
+            };
+            a.done()?;
+            let log = Log::new(&gen.join("work").join("extracted").join("_analysis").join("maprails").join("map-rails-gen.log"))?;
+            let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
+            maprails::run(&game, &opts, &log, &prog)
+        }
         "compare-tiles" => {
             let (x, y) = (a.v.first().cloned().context("compare-tiles <a> <b>")?, a.v.get(1).cloned().context("compare-tiles <a> <b>")?);
             a.v.drain(..2);
@@ -252,6 +267,6 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        _ => bail!("unknown command {cmd} (world-cache, placement-index, compare-tiles; --help)"),
+        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, compare-tiles; --help)"),
     }
 }

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use vicerpf_core::rpf::Archive;
 
 /// vicerpf's glob (ASCII case folded, * and ?).
-fn glob(p: &str, s: &str) -> bool {
+pub fn glob(p: &str, s: &str) -> bool {
     let (p, s) = (p.as_bytes(), s.as_bytes());
     let eq = |a: u8, b: u8| a == b'?' || a.eq_ignore_ascii_case(&b);
     let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);

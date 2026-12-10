@@ -127,7 +127,7 @@ fn ring_trig(sides: usize) -> Vec<(f64, f64)> {
 
 thread_local! {
     static TRIG6: Vec<(f64, f64)> = ring_trig(6);
-}
+    static TRIG4: Vec<(f64, f64)> = ring_trig(4);}
 
 pub type Tri = [V3; 3];
 
@@ -166,10 +166,41 @@ pub fn prism_tris(p0: V3, p1: V3, r: f64, tris: &mut Vec<Tri>) {
     }
 }
 
+/// zbn.tube_tris(p0, p1, r, 'flat', 4): a 4-sided cylinder, sides then flat caps, wound outward.
+pub fn tube4_tris(p0: V3, p1: V3, r: f64, tris: &mut Vec<Tri>) {
+    const SEG: usize = 4;
+    let mut ax = sub(p1, p0);
+    if dot(ax, ax).sqrt() < 1e-6 {
+        ax = [0.0, 0.0, 1.0];
+    }
+    let w = norm(ax);
+    let u = norm(cross(w, if w[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }));
+    let v = cross(w, u);
+    let ring: Vec<V3> = TRIG4.with(|t| t.iter().map(|&(c, s)| add(mulv(u, c * r), mulv(v, s * r))).collect());
+    let mid = mulv(add(p0, p1), 0.5);
+    let side_c = add(p0, mulv(sub(p1, p0), 0.5));
+    for i in 0..SEG {
+        let j = (i + 1) % SEG;
+        let (a0, a1, b0, b1) = (add(p0, ring[i]), add(p0, ring[j]), add(p1, ring[i]), add(p1, ring[j]));
+        out_tri(tris, [a0, a1, b1], side_c);
+        out_tri(tris, [a0, b1, b0], side_c);
+    }
+    for i in 0..SEG {
+        let j = (i + 1) % SEG;
+        out_tri(tris, [p0, add(p0, ring[i]), add(p0, ring[j])], mid);
+        out_tri(tris, [p1, add(p1, ring[i]), add(p1, ring[j])], mid);
+    }
+}
+
+/// zbn.box_corners: the box centre and the four corners opposite the stored ones (2 * centre - corner).
+pub fn box_corners(v: [V3; 4]) -> ([V3; 4], V3) {
+    let c = mulv(add(add(v[0], v[1]), add(v[2], v[3])), 0.25);
+    (v.map(|x| sub(mulv(c, 2.0), x)), c)
+}
+
 /// zbn.box_tris: 12 triangles of a box given by four mutually non-adjacent corners.
 pub fn box_tris(v: [V3; 4], tris: &mut Vec<Tri>) {
-    let c = mulv(add(add(v[0], v[1]), add(v[2], v[3])), 0.25);
-    let r: Vec<V3> = v.iter().map(|&x| sub(mulv(c, 2.0), x)).collect();
+    let (r, c) = box_corners(v);
     for i in 0..4 {
         for j in i + 1..4 {
             let ks: Vec<usize> = (0..4).filter(|&k| k != i && k != j).collect();
@@ -196,6 +227,130 @@ pub fn quat_matrix(q: [f64; 4], pos: V3, scale: V3) -> [V3; 4] {
     }
     out[3] = pos;
     out
+}
+
+/// Min / max of the 8 placed corners of a local box (zbn.py's `corners` bbox; the first of equal values wins).
+pub fn corners_bbox(m: &Mat, mn: V3, mx: V3) -> (V3, V3) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for x in [mn[0], mx[0]] {
+        for y in [mn[1], mx[1]] {
+            for z in [mn[2], mx[2]] {
+                let c = xf(m, [x, y, z]);
+                for k in 0..3 {
+                    if c[k] < lo[k] {
+                        lo[k] = c[k];
+                    }
+                    if c[k] > hi[k] {
+                        hi[k] = c[k];
+                    }
+                }
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// Child matrix of a composite (None when identity within 1e-7, as zbn._walk).
+pub fn child_mat(b: &[u8], mats: Option<usize>, i: usize) -> R<Mat> {
+    let Some(mp) = mats else { return Ok(None) };
+    let mut m = [[0.0; 3]; 4];
+    for (c, col) in m.iter_mut().enumerate() {
+        *col = vec3_at(b, mp + 0x40 * i + 16 * c)?;
+    }
+    u32_at(b, mp + 0x40 * i + 0x3C)?; // the 16-float read
+    let ident = (0..4).all(|c| (0..3).all(|k| (m[c][k] - if c == k { 1.0 } else { 0.0 }).abs() < 1e-7));
+    Ok(if ident { None } else { Some(m) })
+}
+
+/// A zbn._walk part (what gen_skate_map_rails.template_rails reads): vertices, polygons (type, vertex indices,
+/// radius) and the bbox (local for geometry children, placed corners for boxes and round shapes).
+pub struct Part {
+    pub verts: Vec<V3>,
+    pub polys: Vec<(u8, [usize; 4], f64)>,
+    pub bbox: (V3, V3),
+}
+
+/// zbn._walk + _geometry. Err = the ValueError / struct.error / IndexError the Python raises (the bound is unusable).
+pub fn load_parts(b: &[u8], o: usize, mat: &Mat, out: &mut Vec<Part>) -> R<()> {
+    let t = u8_at(b, o + 0x10)?;
+    if t == T_COMPOSITE {
+        let (arr, mats, fl) = (ptr_at(b, o + 0x70)?, ptr_at(b, o + 0x78)?, ptr_at(b, o + 0x88)?);
+        for i in 0..u16_at(b, o + 0x9A)? as usize {
+            let Some(c) = ptr_at(b, arr.ok_or(Bad)? + 8 * i)? else { continue };
+            let m = child_mat(b, mats, i)?;
+            if let Some(f) = fl {
+                u64_at(b, f + 16 * i + 8)?;
+            }
+            load_parts(b, c, &mul(mat, &m), out)?;
+        }
+    } else if t == T_BVH || t == T_GEOM {
+        let (nv, np) = (u32_at(b, o + 0xD0)? as usize, u32_at(b, o + 0xD4)? as usize);
+        if u32_at(b, o + 0x84)? as usize != nv {
+            return Err(Bad);
+        }
+        let (uq, ctr) = (vec3_at(b, o + 0x90)?, vec3_at(b, o + 0xA0)?);
+        let (vp, pp) = (ptr_at(b, o + 0xB0)?, ptr_at(b, o + 0x88)?);
+        let mut verts = Vec::with_capacity(nv);
+        for i in 0..nv {
+            let q = vp.ok_or(Bad)? + 6 * i;
+            let s = |k: usize| -> R<f64> { Ok(u16_at(b, q + 2 * k)? as i16 as f64) };
+            verts.push(xf(mat, [s(0)? * uq[0] + ctr[0], s(1)? * uq[1] + ctr[1], s(2)? * uq[2] + ctr[2]]));
+        }
+        let nm = u8_at(b, o + 0x120)? as usize;
+        let (mp, _ip) = (ptr_at(b, o + 0xF0)?, ptr_at(b, o + 0x118)?);
+        if let Some(mp) = mp {
+            for k in 0..nm {
+                u64_at(b, mp + 8 * k)?;
+            }
+        }
+        let mut polys = Vec::with_capacity(np);
+        for k in 0..np {
+            let q = pp.ok_or(Bad)? + 16 * k;
+            let t = u8_at(b, q + 3)?;
+            let (v, r): ([usize; 4], f64) = match t {
+                P_TRI => {
+                    u16_at(b, q + 14)?;
+                    ([u16_at(b, q + 4)? as usize & 0x7FFF, u16_at(b, q + 6)? as usize & 0x7FFF, u16_at(b, q + 8)? as usize & 0x7FFF, 0], 0.0)
+                }
+                P_CAPSULE | P_CYLINDER => ([u16_at(b, q)? as usize, u16_at(b, q + 8)? as usize, 0, 0], f32_at(b, q + 4)?),
+                P_SPHERE => ([u16_at(b, q)? as usize, 0, 0, 0], f32_at(b, q + 4)?),
+                P_BOX => ([u16_at(b, q + 4)? as usize, u16_at(b, q + 6)? as usize, u16_at(b, q + 8)? as usize, u16_at(b, q + 10)? as usize], 0.0),
+                _ => return Err(Bad),
+            };
+            let used = match t {
+                P_TRI => 3,
+                P_CAPSULE | P_CYLINDER => 2,
+                P_SPHERE => 1,
+                _ => 4,
+            };
+            if v[..used].iter().any(|&x| x >= nv) {
+                return Err(Bad);
+            }
+            polys.push((t, v, r));
+        }
+        out.push(Part { verts, polys, bbox: (vec3_at(b, o + 0x30)?, vec3_at(b, o + 0x20)?) });
+    } else if t == T_BOX || ROUND.contains(&t) {
+        let (mn, mx) = (vec3_at(b, o + 0x30)?, vec3_at(b, o + 0x20)?);
+        let (verts, poly) = if t == T_BOX {
+            let loc = [[mn[0], mn[1], mn[2]], [mx[0], mx[1], mn[2]], [mx[0], mn[1], mx[2]], [mn[0], mx[1], mx[2]]];
+            (loc.iter().map(|&q| xf(mat, q)).collect(), (P_BOX, [0, 1, 2, 3], 0.0))
+        } else {
+            let (cx, cy, cz) = ((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5);
+            let (r, hy) = ((mx[0] - mn[0]) * 0.5, (mx[1] - mn[1]) * 0.5);
+            if t == 0 {
+                (vec![xf(mat, [cx, cy, cz])], (P_SPHERE, [0, 0, 0, 0], r))
+            } else {
+                let h = if t == 1 { crate::pymath::py_max(0.0, hy - r) } else { hy };
+                (vec![xf(mat, [cx, cy - h, cz]), xf(mat, [cx, cy + h, cz])], (if t == 1 { P_CAPSULE } else { P_CYLINDER }, [0, 1, 0, 0], r))
+            }
+        };
+        u32_at(b, o + 0x4C)?;
+        out.push(Part { verts, polys: vec![poly], bbox: corners_bbox(mat, mn, mx) });
+    } else {
+        return Err(Bad);
+    }
+    Ok(())
 }
 
 /// zbn.find_embedded: offsets of phBound composites in a drawable / fragment (virtual block `virt` bytes). Err = a
