@@ -11,6 +11,10 @@
 //!                                             car / prop collision templates: <key64>.svwc + .rails, index.tsv,
 //!                                             names.tsv (gen_skate_entity_bounds.py; default --out: larp's
 //!                                             bin\plugins\skate\cache\bounds, VISE_SKATE_BIN)
+//!   vise-skate-gen board-zdr                  the board model generated/mods/stream/vise_skate/mint_skateboards_dsp_01a.zdr
+//!                                             (gen_skateboard_zdr.py)
+//!   vise-skate-gen board-models               the board picker catalogue generated/data/board_models.json
+//!                                             (gen_skate_board_models.py)
 //!   vise-skate-gen compare-tiles <a> <b>      two world-cache output folders: headers + decompressed payloads
 //!   vise-skate-gen ramp-models                generated/data/ramp_models.bin + .json (gen_skate_ramp_models.py)
 //!   vise-skate-gen previews                   generated/data/skate_previews.bin (gen_skate_previews.py; needs
@@ -34,21 +38,23 @@
 //!   --keep-parts, --compare-parts DIR (the Python generator's parts folder: every block must be byte-identical),
 //!   --cells cx_cy,... (only these tiles).
 
+mod boards;
 mod bounds;
 mod compress;
 mod datafile;
 mod game;
 mod glb;
+mod maprails;
 mod parkrails;
+mod placement;
 mod previews;
 mod pyjson;
-mod ramps;
-mod maprails;
-mod placement;
 mod pymath;
+mod ramps;
 mod simplify;
 mod worldcache;
 mod zbn;
+mod zdr;
 
 use anyhow::{bail, Context, Result};
 use std::io::Write;
@@ -287,6 +293,16 @@ fn real_main() -> Result<()> {
             let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
             bounds::run(&game, &opts, &log, &prog)
         }
+        "board-zdr" => {
+            a.done()?;
+            let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
+            zdr::run(&game, &gen.join("mods").join("stream").join("vise_skate").join("mint_skateboards_dsp_01a.zdr"))
+        }
+        "board-models" => {
+            a.done()?;
+            let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
+            boards::run(&game, &gen.join("data").join("board_models.json"), &prog)
+        }
         "compare-tiles" => {
             let (x, y) = (a.v.first().cloned().context("compare-tiles <a> <b>")?, a.v.get(1).cloned().context("compare-tiles <a> <b>")?);
             a.v.drain(..2);
@@ -306,6 +322,6 @@ fn real_main() -> Result<()> {
                 _ => parkrails::run(&game, &gen, &prog),
             }
         }
-        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, entity-bounds, compare-tiles, ramp-models, previews, park-rails; --help)"),
+        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, entity-bounds, board-zdr, board-models, compare-tiles, ramp-models, previews, park-rails; --help)"),
     }
 }

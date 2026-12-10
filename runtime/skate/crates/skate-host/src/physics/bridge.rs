@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port). Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); collision_shapes (debug view). Apache-2.0, see runtime/NOTICE.
 use super::{GamePhysics, PlayerControls, SkaterRuntime};
 pub use super::skater::SkatevLaunch;
 use crate::{camera::CameraRuntime, graph_runtime::StockGraphs, input::ControllerInput};
@@ -22,6 +22,24 @@ pub use super::host_bodies::{CHARACTER_GROUP, HostBody, HostImpactLog, HostImpul
 /// Does not load retail assets or alter a live session.
 pub fn verify_dynamic_queries() {
     super::offboard::contact_toolkit::verify_dynamic_queries();
+}
+
+/// SkateV debug view (GTA VI port, 2026-12-09): one world-collision primitive
+/// of the board or the skater, Skate space (`Session::collision_shapes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CollisionShape {
+    /// 0 sphere, 1 capsule, 2 rounded box, 3 triangle.
+    pub kind: u8,
+    /// 0 board, 1 skater.
+    pub owner: u8,
+    /// Sphere / capsule radius, box rounding, triangle fatness.
+    pub radius: f32,
+    /// Centre; triangle: vertex a.
+    pub center: [f32; 3],
+    /// Capsule: [0] = unit axis; box: basis columns; triangle: [0], [1] = vertices b, c.
+    pub axes: [[f32; 3]; 3],
+    /// Box half extents; capsule: [half_length, 0, 0].
+    pub half_extents: [f32; 3],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -219,6 +237,44 @@ impl Session {
             [r.position.x, r.position.y, r.position.z],
             [r.orientation.x, r.orientation.y, r.orientation.z, r.orientation.w],
         )
+    }
+    /// SkateV debug view (GTA VI port, 2026-12-09, read-only): the board's and
+    /// the skater's world-collision primitives, built as `solve::advance`
+    /// builds them (board volumes the possession state enables; skeleton parts
+    /// with world contacts), from the current part transforms. Skate space.
+    pub fn collision_shapes(&self) -> Vec<CollisionShape> {
+        use skate_core::physics::world_contact::ContactPrimitive as P;
+        let v = |x: skate_core::math::Vector3| [x.x, x.y, x.z];
+        let mut board = super::colliders::world_volumes(&self.physics.board, &self.physics.settings);
+        board.retain(|volume| self.skater.board_possession_live.volume_enabled(volume.body));
+        // Err: a hat or an unfiltered volume group (the solve fails the same way): no skater shapes
+        let skater = super::skeleton_colliders::world_volumes(&self.skater.skeleton, &self.skater.skeleton_collision)
+            .unwrap_or_default();
+        let owned = board.iter().map(|b| (0u8, b)).chain(skater.iter().map(|b| (1u8, b)));
+        owned
+            .map(|(owner, b)| {
+                let mut s = CollisionShape { owner, ..Default::default() };
+                match b.primitive {
+                    P::Sphere(sp) => (s.center, s.radius) = (v(sp.center), sp.radius),
+                    P::Capsule { center, axis, half_length, radius } => {
+                        (s.kind, s.center, s.radius) = (1, v(center), radius);
+                        s.axes[0] = v(axis);
+                        s.half_extents = [half_length, 0.0, 0.0];
+                    }
+                    P::RoundedBox { center, basis, half_extents, radius } => {
+                        (s.kind, s.center, s.radius) = (2, v(center), radius);
+                        s.axes = basis.columns;
+                        s.half_extents = v(half_extents);
+                    }
+                    P::Triangle(t) => {
+                        (s.kind, s.center, s.radius) = (3, v(t.vertices[0]), t.fatness);
+                        s.axes[0] = v(t.vertices[1]);
+                        s.axes[1] = v(t.vertices[2]);
+                    }
+                }
+                s
+            })
+            .collect()
     }
     /// SkateV: moving host geometry (Skate space, counterclockwise) for the
     /// following ticks, built like collision without authored edge data

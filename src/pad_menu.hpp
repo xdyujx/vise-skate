@@ -46,7 +46,7 @@ bool takes_next();
 // 2026-12-09 cardstyle2: true = LB + d-pad left starts / stops skating (default), false = LB + d-pad right (old map).
 bool start_left();
 void request_next_page();
-// 2026-12-09 dynobj: the card is up on its Review page (aim_mark draws the cursor then).
+// 2026-12-09 dynobj: the card is up on Debug with "Mark aimed object" selected (aim_mark draws the cursor then).
 bool review_open();
 
 enum class Host : uint8_t { none, park, view_toggle };

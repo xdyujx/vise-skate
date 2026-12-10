@@ -150,10 +150,12 @@ place, not copied) and builds the `skate-xma` audio decoder from SK8V's source (
 reads the game's archives in memory (it links [vicerpf-core](https://github.com/0x000NULL/vicerpf), MIT, pinned by
 commit) and writes the same files as the Python generators, byte for byte, in a fraction of the time. Today it does the
 prop placement index (`placement-index`), the world collision cache (`world-cache`), the map grind rails
-(`map-rails`) and the vehicle / prop templates (`entity-bounds`). `-WorldData` uses it: in a source checkout setup.ps1 builds it (step `gen-tool`:
+(`map-rails`) and the vehicle / prop templates (`entity-bounds`), and (setup steps a, b) the board model (`board-zdr`)
+and the board catalogue (`board-models`). In a source checkout setup.ps1 builds it (step `gen-tool`:
 `cargo build --release --locked` in `tools\vise-skate-gen`), a release carries it in `bin\`. `-PythonWorldData` runs
-the Python references (`tools/gen/gen_skate_object_rails.py index`, `gen_skate_world_cache.py`, `gen_skate_map_rails.py`,
-`gen_skate_entity_bounds.py`) instead; they stay until two releases have passed. By hand:
+the world-data Python references (`tools/gen/gen_skate_object_rails.py index`, `gen_skate_world_cache.py`,
+`gen_skate_map_rails.py`, `gen_skate_entity_bounds.py`) instead, `-PythonGen` every one (also `gen_skateboard_zdr.py`,
+`gen_skate_board_models.py`); a missing exe falls back the same way. They stay until two releases have passed. By hand:
 
 ```powershell
 cd tools\vise-skate-gen; cargo build --release --locked; cd ..\..
@@ -162,6 +164,8 @@ tools\vise-skate-gen\target\release\vise-skate-gen.exe placement-index   # gener
 tools\vise-skate-gen\target\release\vise-skate-gen.exe world-cache --out generated\world\worldcache
 tools\vise-skate-gen\target\release\vise-skate-gen.exe map-rails --out generated\world\rails_prebake
 tools\vise-skate-gen\target\release\vise-skate-gen.exe entity-bounds --vehicles --out generated\world\bounds   # --force rebuilds
+tools\vise-skate-gen\target\release\vise-skate-gen.exe board-zdr      # generated\mods\stream\vise_skate\*.zdr
+tools\vise-skate-gen\target\release\vise-skate-gen.exe board-models   # generated\data\board_models.json
 tools\vise-skate-gen\target\release\vise-skate-gen.exe compare-tiles <folder a> <folder b>   # headers + payloads
 ```
 

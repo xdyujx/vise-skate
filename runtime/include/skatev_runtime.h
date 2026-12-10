@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: sv_set_host_world (host-world triangles, ABI stays 8) and sv_add_velocity (velocity boost). Apache-2.0, LICENSE / NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: sv_set_host_world (host-world triangles, ABI stays 8), sv_add_velocity (velocity boost) and sv_get_collision_shapes (debug view). Apache-2.0, LICENSE / NOTICE.
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -383,6 +383,26 @@ using SvSetDifficultyFn = std::uint32_t(__cdecl*)(void*, std::uint32_t);
 // the runtime log. Returns 1 when queued (0: null, non-finite or > 50 m/s).
 // Export: sv_add_velocity (resolve by name).
 using SvAddVelocityFn = std::uint32_t(__cdecl*)(void*, const SvVec3*, std::uint32_t);
+
+// sv_get_collision_shapes(rt, out, capacity): optional export (GTA VI port,
+// 2026-12-09, debug view; ABI stays 8; read-only). The board's and the
+// skater's world-collision primitives of the last published tick, GTA space:
+// the board volumes the possession state enables (deck, trucks, wheels) and the
+// skeleton parts with world contacts, as the solve queries them. Returns the
+// shapes copied. Export: sv_get_collision_shapes (resolve by name).
+struct SvCollisionShape {
+    std::uint8_t kind;   // 0 sphere, 1 capsule, 2 rounded box, 3 triangle
+    std::uint8_t owner;  // 0 board, 1 skater
+    std::uint8_t pad[2];
+    float radius;        // sphere / capsule radius, box rounding, triangle fatness
+    SvVec3 center;       // triangle: vertex a
+    SvVec3 axes[3];      // capsule: [0] = unit axis; box: basis columns; triangle: [0], [1] = vertices b, c
+    SvVec3 half_extents; // box; capsule: x = half length
+};
+static_assert(sizeof(SvCollisionShape) == 68);
+static_assert(offsetof(SvCollisionShape, axes) == 20);
+static_assert(offsetof(SvCollisionShape, half_extents) == 56);
+using SvGetCollisionShapesFn = std::uint32_t(__cdecl*)(const void*, SvCollisionShape*, std::uint32_t);
 
 // sv_set_verbose_log(rt, enabled): nonzero writes the periodic lines (perf,
 // skater trace, collision streaming) to the runtime log. Returns 1.
