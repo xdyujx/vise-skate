@@ -3675,6 +3675,7 @@ uint32_t clip_weapon = 0;
 int clip = 0, clip_max = 0;
 ULONGLONG reload_until = 0;
 bool aim_started = false;  // set when an aim starts (the camera drift check resets)
+bool aim_diag_reset = false;  // set when an aim starts (the state log prints its first line)
 constexpr uint64_t GAMEPLAY_CAM_COORD = 0xF467A691A6ACDFDFull;  // CAMERA::GET_GAMEPLAY_CAM_COORD -> v3 [name]
 bool reloading() { return reload_until && GetTickCount64() < reload_until; }
 
@@ -3694,6 +3695,7 @@ void set_aim(bool on, const char* why) {
     if (aiming == on) return;
     aiming = on;
     aim_started = on;
+    aim_diag_reset = on;
     camera::g_yield.store(on);
     controls::set_look_passthrough(on);
     // 2026-12-10 (user) experiment (SK8V's split): GTA's upper body on Skate's hips and spine, and GTA told to aim
@@ -3875,6 +3877,35 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
                 no_force = true;
                 LOGW("gun: GTA camera left behind (%.1f m): forced aim (reticle) off for this aim", d);
             }
+        }
+    }
+    // 2026-12-10 RE note section 3b: does GTA's in-air / fall logic end the aim? Per tick while aiming, logged on change:
+    // ped aiming, IS_PED_FALLING, IS_ENTITY_IN_AIR, IS_PED_RAGDOLL, IS_PED_ON_FOOT, GET_IS_TASK_ACTIVE for 5 task types.
+    {
+        static const struct { uint64_t h; const char* n; } kQ[] = {
+            {IS_PED_AIMING, "aiming"}, {0x0E3B205C046D5EFDull, "falling"}, {0xB68DFF497791C813ull, "in air"},
+            {0xA7E3A4AAB81B1688ull, "ragdoll"}, {0x4C80A64DFE011982ull, "on foot"}};
+        static const int kTasks[] = {0x13F, 0x152, 0x150, 0x151, 0x1BD};
+        static uint32_t prev = 0xFFFFFFFFu;
+        uint32_t bits = 0;
+        const vise::NativeHandle pp = player_ped();
+        for (int k = 0; k < 5; ++k) {
+            vise::NativeCall q;
+            q.push_handle(pp);
+            if (nat(kQ[k].h, q, kQ[k].n) && q.return_bool(0)) bits |= 1u << k;
+        }
+        for (int k = 0; k < 5; ++k) {
+            vise::NativeCall q;
+            q.push_handle(pp);
+            q.push_i32(kTasks[k]);
+            if (nat(0x3855BEAA4F89FCCEull, q, "GET_IS_TASK_ACTIVE") && q.return_bool(0)) bits |= 1u << (5 + k);
+        }
+        if (aim_diag_reset) prev = 0xFFFFFFFFu, aim_diag_reset = false;
+        if (bits != prev) {
+            prev = bits;
+            LOGI("gun state: aiming %u, falling %u, in air %u, ragdoll %u, on foot %u | tasks 0x13F %u 0x152 %u 0x150 %u "
+                 "0x151 %u 0x1BD %u", bits & 1, bits >> 1 & 1, bits >> 2 & 1, bits >> 3 & 1, bits >> 4 & 1, bits >> 5 & 1,
+                 bits >> 6 & 1, bits >> 7 & 1, bits >> 8 & 1, bits >> 9 & 1);
         }
     }
     if (!no_force) force_aim();  // GTA's reticle
