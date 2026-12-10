@@ -476,7 +476,8 @@ bool resolve(const TickIn& in, skel::Pose& p) {
                 std::memcpy(q, t, sizeof(q));
             }
             qnorm(q);
-            float c[4], v[4] = {0, 1, 0, 0}, tmp[4], r[4];  // model forward +Y into the bone frame: conj(q) * v * q
+            // the face is -Y in the bind pose (2026-12-10: +Y turned the head away from the aim; logged +Y -> (0, -1, 0))
+            float c[4], v[4] = {0, -1, 0, 0}, tmp[4], r[4];  // face direction into the bone frame: conj(q) * v * q
             qconj(q, c);
             qmul(c, v, tmp);
             qmul(tmp, q, r);
