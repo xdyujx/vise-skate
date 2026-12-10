@@ -227,6 +227,7 @@ Write-Host "package-release: $zip ($([math]::Round((Get-Item -LiteralPath $zip).
 
 if ($Publish) {
     $tag = "v$Version"
+    $ErrorActionPreference = 'Continue'  # PowerShell 5.1 turns gh's stderr ("release not found") into a stop; exit codes decide
     Push-Location $Repo
     try {
         & $gh release view $tag *> $null
