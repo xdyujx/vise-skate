@@ -880,29 +880,21 @@ void update(const SvOutput& o) {
     }
     dt = std::min(dt, 0.1f);
     if (!s.on && !create()) return;
-    {  // 2026-12-10 gun aim: GTA's gameplay camera while RB is held (aligned to ours first), ours again after
-        static bool yielded = false;
-        if (g_yield.load()) {
-            if (s.render_on) {
-                if (s.have_last) sync_gameplay(s.last, "gun aim");
-                render(false, true, 200);
-                s.render_on = false;
-                yielded = true;
-                CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease 200 ms))");
-            }
-            return;
-        }
-        if (yielded) {
-            yielded = false;
-            set_active(true);
-            render(true, true, 200);
-            s.render_on = true;
-            CLOGI("gun aim over: skate camera again (ease 200 ms)");
-        }
+    // 2026-12-10 gun aim: GTA's gameplay camera while LT is held (aligned to ours first), ours again after. While
+    // yielded the script camera keeps its pose updated (not rendered), so the ease back starts from where it is now.
+    constexpr int kAimEaseMs = 200;
+    static bool yielded = false;
+    const bool yield = g_yield.load();
+    if (yield && s.render_on) {
+        if (s.have_last) sync_gameplay(s.last, "gun aim");
+        render(false, true, kAimEaseMs);
+        s.render_on = false;
+        yielded = true;
+        CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease %d ms))", kAimEaseMs);
     }
     reassert();
     if (!s.on) return;
-    {
+    if (!yield) {
         transition::Scope ts("camera.vignette");
         vfix_tick();
     }
@@ -939,12 +931,24 @@ void update(const SvOutput& o) {
           std::isfinite(p.yaw) && std::isfinite(p.fov)))
         return;
     apply(p);
-    if (!s.render_on) start_render();  // 2026-12-09 transition: render once the camera has its first pose
+    const ULONGLONG now = GetTickCount64();
+    if (yielded && !yield) {  // gun aim over: ease back to the (already posed) skate camera
+        yielded = false;
+        set_active(true);
+        render(true, true, kAimEaseMs);
+        s.render_on = true;
+        // IS_CAM_RENDERING can read 0 mid-blend; a re-assert then would re-render without ease (the snap)
+        s.next_check = now + kAimEaseMs + 300;
+        CLOGI("gun aim over: skate camera again (RENDER_SCRIPT_CAMS(1, ease %d ms)) at (%.2f, %.2f, %.2f) pitch %.1f "
+              "yaw %.1f deg; re-assert held %d ms",
+              kAimEaseMs, p.x, p.y, p.z, p.pitch / kDeg, p.yaw / kDeg, kAimEaseMs + 300);
+    } else if (!s.render_on && !yield) {
+        start_render();  // 2026-12-09 transition: render once the camera has its first pose
+    }
     s.last = p;
     s.have_last = true;
     ++s.frames;
-    const ULONGLONG now = GetTickCount64();
-    if (s.cfg.sync_gameplay && now >= s.next_sync) {  // 2026-12-09 gameplay-cam sync
+    if (!yield && s.cfg.sync_gameplay && now >= s.next_sync) {  // 2026-12-09 gameplay-cam sync (not while aiming)
         s.next_sync = now + static_cast<ULONGLONG>(s.cfg.sync_ms);
         sync_gameplay(p, s.sync_logged ? nullptr : "first");
         s.sync_logged = true;
