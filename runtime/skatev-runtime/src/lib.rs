@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world and sv_add_velocity exports (GTA VI port; Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity and sv_get_collision_shapes exports (GTA VI port; Apache-2.0, see NOTICE).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
 #![allow(non_snake_case)]
@@ -214,6 +214,26 @@ pub struct SvDynamicHit {
     pub tag: u32,
     pub point: SvVec3,
     pub normal: SvVec3,
+}
+
+/// GTA VI port 2026-12-09 (debug view): one world-collision primitive of the
+/// board or the skater, GTA space (`sv_get_collision_shapes`).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SvCollisionShape {
+    /// 0 sphere, 1 capsule, 2 rounded box, 3 triangle.
+    pub kind: u8,
+    /// 0 board, 1 skater.
+    pub owner: u8,
+    pub pad: [u8; 2],
+    /// Sphere / capsule radius, box rounding, triangle fatness.
+    pub radius: f32,
+    /// Centre; triangle: vertex a.
+    pub center: SvVec3,
+    /// Capsule: [0] = unit axis; box: basis columns; triangle: [0], [1] = vertices b, c.
+    pub axes: [SvVec3; 3],
+    /// Box half extents; capsule: x = half length.
+    pub half_extents: SvVec3,
 }
 
 /// One XInput controller, unmodified (the source engine's raw transport).
@@ -691,6 +711,43 @@ pub unsafe extern "C" fn sv_get_dynamic_hits(
                     tag: tag & !dynamic::DYNAMIC_TAG,
                     point: v3(*p),
                     normal: v3(*nrm),
+                };
+            }
+        }
+        n as u32
+    })
+}
+
+/// GTA VI port 2026-12-09 (optional export, ABI stays 8; read-only debug
+/// view): the board's and the skater's world-collision primitives of the last
+/// published tick, GTA space. Returns the shapes copied.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_get_collision_shapes(
+    rt: *const c_void,
+    out: *mut SvCollisionShape,
+    capacity: u32,
+) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else {
+            return 0;
+        };
+        if out.is_null() {
+            return 0;
+        }
+        let shared = rt.shared.lock().unwrap();
+        let shapes = &shared.snapshot.collision;
+        let n = shapes.len().min(capacity as usize);
+        let g = |v: [f32; 3]| v3(Vec3::from_array(v));
+        for (i, c) in shapes.iter().take(n).enumerate() {
+            unsafe {
+                *out.add(i) = SvCollisionShape {
+                    kind: c.kind,
+                    owner: c.owner,
+                    pad: [0; 2],
+                    radius: c.radius,
+                    center: g(c.center),
+                    axes: c.axes.map(g),
+                    half_extents: g(c.half_extents),
                 };
             }
         }
@@ -1910,6 +1967,9 @@ mod tests {
         assert_eq!(size_of::<SvBox>(), 44);
         assert_eq!(offset_of!(SvBox, rotation), 16);
         assert_eq!(size_of::<SvDynamicHit>(), 28);
+        assert_eq!(size_of::<SvCollisionShape>(), 68);
+        assert_eq!(offset_of!(SvCollisionShape, axes), 20);
+        assert_eq!(offset_of!(SvCollisionShape, half_extents), 56);
         assert_eq!(size_of::<SvCharacter>(), 64);
         assert_eq!(size_of::<SvQuirkConfig>(), 32);
         assert_eq!(size_of::<SvQuirkState>(), 72);

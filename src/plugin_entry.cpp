@@ -94,6 +94,7 @@
 #include "world_cache.hpp"    // 2026-12-09 worldcache: exact map collision tiles (PORT.md section 44)
 #include "log_panel.hpp"      // 2026-12-08: in-game log panel (PORT.md section 25)
 #include "aim_mark.hpp"       // 2026-12-09 dynobj: Review page aim cursor + mark as solid
+#include "shape_lines_core.hpp"  // 2026-12-09 (user): skater / board collision wireframes
 #include "bake_tool.hpp"      // 2026-12-08: aimed / detail / marks bake tooling + panel (PORT.md section 23)
 #include "bake_clean.hpp"     // 0.8.5: bake-time bad-triangle drop + cell file cleanup (PORT.md section 27)
 #include "collision_view.hpp" // 0.8.5: collision view selection / projection on the overlay thread (section 27)
@@ -341,7 +342,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.stale_output_m = std::clamp(static_cast<float>(ini_num(path, "stale_output_m", 4)), 0.5f, 1000.0f);
     c.stale_output_ms = static_cast<uint32_t>(std::clamp(ini_num(path, "stale_output_ms", 1500), 0.0, 10000.0));
     c.auto_sample = ini_num(path, "auto_sample", 1) != 0;
-    autocoll::set(ini_num(path, "auto_collision", 1) != 0);  // 2026-12-09: live ground + walls in the push
+    autocoll::set(ini_num(path, "auto_collision", 0) != 0);  // 2026-12-09: live ground + walls in the push (user: off)
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -453,6 +454,7 @@ struct Runtime {
     SvLifecycleEnterFn enter = nullptr;          // 2026-12-09 lifecycle: start off the board, board in hand
     SvLifecycleGetStateFn get_state = nullptr;   // 2026-12-09 lifecycle: phase / possession / Skate state
     SvGroundAtFn ground_at = nullptr;
+    SvGetCollisionShapesFn collision_shapes = nullptr;  // 2026-12-09 (user): Debug "Show skater / board collision"
     void* rt = nullptr;  // sv_create handle (null in layer mode)
     bool faulted = false;
     std::string error;
@@ -958,6 +960,7 @@ void load_runtime(Plugin& p) {
     sym(r.mod, r.enter, "sv_lifecycle_enter", nullptr);          // 2026-12-09 lifecycle (optional)
     sym(r.mod, r.get_state, "sv_lifecycle_get_state", nullptr);  // 2026-12-09 lifecycle (optional)
     sym(r.mod, r.ground_at, "sv_ground_at", nullptr);
+    sym(r.mod, r.collision_shapes, "sv_get_collision_shapes", nullptr);  // 2026-12-09 (user): debug view (optional)
     if (!missing.empty()) {
         r.error = "runtime is missing required exports: " + missing;
         LOGW("%s", r.error.c_str());
@@ -3731,6 +3734,47 @@ void view_tick(const vise::NativeHandle& pp) {
                     if (!objs)
                         dynamic::ped_part_lines([&](const float a[3], const float b[3]) { add(a, b, dcol, 0, dlay); });
                     // end 2026-12-09 entity bounds
+                }
+                // 2026-12-09 (user): the runtime's own skater / board world-collision primitives in the orientation
+                // the solve uses (sv_get_collision_shapes), + axis gizmos (x red, y green, z blue, tool lines so they
+                // keep their colours): board deck frame and Skate's skater frame from SvOutput, and the GTA ped's
+                // frame in violet (yaw only: SET_ENTITY_HEADING; its collision is off while held, apply_hold)
+                const bool show_sk = cview::layer_on(cview::kSkater), show_bd = cview::layer_on(cview::kBoard);
+                Runtime& rr = g->run;
+                if ((show_sk || show_bd) && rr.live() && g->skate == SkateState::active) {
+                    if (rr.collision_shapes) {
+                        static SvCollisionShape shp[128];
+                        uint32_t n = 0;
+                        auto f = [&] { n = rr.collision_shapes(rr.rt, shp, 128); };
+                        if (!guarded(f)) return runtime_fault("sv_get_collision_shapes");
+                        for (uint32_t i = 0; i < n && i < 128; ++i) {
+                            const bool board_shape = shp[i].owner == 0;
+                            if (!(board_shape ? show_bd : show_sk)) continue;
+                            const uint8_t lay = board_shape ? cview::kBoard : cview::kSkater;
+                            const uint8_t col = board_shape ? cview::kColBoard : cview::kColSkater;
+                            shapes::lines(shp[i], [&](const float a[3], const float b[3]) { add(a, b, col, 0, lay); });
+                        }
+                    }
+                    auto gizmo = [&](const SvVec3& o, const SvQuat& q, float len, int one_col) {
+                        const float qx = q.x, qy = q.y, qz = q.z, qw = q.w;
+                        const float ax[3][3] = {{1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qw * qz), 2 * (qx * qz - qw * qy)},
+                                                {2 * (qx * qy - qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qw * qx)},
+                                                {2 * (qx * qz + qw * qy), 2 * (qy * qz - qw * qx), 1 - 2 * (qx * qx + qy * qy)}};
+                        static const uint8_t kAxisCol[3] = {6, 1, 0};  // red, green, blue
+                        const float a[3] = {o.x, o.y, o.z};
+                        for (int k = 0; k < 3; ++k) {
+                            const float b[3] = {o.x + ax[k][0] * len, o.y + ax[k][1] * len, o.z + ax[k][2] * len};
+                            add(a, b, one_col >= 0 ? static_cast<uint8_t>(one_col) : kAxisCol[k], 1, cview::kTool);
+                        }
+                    };
+                    const SvOutput& o = g->out;
+                    if (show_bd) gizmo(o.board_position, o.board_rotation, 0.5f, -1);
+                    if (show_sk) {
+                        gizmo(o.skater_position, o.skater_rotation, 0.8f, -1);
+                        const float h = heading_rad(pp);  // the GTA ped as placed: upright, yaw only
+                        if (std::isfinite(h + pc.x + pc.y + pc.z))
+                            gizmo({pc.x, pc.y, pc.z}, {0.0f, 0.0f, std::sin(h * 0.5f), std::cos(h * 0.5f)}, 0.8f, 8);
+                    }
                 }
                 // 2026-12-09 dynobj: Review page aim cursor (hit cross, the hit object's box; dot + label on screen)
                 aimmark::view_lines([&](const float a[3], const float b[3], uint8_t col) { add(a, b, col, 0, cview::kTool); });
