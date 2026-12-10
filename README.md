@@ -24,10 +24,10 @@ Everything starts from **LB** (left bumper), the button that opens GTA's weapon 
 | Hold **LB** (weapon wheel) + press **D-pad left** | Start skating |
 | Hold **LB** while skating | Open the skate card |
 | Hold **LB** + **D-pad left** while skating | Stop skating |
-| Hold **LB** + **D-pad right** | Next card page: Marker, Boards, Teleport, Ramps, Settings, Debug |
+| Hold **LB** + **D-pad right** | Next card page: Marker, Boards, Teleport, Ramps, Debug |
 | Card list pages: **D-pad up / down**, **A**, **B** | Move, choose, back |
 | Marker page: **LB** + **D-pad down** / hold **D-pad up** | Place a marker / go to it |
-| Marker page, riding: **LB** + **A** / **LB** + **X** | Speed boost / jump boost |
+| Marker page, riding: **LB** + **A** / **X** / **B** | Speed boost / jump boost / camera low or high |
 
 Riding itself uses Skate 3's controls (flick-it tricks on the right stick, push with A, grab with the triggers). Every
 setting is in VISE Menu > Skate, and in `vise-skate.ini`.

@@ -3,6 +3,8 @@
 
 #include "quickmenu.hpp"
 
+#include "camera.hpp"  // 2026-12-10: camera::g_type (LB + B)
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -38,7 +40,8 @@ struct Page {
     Slot slots[3];
 };
 constexpr Page kPages[] = {
-    {"Ride", {{kXA, Action::speed_boost, "Speed boost"}, {kXX, Action::jump_boost, "Jump boost"}, {}}},
+    {"Ride", {{kXA, Action::speed_boost, "Speed boost"}, {kXX, Action::jump_boost, "Jump boost"},
+              {kXB, Action::camera, "Camera"}}},
     // 2026-12-09: page 2 'Tools' removed (boards / teleports live on the LB pad card); Y is no longer taken
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages));
@@ -412,6 +415,12 @@ TickOut tick(const TickIn& in) {
             switch (slot->action) {
                 case Action::speed_boost: fire_speed(in, now); break;
                 case Action::jump_boost: fire_jump(in, now); break;
+                case Action::camera: {  // atomic only; plugin_entry's cam_type_tick sends it and logs the readback
+                    const int t = camera::g_type.load() ? 0 : 1;
+                    camera::g_type.store(t);
+                    logf(VISE_LOG_INFO, "LB + B: camera -> %s", t ? "High" : "Low");
+                    break;
+                }
                 default: out.host = slot->action; break;
             }
         }
@@ -434,6 +443,8 @@ TickOut tick(const TickIn& in) {
             r.glyph = sl.button == kXA ? 'A' : sl.button == kXX ? 'X' : sl.button == kXB ? 'B' : 'Y';
             r.lit = (b & sl.button) != 0;
             std::snprintf(r.text, sizeof(r.text), "%s", sl.label);
+            if (sl.action == Action::camera)
+                std::snprintf(r.text, sizeof(r.text), "Camera: %s", camera::g_type.load() ? "High" : "Low");
             const bool boost = sl.action == Action::speed_boost || sl.action == Action::jump_boost;
             if (boost) {
                 const bool speed = sl.action == Action::speed_boost;

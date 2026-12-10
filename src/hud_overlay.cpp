@@ -2042,7 +2042,7 @@ bool legend_tick(const LegendIn& in) {
             set_row(f, kUp, "Go to marker (hold)");
             set_row(f, kDown, "Place marker");
             go_and_next("Next page: Boards");
-            static const char* const kTabs[] = {"Marker", "Boards", "Teleport", "Ramps", "Settings", "Debug"};
+            static const char* const kTabs[] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
             f.ntabs = static_cast<uint8_t>(std::size(kTabs));
             f.tab_cur = 0;
             for (int i = 0; i < f.ntabs; ++i) std::snprintf(f.tabs[i], sizeof(f.tabs[i]), "%s", kTabs[i]);
