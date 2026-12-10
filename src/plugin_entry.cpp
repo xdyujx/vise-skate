@@ -674,6 +674,7 @@ struct Hold {
     vise::Vec3 at{};
     ULONGLONG check_at = 0, enforce_at = 0;
     uint32_t corrections = 0;
+    bool ped_coll = false;  // 2026-12-09 (user): Debug "GTA ped collision while skating" as last applied
 };
 
 enum class SkateState { off, activating, active };
@@ -1765,7 +1766,9 @@ void apply_hold(const vise::NativeHandle& ped, bool hold) {
     // 2026-12-09 anim-review: secmo_place_mode=2 keeps the skating ped unfrozen (velocity-driven)
     ent_set_bool(nh::FREEZE_ENTITY_POSITION, ped, hold ? secmo::hold_freezes(h.for_skate) : h.was_frozen,
                  "FREEZE_ENTITY_POSITION");
-    set_collision(ped, hold ? false : !h.was_coll_disabled);
+    // 2026-12-09 (user): Debug "GTA ped collision while skating" (off = SK8V's held ped without collision)
+    h.ped_coll = hold && h.for_skate && diagcoll::on(diagcoll::kPed);
+    set_collision(ped, hold ? h.ped_coll : !h.was_coll_disabled);
     ent_set_bool(nh::SET_ENTITY_HAS_GRAVITY, ped, !hold, "SET_ENTITY_HAS_GRAVITY");
     // No CAN_PED_RAGDOLL getter in 1.0.2.1's table: released = ragdoll allowed (the player's normal state).
     ent_set_bool(nh::SET_PED_CAN_RAGDOLL, ped, !hold, "SET_PED_CAN_RAGDOLL");
@@ -1798,8 +1801,9 @@ bool hold_player(bool for_skate) {
          for_skate ? " (skate)" : " (test)", static_cast<unsigned long long>(ped.lo),
          static_cast<unsigned long long>(ped.hi), h.at.x, h.at.y, h.at.z, h.was_frozen ? 1 : 0,
          h.was_coll_disabled ? 1 : 0, fz ? 1 : 0, cd ? 1 : 0);
-    if (fz != secmo::hold_freezes(for_skate) || !cd) LOGW(  // 2026-12-09 anim-review: mode 2 holds unfrozen
-        "hold readback: frozen=%d collisionDisabled=%d (expected 1, 1)", fz ? 1 : 0, cd ? 1 : 0);
+    if (fz != secmo::hold_freezes(for_skate) || cd == h.ped_coll) LOGW(  // 2026-12-09 anim-review: mode 2 holds unfrozen
+        "hold readback: frozen=%d collisionDisabled=%d (expected %d, %d)", fz ? 1 : 0, cd ? 1 : 0,
+        secmo::hold_freezes(for_skate) ? 1 : 0, h.ped_coll ? 0 : 1);
     return true;
 }
 
@@ -1833,10 +1837,14 @@ void hold_tick() {
     }
     if (now >= h.enforce_at) {  // SK8V EnforceHeldPed: tasks may give the ped its collision back
         h.enforce_at = now + 500;
-        if (!coll_disabled(ped) || frozen(ped) != secmo::hold_freezes(h.for_skate)) {  // 2026-12-09 anim-review
-            ++h.corrections;
+        const bool was = h.ped_coll, want = h.for_skate && diagcoll::on(diagcoll::kPed);  // 2026-12-09 (user)
+        if (coll_disabled(ped) == want || frozen(ped) != secmo::hold_freezes(h.for_skate)) {  // 2026-12-09 anim-review
+            if (want == was) ++h.corrections;
             apply_hold(ped, true);
         }
+        if (want != was)
+            LOGI("Debug: GTA ped collision while skating -> %s; readback collisionDisabled=%d", want ? "on" : "off",
+                 coll_disabled(ped) ? 1 : 0);
     }
     if (h.check_at && now >= h.check_at) {
         h.check_at = 0;
@@ -3574,6 +3582,22 @@ void rt_verbose_tick() {
     LOGI("runtime verbose log %s (sv_set_verbose_log -> %u)", want ? "ON" : "off", ret);
 }
 
+// 2026-12-09 (user): Debug "Skater body collision" / "Board deck collision" -> sv_set_world_collision (optional)
+void world_coll_tick() {
+    static uint32_t sent = 3;  // the runtime's default (retail): nothing to send until a row changes
+    Runtime& r = g->run;
+    const uint32_t want = diagcoll::world_mask();
+    if (!r.live() || want == sent) return;
+    sent = want;
+    auto fn = reinterpret_cast<SvSetWorldCollisionFn>(GetProcAddress(r.mod, "sv_set_world_collision"));
+    if (!fn) return LOGW("world collision switches: no sv_set_world_collision export (older runtime)");
+    uint32_t ret = 0;
+    auto f = [&] { ret = fn(r.rt, want); };
+    if (!guarded(f)) return runtime_fault("sv_set_world_collision");
+    LOGI("Debug: Skate world collision: skater body %s, board deck/trucks %s (sv_set_world_collision(%u) readback %u)",
+         want & 1 ? "on" : "off", want & 2 ? "on" : "off", want, ret);
+}
+
 namespace nhv {
 // CAMERA::GET_FINAL_RENDERED_CAM_COORD / _ROT / _FOV (profiles/natives.1.0.2.1.json, RVAs 0x03CD2F10 / 0x03CD3090 /
 // 0x03CD2FD0); ROT(i32 order) in radians like GET_GAMEPLAY_CAM_ROT(2) [vise-menu]; FOV unit read at run time
@@ -4653,6 +4677,7 @@ void tick_body() {
         const bool world_on =
             live && (p.skate != SkateState::off || p.cfg.auto_sample || p.guard.wait || bail::active());  // 2026-12-09 bail handoff: + bail
         rt_verbose_tick();  // 0.8.0: debug toggle (default off)
+        world_coll_tick();  // 2026-12-09 (user): Debug body / deck collision switches
         push_poll();  // 2026-12-09 clearfast: a push whose clearance ran on the job thread
         if (r & kRBake) bake::request_bake();
         if (r & kRBakeClear) bake::request_clear();

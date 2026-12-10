@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: world-collision diagnostic switches (bridge::WORLD_COLLISION). Apache-2.0, see runtime/NOTICE.
 //! One physical solve for the board, skater and original animation targets.
 //! The caller publishes forces and drive targets before entering this phase.
 mod assembly_contacts;
@@ -40,9 +41,12 @@ pub(super) fn advance(
     // Skeleton82BE5094 passes false to82768728: its edge threshold is -1,
     // whereas the board requests .999. GroundPipeline supplies the remaining
     // shared values. Do not let the second query overwrite the first's rows.
+    // SkateV diagnostics: the switched-off volumes skip only the world query.
+    let mut board_world_volumes = board_volumes.clone();
+    super::bridge::retain_world_collision(&mut board_world_volumes);
     let mut contacts = physics
         .world
-        .query_primitives(&board_volumes, physics.query, physics.retention)
+        .query_primitives(&board_world_volumes, physics.query, physics.retention)
         .to_vec();
     let mut skeleton_query = physics.query;
     skeleton_query.edge_cos_bend_normal_threshold = -1.0;
@@ -51,6 +55,7 @@ pub(super) fn advance(
         &mut skeleton_world_volumes,
         &skater.skeleton_collision,
     );
+    super::bridge::retain_world_collision(&mut skeleton_world_volumes);
     contacts.extend_from_slice(physics.world.query_primitives(
         &skeleton_world_volumes,
         skeleton_query,

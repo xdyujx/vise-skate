@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity and sv_get_collision_shapes exports (GTA VI port; Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
 #![allow(non_snake_case)]
@@ -1203,6 +1203,17 @@ pub unsafe extern "C" fn sv_set_lip_rule(rt: *mut c_void, enabled: u32) -> u32 {
         let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
         rt.jobs.send(Job::LipRule(enabled != 0)).is_ok() as u32
     })
+}
+
+/// GTA VI port 2026-12-09 (optional export, ABI stays 8; diagnostics, not
+/// saved): which volumes meet the world in the solve and the debug view. Bit
+/// 0: skater body parts; bit 1: board deck and trucks (wheels always). 3 =
+/// retail. Returns the mask now in effect (read back).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_set_world_collision(_rt: *mut c_void, mask: u32) -> u32 {
+    use skate_host::bridge::WORLD_COLLISION as W;
+    W.store(mask & 3, std::sync::atomic::Ordering::Relaxed);
+    W.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// VerboseLog: nonzero writes the periodic lines (perf, skater trace,

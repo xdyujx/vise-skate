@@ -42,7 +42,7 @@ constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // lis
 enum Page : int { kMarker = 0, kBoards, kTeleport, kRamps, kDebug, kPageCount };
 constexpr const char* kPageName[kPageCount] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
 
-constexpr int kMaxItems = 16;  // board groups / models and ramp models are at most 12 (static_asserts there)
+constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 18
 constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the selection)
 constexpr ULONGLONG kRepeatDelayMs = 400, kRepeatMs = 110, kFlashMs = 1800;
 
@@ -63,6 +63,7 @@ enum class Kind : uint8_t {
     dbg_world,      // 2026-12-09 debuglegend: world = the baked + auto-generated layers together
     dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
     dbg_auto,       // 2026-12-09 (user): auto collision switch (auto_coll.hpp)
+    dbg_coll,       // 2026-12-09 (user): arg = diagcoll::Which (auto_coll.hpp)
     dbg_wcache,
     dbg_bw_skel,
     dbg_bw_frame,
@@ -286,6 +287,10 @@ void build(List& l, int page, int level, bool view_on) {
                         it->swatch = static_cast<int8_t>(cview::legend_colour(r.layer));
             }
             add(l, Kind::dbg_auto, 0, autocoll::on() ? 1 : 0, "Use auto collision");  // 2026-12-09 (user)
+            // 2026-12-09 (user): which collider catches on ramps / ledges (live, not saved)
+            add(l, Kind::dbg_coll, diagcoll::kPed, diagcoll::on(diagcoll::kPed) ? 1 : 0, "GTA ped collision while skating");
+            add(l, Kind::dbg_coll, diagcoll::kBody, diagcoll::on(diagcoll::kBody) ? 1 : 0, "Skater body collision");
+            add(l, Kind::dbg_coll, diagcoll::kDeck, diagcoll::on(diagcoll::kDeck) ? 1 : 0, "Board deck collision");
             add(l, Kind::dbg_hulk, 0, react::hulk_on() ? 1 : 0, "Hulk");  // 2026-12-09 nativebump
             // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
             // aim cursor shows while this page is open, its info rows under the action
@@ -409,6 +414,15 @@ Host activate(const Item& it, bool view_on) {
             autocoll::set(on);
             logf(VISE_LOG_INFO, "Debug: auto collision (live ground + walls) -> %s", on ? "on" : "off");
             flash("Auto collision %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_coll: {  // 2026-12-09 (user): atomic only; plugin_entry's tick applies it and logs the readback
+            static const char* const names[] = {"GTA ped collision while skating", "Skater body collision",
+                                                "Board deck collision"};
+            const bool on = !diagcoll::on(it.arg);
+            diagcoll::g_on[it.arg].store(on);
+            logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], on ? "on" : "off");
+            flash("%s %s", names[it.arg], on ? "on" : "off");
             return Host::none;
         }
         case Kind::dbg_hulk: {  // 2026-12-09 nativebump: atomic + env var only; reactions' tick acts
