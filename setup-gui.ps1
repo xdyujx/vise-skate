@@ -2,11 +2,14 @@
 #
 # Two modes:
 #   Player (default; "Setup - Player.cmd"): for a release folder whose bin\ holds the prebuilt plugin. Welcome -> Your games (GTA VI
-#   folder, Skate 3 disc, larp folder; the rest under Advanced) -> Install (setup.ps1 -Mode Player: no compilers) -> Done.
+#   folder, Skate 3 disc, larp folder; the rest under Advanced) -> Downloads -> Install (setup.ps1 -Mode Player: no
+#   compilers) -> Done. Downloads (both modes, before the run): a card per external file the chosen options need
+#   (downloads.json: what, why, licence, links, pinned version); Download / Open link / "I have it..." stage it in
+#   downloads\ and check it (tools\setup-checks.ps1); Start stays blocked until every needed one is verified.
 #   In a source checkout without bin\ it says the binaries must be built and offers the developer setup.
 #   Developer ("Setup - Developer.cmd", or the Welcome page's button): every setting, the options, the full build:
 #   Welcome -> Paths (every setting of setup.config.ps1: Browse / Auto buttons, live check per row, the same checks as
-#   setup.ps1 -CheckOnly: tools\setup-checks.ps1) -> Options (what to run) -> Run (setup.ps1 -Protocol in a child
+#   setup.ps1 -CheckOnly: tools\setup-checks.ps1) -> Options (what to run) -> Downloads -> Run (setup.ps1 -Protocol in a child
 #   process; its '##VS' progress lines drive the bars, the step list and the live log; Cancel kills the whole process
 #   tree, Retry reruns from the failed step with -From) -> Done (summary, open the log / folders).
 #
@@ -467,7 +470,7 @@ namespace VsSetup {
               <StackPanel>
                 <TextBlock Style="{StaticResource H2}" Text="How long"/>
                 <TextBlock Style="{StaticResource Body}" Text="About 45-75 minutes the first time, mostly the city's collision (you can switch that off under Advanced: about 15 minutes then)."/>
-                <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="No Visual Studio, CMake or Rust needed. If no suitable Python is found, an official portable one (~31 MB) is downloaded into this folder."/>
+                <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="No Visual Studio, CMake or Rust needed. If no suitable Python is found, the Downloads page offers an official portable one (~31 MB, kept in this folder)."/>
               </StackPanel>
             </Border>
           </Grid>
@@ -499,7 +502,7 @@ namespace VsSetup {
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; Your Skate 3 (Xbox 360) ISO or extracted disc"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; larp with VISE installed, and a VISE checkout"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; vicerpf.exe, Python 3.12+, CMake 3.24+ with VS 2026 Build Tools, Rust (rustup)"/>
-                <TextBlock Style="{StaticResource Body}" Text="&#x2022; For Skate 3 data: git, and a Python with numpy + Pillow"/>
+                <TextBlock Style="{StaticResource Body}" Text="&#x2022; For Skate 3 data: a Python with numpy + Pillow (the pinned donor tools and SK8V source: the Downloads page)"/>
                 <TextBlock x:Name="WelcomeConfig" Style="{StaticResource Body}" Margin="0,12,0,0" Foreground="#FFA340"/>
               </StackPanel>
             </Border>
@@ -661,6 +664,19 @@ namespace VsSetup {
           </Border>
         </Grid>
 
+        <!-- Downloads: every external file this run needs (downloads.json), one card each; nothing is fetched unasked -->
+        <Grid x:Name="PageDownloads" Visibility="Collapsed">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <StackPanel>
+            <TextBlock Style="{StaticResource H1}" Text="Downloads"/>
+            <TextBlock Style="{StaticResource Body}" Margin="0,0,0,12" Text="Everything setup needs from the internet for your choices, pinned to an exact version. Let the wizard download it, or download it yourself in your browser (Open link) and pick the file with I have it. Files go to downloads\ in this folder and are checked (SHA-256, or the commit id of a GitHub source zip) before use; setup itself never downloads."/>
+            <TextBlock x:Name="DlNone" Style="{StaticResource Body}" Foreground="#5BE3A8" Margin="0,0,0,10" Text="Nothing to download for these options."/>
+          </StackPanel>
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,6,0">
+            <StackPanel x:Name="DlCards"/>
+          </ScrollViewer>
+        </Grid>
+
         <!-- Run -->
         <Grid x:Name="PageRun" Visibility="Collapsed">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -752,7 +768,7 @@ $Names = @('RootBorder', 'TitleBar', 'DemoBadge', 'BtnMin', 'BtnClose', 'Stepper
            'RunStepTime', 'RunStepTitle', 'RunStepBar', 'RunStepInfo', 'RunOverallPct', 'StepScroll', 'StepList', 'LogPath',
            'BtnLogToggle', 'LogPane', 'LogBox', 'DoneIcon', 'DoneTitle', 'DoneSub', 'DoneTable', 'BtnOpenLog',
            'BtnOpenGenerated', 'BtnOpenBuild', 'BtnOpenSkateData', 'BtnOpenBin', 'BtnOpenRepo', 'BtnCancelRun', 'BtnRetry',
-           'BtnBack', 'BtnNext', 'FooterInfo')
+           'BtnBack', 'BtnNext', 'FooterInfo', 'PageDownloads', 'DlNone', 'DlCards')
 $U = @{}
 $missingNames = @()
 foreach ($n in $Names) { $c = $Win.FindName($n); if ($c) { $U[$n] = $c } else { $missingNames += $n } }
@@ -799,10 +815,11 @@ $S = @{
     ExtraKeys = [ordered]@{}; Run = $null; Steps = New-Object System.Collections.ArrayList; StepIndex = @{}
     Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'; LogFile = ''; LogWriter = $null
     RunState = 'idle'; Cancelled = $false; FailedStep = ''; LastFrom = ''; LastLine = ''; LogChars = 0; Shots = $null
-    Times = @{}; ConfigSavedNote = ''; Mode = 'Player'; Seq = @(0, 1, 3, 4); LarpHidden = $false; StartProblem = ''; PlayerEstimate = ''
+    Times = @{}; ConfigSavedNote = ''; Mode = 'Player'; Seq = @(0, 1, 5, 3, 4); LarpHidden = $false; StartProblem = ''; PlayerEstimate = ''
+    Dl = [ordered]@{}
 }
-$PageNames = @('Welcome', 'Paths', 'Options', 'Run', 'Done')
-$Pages = @($U.PageWelcome, $U.PagePaths, $U.PageOptions, $U.PageRun, $U.PageDone)
+# page index -> page; the order shown is $S.Seq (Downloads, 5, sits before Run)
+$Pages = @($U.PageWelcome, $U.PagePaths, $U.PageOptions, $U.PageRun, $U.PageDone, $U.PageDownloads)
 if ($Demo) { $U.DemoBadge.Visibility = 'Visible' }
 
 # Every setting of setup.config.example.ps1, in the order the Paths page shows them.
@@ -819,8 +836,8 @@ $Settings = @(
     @{ Key = 'Generator'; Label = 'CMake generator'; Kind = 'text'; Group = 'Build tools'; Hint = 'Visual Studio 18 2026 (tested) or Visual Studio 17 2022' },
     @{ Key = 'Cargo'; Label = 'cargo (Rust)'; Kind = 'file'; Filter = 'cargo.exe|cargo.exe|Programs (*.exe)|*.exe'; Group = 'Build tools'; Hint = 'rustup installs the pinned toolchain on first use' },
     @{ Key = 'SkatePython'; Label = 'Python for Skate data'; Kind = 'file'; Filter = 'python.exe|python.exe|Programs (*.exe)|*.exe'; Group = 'Advanced (optional)'; Hint = 'needs numpy + Pillow; empty = the Python above' },
-    @{ Key = 'SkateDonorDir'; Label = 'Donor engine checkout'; Kind = 'folder'; Group = 'Advanced (optional)'; Hint = 'skate-3-rust-engine at cb79689; empty = fetched with git' },
-    @{ Key = 'SkateXma'; Label = 'skate-xma.exe'; Kind = 'file'; Filter = 'skate-xma.exe|skate-xma.exe|Programs (*.exe)|*.exe'; Group = 'Advanced (optional)'; Hint = 'audio decoder; empty = built from SK8V source' },
+    @{ Key = 'SkateDonorDir'; Label = 'Donor engine checkout'; Kind = 'folder'; Group = 'Advanced (optional)'; Hint = 'skate-3-rust-engine at cb79689; empty = from the Downloads page' },
+    @{ Key = 'SkateXma'; Label = 'skate-xma.exe'; Kind = 'file'; Filter = 'skate-xma.exe|skate-xma.exe|Programs (*.exe)|*.exe'; Group = 'Advanced (optional)'; Hint = 'audio decoder; empty = built from SK8V source (the Downloads page)' },
     @{ Key = 'BackupDir'; Label = 'Backup folder'; Kind = 'folder'; Group = 'Advanced (optional)'; Hint = "replaced files and old logs; empty = <repo>\backups" },
     @{ Key = 'GeneratedDir'; Label = 'Generated folder'; Kind = 'folder'; Group = 'Advanced (optional)'; Hint = 'generator output; empty = <repo>\generated' }
 )
@@ -919,7 +936,7 @@ function Update-Welcome {
 }
 function Switch-Mode([string]$m) {
     $S.Mode = $m
-    $S.Seq = if ($m -eq 'Player') { @(0, 1, 3, 4) } else { @(0, 1, 2, 3, 4) }
+    $S.Seq = if ($m -eq 'Player') { @(0, 1, 5, 3, 4) } else { @(0, 1, 2, 5, 3, 4) }
     Set-Layout
     Update-Welcome
     foreach ($k in 'Python', 'SkateDonorDir', 'SkateXma', 'SkateDisc', 'SkateDataDir', 'SkatePython') { Start-Check $k }
@@ -1068,6 +1085,7 @@ function Receive-Jobs {
         $res = $null
         try { $res = @($j.Ps.EndInvoke($j.Handle)) | Select-Object -Last 1 } catch { $res = $null }
         $j.Ps.Dispose()
+        if ($j.Kind -eq 'dl') { Set-DlCard $S.Dl[$j.Key] $res; continue }
         $row = $S.Rows[$j.Key]
         if ($j.Kind -eq 'pip') {
             $row.Pip.IsEnabled = $true; $row.Pip.Content = 'Install numpy + Pillow'
@@ -1165,7 +1183,125 @@ function Update-Options {
         $diskP = 0.3 + $(if ($U.PlSkate.IsChecked) { 2 } else { 0 }) + $(if ($U.PlWorld.IsChecked) { 2 } else { 0 })
         $S.PlayerEstimate = "about $(Format-Est $est) and $diskP GB the first time"
     }
-    if ($S.Page -eq 2 -or ($S.Page -eq 1 -and $S.Mode -eq 'Player')) { Update-Footer }
+    if ($S.Page -eq 5) { Update-Downloads }
+    if ($S.Page -in 1, 2, 5) { Update-Footer }
+}
+
+# ---- Downloads page: one card per downloads.json item (tools\setup-checks.ps1 checks, fetches, copies) ---------------
+function Get-GenDir { $g = $S.Rows.GeneratedDir.Box.Text.Trim(); if ($g) { $g } else { Join-Path $Repo 'generated' } }
+# The items this run needs, as setup.ps1 decides: the donor for Skate data (unless SkateDonorDir), SK8V for a Dev
+# skate-xma build (unless SkateXma or already built), the portable Python + wheels when the player found no Python.
+function Get-NeededDownloads {
+    $player = $S.Mode -eq 'Player'
+    $sd = if ($player) { [bool]$U.PlSkate.IsChecked } else { [bool]$U.OptSkateData.IsChecked }
+    $ids = @()
+    if ($sd -and -not $S.Rows.SkateDonorDir.Box.Text.Trim()) { $ids += 'donor' }
+    $xmaBuilt = Test-Path (Join-Path (Get-GenDir) 'work\skate-xma\target\release\skate-xma.exe')
+    if (-not $player -and $sd -and -not $S.Rows.SkateXma.Box.Text.Trim() -and (-not $xmaBuilt -or $U.OptForce.IsChecked)) { $ids += 'sk8v' }
+    if ($player -and $S.Rows.Python.State -eq 'warn') { $ids += @('python', 'numpy', 'pillow') }
+    $ids
+}
+function Get-DlProblem {
+    $c = @(Get-NeededDownloads | ForEach-Object { $S.Dl[$_] })
+    $bad = @($c | Where-Object { $_.State -ne 'ok' } | ForEach-Object { $_.Item.name })
+    if ($bad) { "Needed first: $($bad -join ', ')" } else { '' }
+}
+$DlBody = { param($checks, $repo, $id, $src, $fetch, $prog, $gen) . $checks
+    $it = Get-VsDownload $repo $id
+    try {
+        if ($fetch) { return Save-VsDownload $repo $it $prog }
+        if ($src) {
+            $dst = Get-VsDownloadPath $repo $it
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            if ([IO.Path]::GetFullPath($src) -ne $dst) { Copy-Item -LiteralPath $src -Destination $dst -Force }
+            return Test-VsDownload $repo $it
+        }
+        Get-VsDownloadState $repo $it $gen
+    } catch { [pscustomobject]@{ State = 'error'; Text = "failed: $($_.Exception.Message)" } } }
+function Start-DlJob($c, [string]$src = '', [bool]$fetch = $false) {
+    $c.Busy = $true; $c.State = 'checking'
+    Set-Icon $c.Icon 'running'; $c.Status.Foreground = $Brush.Muted
+    $c.Status.Text = if ($fetch) { "downloading $($c.Item.url) ..." } elseif ($src) { "copying $src into downloads\ ..." } else { 'checking ...' }
+    $c.BD.IsEnabled = $false; $c.BH.IsEnabled = $false
+    $c.Prog = [hashtable]::Synchronized(@{ Bytes = 0L; Total = 0L })
+    Start-Job2 'dl' $c.Item.id '' $DlBody @($ChecksPath, $Repo, $c.Item.id, $src, $fetch, $c.Prog, (Get-GenDir))
+    Update-Footer
+}
+function Set-DlCard($c, $res) {
+    $c.Busy = $false
+    if (-not $res) { $res = [pscustomobject]@{ State = 'error'; Text = 'the check did not run' } }
+    $c.State = $res.State
+    Set-Icon $c.Icon $(switch ($res.State) { 'ok' { 'ok' } 'missing' { 'warn' } default { 'fail' } })
+    $c.Status.Text = $res.Text; $c.Status.ToolTip = $res.Text
+    $c.Status.Foreground = switch ($res.State) { 'ok' { $Brush.Ok } 'missing' { $Brush.Warn } default { $Brush.Fail } }
+    $c.BD.IsEnabled = $true; $c.BH.IsEnabled = $true
+    Update-Footer
+}
+function Add-DlCard($it) {
+    $x = @"
+<Border $XmlNs Background="#171B25" BorderBrush="#262C3A" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,8">
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Grid x:Name="Icon" Width="20" Height="20" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,1,0,0"/>
+    <StackPanel Grid.Column="1" Margin="0,0,10,0">
+      <TextBlock x:Name="Nm" FontWeight="SemiBold"/>
+      <TextBlock x:Name="What" Foreground="#B4BACB" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
+      <TextBlock FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0" Foreground="#8C93A8"><Hyperlink x:Name="LProj" Foreground="#FFA340">project page</Hyperlink><Run x:Name="Sep" Text="  &#x00B7;  "/><Hyperlink x:Name="LVer" Foreground="#FFA340"><Run x:Name="Ver"/></Hyperlink><Run Text="  &#x00B7;  "/><Run x:Name="Lic"/></TextBlock>
+      <TextBlock x:Name="Status" FontSize="11.5" Margin="0,4,0,0" Foreground="#8C93A8" TextWrapping="Wrap"/>
+    </StackPanel>
+    <StackPanel x:Name="Btns" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+      <Button x:Name="BD" Style="{DynamicResource MiniBtn}" Content="Download"/>
+      <Button x:Name="BO" Style="{DynamicResource MiniBtn}" Content="Open link" ToolTip="Opens the download in your browser"/>
+      <Button x:Name="BH" Style="{DynamicResource MiniBtn}" Content="I have it&#x2026;" ToolTip="Pick the file you downloaded: it is copied into downloads\ and checked"/>
+    </StackPanel>
+  </Grid>
+</Border>
+"@
+    $b = [Windows.Markup.XamlReader]::Parse($x)
+    $c = [pscustomobject]@{ Item = $it; Root = $b; Icon = $b.FindName('Icon'); Status = $b.FindName('Status'); BD = $b.FindName('BD'); BH = $b.FindName('BH')
+                            State = 'pending'; Busy = $false; Prog = $null }
+    $b.FindName('Nm').Text = $it.name
+    $b.FindName('What').Text = "$($it.what) $($it.why)"
+    $b.FindName('Ver').Text = "version: $($it.version)"
+    $b.FindName('Lic').Text = "licence: $($it.licence)"
+    $b.FindName('LProj').Tag = $it.project
+    $b.FindName('LVer').Tag = $it.versionUrl
+    if (-not $it.versionUrl) { $b.FindName('LVer').IsEnabled = $false }
+    foreach ($h in $b.FindName('LProj'), $b.FindName('LVer')) { $h.Add_Click({ param($sender, $e) if ($sender.Tag) { Start-Process $sender.Tag } }) }
+    if ($it.info) {
+        $b.FindName('Btns').Visibility = 'Collapsed'; Set-Icon $c.Icon 'skip'; $c.State = 'info'
+        $c.Status.Text = 'fetched by cargo / rustup while building (not staged in downloads\)'
+    } else {
+        Set-Icon $c.Icon 'pending'
+        $b.FindName('BO').Tag = $it.url
+        $b.FindName('BO').Add_Click({ param($sender, $e) Start-Process $sender.Tag })
+        $c.BD.Tag = $it.id; $c.BH.Tag = $it.id
+        $c.BD.Add_Click({ param($sender, $e) Start-DlJob $S.Dl[$sender.Tag] '' $true })
+        $c.BH.Add_Click({ param($sender, $e)
+            $d = $S.Dl[$sender.Tag]; $ext = [IO.Path]::GetExtension($d.Item.file)
+            $p = Select-File "Select $($d.Item.file)" "$($d.Item.file)|*$ext|All files|*.*" (Join-Path $env:USERPROFILE 'Downloads')
+            if ($p) { Start-DlJob $d $p } })
+    }
+    $S.Dl[$it.id] = $c
+    [void]$U.DlCards.Children.Add($b)
+}
+# Shows the needed cards (and the Dev info rows); $recheck = check the shown ones again (files may have changed).
+function Update-Downloads([bool]$recheck = $false) {
+    $need = @(Get-NeededDownloads)
+    foreach ($c in $S.Dl.Values) {
+        $show = if ($c.Item.info) { $S.Mode -eq 'Dev' } else { $c.Item.id -in $need }
+        $c.Root.Visibility = if ($show) { 'Visible' } else { 'Collapsed' }
+        if ($show -and -not $c.Item.info -and -not $c.Busy -and ($recheck -or $c.State -eq 'pending')) { Start-DlJob $c }
+    }
+    $S.DlInfoHead.Visibility = if ($S.Mode -eq 'Dev') { 'Visible' } else { 'Collapsed' }
+    $U.DlNone.Visibility = if ($need) { 'Collapsed' } else { 'Visible' }
+}
+function Update-DlProgress {
+    foreach ($c in $S.Dl.Values) {
+        if (-not $c.Busy -or -not $c.Prog.Bytes) { continue }
+        $tot = if ($c.Prog.Total -gt 0) { $c.Prog.Total } else { $c.Item.size }
+        $c.Status.Text = 'downloading: {0:n1} of {1:n1} MB' -f ($c.Prog.Bytes / 1MB), ($tot / 1MB)
+    }
 }
 
 # ---- Run page -------------------------------------------------------------------------------------------------------
@@ -1435,7 +1571,7 @@ function Build-DoneSummary {
 # ---- navigation -----------------------------------------------------------------------------------------------------
 function Update-Stepper {
     $U.Stepper.Children.Clear()
-    $names = if ($S.Mode -eq 'Player') { @('Welcome', 'Your games', 'Install', 'Done') } else { @('Welcome', 'Paths', 'Options', 'Run', 'Done') }
+    $names = if ($S.Mode -eq 'Player') { @('Welcome', 'Your games', 'Downloads', 'Install', 'Done') } else { @('Welcome', 'Paths', 'Options', 'Downloads', 'Run', 'Done') }
     $pos = [Array]::IndexOf($S.Seq, $S.Page)
     for ($i = 0; $i -lt $names.Count; $i++) {
         $on = $i -eq $pos; $past = $i -lt $pos
@@ -1452,7 +1588,7 @@ function Update-Footer {
     $p = $S.Page
     $player = $S.Mode -eq 'Player'
     $running = $S.RunState -eq 'running'
-    $U.BtnBack.Visibility = if ($p -in 1, 2) { 'Visible' } elseif ($p -eq 3 -and -not $running) { 'Visible' } else { 'Collapsed' }
+    $U.BtnBack.Visibility = if ($p -in 1, 2, 5) { 'Visible' } elseif ($p -eq 3 -and -not $running) { 'Visible' } else { 'Collapsed' }
     $U.BtnCancelRun.Visibility = if ($p -eq 3 -and $running) { 'Visible' } else { 'Collapsed' }
     $U.BtnRetry.Visibility = if ($p -eq 3 -and $S.RunState -in 'failed', 'cancelled' -and $S.FailedStep) { 'Visible' } else { 'Collapsed' }
     $U.BtnNext.IsEnabled = $true
@@ -1461,16 +1597,26 @@ function Update-Footer {
         0 { $U.BtnNext.Content = "Let's go"; $U.FooterInfo.Text = "Configuration: $ConfigPath" }
         1 {
             if ($player) {
-                $U.BtnNext.Content = $(if ($Demo) { 'Install (demo)' } else { 'Install' }); $U.BtnNext.MinWidth = 180; $U.BtnNext.FontSize = 15
+                $U.BtnNext.Content = 'Next'
                 $U.BtnNext.IsEnabled = [bool]$S.CanStart -or $Demo
-                $U.FooterInfo.Text = if ($S.StartProblem -and -not $Demo) { $S.StartProblem } else { "Ready: $($S.PlayerEstimate). Your paths are saved to setup.config.ps1." }
+                $U.FooterInfo.Text = if ($S.StartProblem -and -not $Demo) { $S.StartProblem } else { "Ready: $($S.PlayerEstimate). Next saves your paths to setup.config.ps1." }
                 $U.FooterInfo.Foreground = if ($S.StartProblem -and -not $S.CanStart -and -not $Demo) { $Brush.Fail } else { $Brush.Muted }
             } else {
                 $U.BtnNext.Content = 'Next'; $U.FooterInfo.Foreground = $Brush.Muted
                 $U.FooterInfo.Text = $(if ($Demo) { 'Demo mode: the configuration is not saved.' } else { 'Next saves these paths to setup.config.ps1.' })
             }
         }
-        2 { $U.BtnNext.Content = $(if ($Demo) { 'Start demo run' } else { 'Start setup' }); $U.BtnNext.IsEnabled = [bool]$S.CanStart -or $Demo; $U.FooterInfo.Text = $S.ConfigSavedNote }
+        2 { $U.BtnNext.Content = 'Next'; $U.BtnNext.IsEnabled = [bool]$S.CanStart -or $Demo; $U.FooterInfo.Text = $S.ConfigSavedNote }
+        5 {
+            # Start / Install stays blocked until every needed download is verified
+            $dl = Get-DlProblem
+            $U.BtnNext.Content = if ($player) { $(if ($Demo) { 'Install (demo)' } else { 'Install' }) } else { $(if ($Demo) { 'Start demo run' } else { 'Start setup' }) }
+            if ($player) { $U.BtnNext.MinWidth = 180; $U.BtnNext.FontSize = 15 }
+            $U.BtnNext.IsEnabled = ([bool]$S.CanStart -and -not $dl) -or $Demo
+            $why = if ($S.StartProblem) { $S.StartProblem } else { $dl }
+            $U.FooterInfo.Text = if ($why -and -not $Demo) { $why } elseif ($player) { "Ready: $($S.PlayerEstimate)." } else { "Ready. $($S.ConfigSavedNote)" }
+            $U.FooterInfo.Foreground = if ($why -and -not $Demo) { $Brush.Fail } else { $Brush.Muted }
+        }
         3 {
             $U.BtnNext.Content = 'Summary'
             $U.BtnNext.IsEnabled = -not $running -and $S.RunState -ne 'idle'
@@ -1478,13 +1624,14 @@ function Update-Footer {
         }
         4 { $U.BtnNext.Content = 'Close'; $U.FooterInfo.Text = "Log: $($S.LogFile)" }
     }
-    if ($p -ne 1) { $U.FooterInfo.Foreground = $Brush.Muted }
+    if ($p -notin 1, 5) { $U.FooterInfo.Foreground = $Brush.Muted }
 }
 function Show-Page([int]$i) {
     $S.Page = $i
     for ($k = 0; $k -lt $Pages.Count; $k++) { $Pages[$k].Visibility = if ($k -eq $i) { 'Visible' } else { 'Collapsed' } }
     Update-Stepper
-    if ($i -in 1, 2) { Update-Options }
+    if ($i -eq 5) { Update-Downloads $true }
+    if ($i -in 1, 2, 5) { Update-Options }
     Update-Footer
 }
 function Save-Paths {
@@ -1503,8 +1650,9 @@ function Start-Run { $S.LogBuffer.Clear() | Out-Null; $U.LogBox.Clear(); Clear-S
 function Invoke-Next {
     switch ($S.Page) {
         0 { Show-Page 1 }
-        1 { if (Save-Paths) { if ($S.Mode -eq 'Player') { Start-Run } else { Show-Page 2 } } }
-        2 { Start-Run }
+        1 { if (Save-Paths) { if ($S.Mode -eq 'Player') { Show-Page 5 } else { Show-Page 2 } } }
+        2 { Show-Page 5 }
+        5 { Start-Run }
         3 { Show-Page 4 }
         4 { $Win.Close() }
     }
@@ -1543,6 +1691,12 @@ foreach ($def in $Settings) {
     $S.Rows[$def.Key].Box.Text = $v
 }
 if (-not $raw.Count) { if (-not $S.Rows.Generator.Box.Text) { $S.Rows.Generator.Box.Text = 'Visual Studio 18 2026' } }
+
+# Downloads: a card per downloads.json item; the info rows (cargo / rustup fetch them) under their own header
+foreach ($it in @(Get-VsDownloads $Repo)) {
+    if ($it.info -and -not $S.DlInfoHead) { Add-GroupHeader 'Fetched by cargo / rustup while building (for your information)' $U.DlCards; $S.DlInfoHead = $U.DlCards.Children[$U.DlCards.Children.Count - 1] }
+    Add-DlCard $it
+}
 
 # Options defaults: Skate data when the disc is set and nothing is converted yet
 $sdd = $S.Rows.SkateDataDir.Box.Text
@@ -1583,7 +1737,7 @@ $U.BtnClose.Add_Click({ $Win.Close() })
 $U.TitleBar.Add_MouseLeftButtonDown({ param($sender, $e) if ($e.ButtonState -eq 'Pressed') { try { $Win.DragMove() } catch { } } })
 function Open-Path([string]$p) { if ($p -and (Test-Path -LiteralPath $p)) { Start-Process explorer.exe -ArgumentList "`"$p`"" } else { [Windows.MessageBox]::Show($Win, "Not there yet:`n$p", 'vise-skate setup') | Out-Null } }
 $U.BtnOpenLog.Add_Click({ if ($S.LogFile -and (Test-Path $S.LogFile)) { Start-Process notepad.exe -ArgumentList "`"$($S.LogFile)`"" } })
-$U.BtnOpenGenerated.Add_Click({ $g = $S.Rows.GeneratedDir.Box.Text.Trim(); if (-not $g) { $g = Join-Path $Repo 'generated' }; Open-Path $g })
+$U.BtnOpenGenerated.Add_Click({ Open-Path (Get-GenDir) })
 $U.BtnOpenBuild.Add_Click({ Open-Path (Join-Path $Repo 'build\Release') })
 $U.BtnOpenSkateData.Add_Click({ Open-Path $S.Rows.SkateDataDir.Box.Text.Trim() })
 $U.BtnOpenBin.Add_Click({ Open-Path $S.Rows.LarpBin.Box.Text.Trim() })
@@ -1602,6 +1756,7 @@ $Timer.Interval = [TimeSpan]::FromMilliseconds(80)
 $Timer.Add_Tick({
     try {
         Receive-Jobs
+        Update-DlProgress
         if ($S.Run) {
             $n = 0; $line = $null
             while ($n -lt 3000 -and $S.Queue.TryDequeue([ref]$line)) { Receive-Line $line; $n++ }
@@ -1649,8 +1804,9 @@ function Step-Screenshots {
                 else { Show-Page 2; & $next 2 }
             }
         }
-        10 { if ($t -gt 1) { Save-Shot "${pre}2b-advanced"; Invoke-Next; $U.LogPane.Visibility = 'Visible'; $U.BtnLogToggle.Content = 'Hide live log'; & $next 3 } }
-        2 { if ($t -gt 1) { Save-Shot "${pre}3-options"; Invoke-Next; $U.LogPane.Visibility = 'Visible'; $U.BtnLogToggle.Content = 'Hide live log'; & $next 3 } }
+        10 { if ($t -gt 1) { Save-Shot "${pre}2b-advanced"; Invoke-Next; & $next 11 } }
+        2 { if ($t -gt 1) { Save-Shot "${pre}3-options"; Invoke-Next; & $next 11 } }
+        11 { if ($t -gt 3) { Save-Shot "${pre}3b-downloads"; Invoke-Next; $U.LogPane.Visibility = 'Visible'; $U.BtnLogToggle.Content = 'Hide live log'; & $next 3 } }
         3 { if ($t -gt 8) { Save-Shot "${pre}4-run"; & $next 4 } }
         4 { if ($S.RunState -ne 'running' -and $S.RunState -ne 'idle') { Show-Page 4; & $next 5 } elseif ($t -gt 120) { & $next 6 } }
         5 { if ($t -gt 1) { Save-Shot "${pre}5-done"; & $next 6 } }
@@ -1661,7 +1817,7 @@ function Step-Screenshots {
 # ---- go -------------------------------------------------------------------------------------------------------------
 Start-Pool
 $S.Mode = $Mode
-$S.Seq = if ($Mode -eq 'Player') { @(0, 1, 3, 4) } else { @(0, 1, 2, 3, 4) }
+$S.Seq = if ($Mode -eq 'Player') { @(0, 1, 5, 3, 4) } else { @(0, 1, 2, 5, 3, 4) }
 Set-Layout
 Update-Welcome
 Show-Page 0
@@ -1674,6 +1830,10 @@ if ($NoShow) {
     while (($S.Pending.Count -or @($S.Rows.Values | Where-Object { $_.DirtyAt }).Count) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100; Receive-Jobs }
     Receive-Jobs
     foreach ($i in 0..4) { Show-Page $i }
+    Show-Page 5   # starts the download checks
+    while ($S.Pending.Count -and (Get-Date) -lt $deadline.AddSeconds(60)) { Start-Sleep -Milliseconds 100; Receive-Jobs }
+    Update-Footer
+    $dlFooter = "$($U.FooterInfo.Text) | next: $($U.BtnNext.Content) enabled=$($U.BtnNext.IsEnabled)"
     Show-Page 1
     [Console]::Out.WriteLine("mode: $($S.Mode) (prebuilt binaries in bin\: $HavePrebuilt)")
     [Console]::Out.WriteLine("named controls: $($Names.Count) found")
@@ -1684,6 +1844,8 @@ if ($NoShow) {
     [Console]::Out.WriteLine("start: can=$($S.CanStart) $($S.StartProblem) | footer: $($U.FooterInfo.Text) | next: $($U.BtnNext.Content)")
     [Console]::Out.WriteLine("options: $($U.OptSummary.Text) $($U.OptProblems.Text -replace "`n", ' ')")
     [Console]::Out.WriteLine("folder picker: $(if ($script:HavePicker) { 'IFileOpenDialog' } else { 'WinForms fallback' })")
+    [Console]::Out.WriteLine("downloads page: needed = $((Get-NeededDownloads) -join ', ') | footer: $dlFooter")
+    foreach ($c in $S.Dl.Values) { [Console]::Out.WriteLine(('  {0,-8} {1,-9} {2,-12} {3}' -f $c.State, $c.Root.Visibility, $c.Item.id, $c.Status.Text)) }
     $S.Pool.Close()
     return
 }

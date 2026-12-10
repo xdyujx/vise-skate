@@ -7,8 +7,11 @@
 #                                   the world collision source), map rails, vehicle / prop collision templates; tens of
 #                                   minutes, ~2 GB; installed by install.ps1. Without it: live sampling only.
 #   .\setup.ps1 -SkateData          also convert your Skate 3 disc (SkateDisc: ISO or extracted folder) into SkateDataDir
-#                                   (assets\ + audio\; the Skate simulation, sounds, HUD). Minutes; needs git (fetches the
-#                                   pinned donor engine tools), a Python with numpy + Pillow (SkatePython), ~2 GB.
+#                                   (assets\ + audio\; the Skate simulation, sounds, HUD). Minutes; needs the pinned donor
+#                                   engine tools in downloads\, a Python with numpy + Pillow (SkatePython), ~2 GB.
+#   .\setup.ps1 -Fetch              download the missing downloads\ files this run needs first (downloads.json; as the
+#                                   wizard's Downloads page does). Without it setup never downloads: a missing file
+#                                   fails its step with where to get it.
 #   .\setup.ps1 -Install [-ForceClose] [-Restart]   then install into larp's bin folder (install.ps1)
 #   .\setup.ps1 -CheckOnly          only check the dependencies (with -SkateData: also the Skate data ones)
 #   .\setup.ps1 -SkipGenerate / -SkipBuild   (-SkipBuild skips the runtime and the plugin build)
@@ -16,8 +19,8 @@
 #                                   gen-ramps, gen-previews, gen-parkrails, gen-tool, world-index, world-cache, world-rails,
 #                                   world-bounds, plugin, install); the dependency check always runs. The wizard's Retry.
 #   .\setup.ps1 -Mode Player|Dev    Player (default in a release folder, whose bin\ holds the prebuilt plugin, runtime,
-#                                   xex_image and skate-xma): no compilers; Python (a portable one is downloaded when none
-#                                   with numpy + Pillow is found: tools\get-python.ps1), -SkateData, the board model,
+#                                   xex_image and skate-xma): no compilers; Python (the portable one from downloads\ when
+#                                   none with numpy + Pillow is found: tools\get-python.ps1), -SkateData, the board model,
 #                                   -WorldData, -Install. Dev (default in a source checkout): the full flow.
 #   .\setup.ps1 -Stance Regular|Goofy   passed to install.ps1 (the ini's presentation_flags bit 3)
 #   .\setup.ps1 -Protocol           machine-readable progress lines for the wizard (tools\setup-ui.ps1 documents them)
@@ -30,7 +33,7 @@
 #      (tools\setup-checks.ps1, shared with the wizard)
 #   2. runtime: cargo build --release in runtime\ (SkateVRuntime.dll + xex_image.exe; Apache-2.0, vendored SK8V runtime +
 #      patched Skate engine, toolchain pinned by runtime\rust-toolchain.toml)
-#   2b. skatedata (-SkateData): donor tools + skate-xma, then tools\skate3\prepare-skate.py (disc, convert, audio,
+#   2b. skatedata (-SkateData): donor tools + skate-xma (source zips from downloads\, unpacked into work\upstream), then tools\skate3\prepare-skate.py (disc, convert, audio,
 #      audio-tuning) -> SkateDataDir
 #   2c. census: rail census tool tools\gen\skate_rail_census built against runtime\skatev-runtime (target in generated\work)
 #   3. generators (tools\gen, Python, stdlib only), in this order:
@@ -61,7 +64,7 @@ param(
     [switch]$Protocol, [ValidateSet('', 'Player', 'Dev')][string]$Mode = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '',
     # -PythonWorldData: the world collision cache from tools\gen\gen_skate_world_cache.py (the reference) instead of
     # tools\vise-skate-gen (Rust, same bytes, minutes instead of tens of minutes); kept until two releases pass.
-    [switch]$PythonWorldData
+    [switch]$PythonWorldData, [switch]$Fetch
 )
 $ErrorActionPreference = 'Stop'
 $Repo = $PSScriptRoot
@@ -86,7 +89,7 @@ $Bin = Join-Path $Repo 'bin'
 $WorldCacheEst = if ($PythonWorldData) { 3300 } else { 420 }
 $plan = @(@{ Id = 'deps'; Title = 'Check dependencies'; Est = 5 })
 if (-not $CheckOnly -and $Player) {
-    $plan += @{ Id = 'python'; Title = 'Python (portable download if needed)'; Est = 60 }
+    $plan += @{ Id = 'python'; Title = 'Python (portable one if needed)'; Est = 60 }
     if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 900 } }
     if (-not $SkipGenerate) {
         $plan += @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 40 }
@@ -189,7 +192,7 @@ try {
         $DonorPin = $pins.Donor; $Sk8vPin = $pins.Sk8v
         Test-Dep 'Skate 3' { $r = Test-VsSkateDisc $C.SkateDisc; [void](Test-VsSkateDataDir $C.SkateDataDir $true); $r.Text = "$($r.Text) -> $($C.SkateDataDir)"; $r }
         if (-not $Player) { Test-Dep 'SkatePython' { $r = Test-VsSkatePython $C.SkatePython; $C.SkatePython = $r.Value; $r } }
-        Test-Dep 'donor' { Test-VsDonor $C.SkateDonorDir $DonorPin $Player }
+        Test-Dep 'donor' { Test-VsDonor $C.SkateDonorDir $DonorPin }
         if (-not ($Player -and -not $C.SkateXma)) { Test-Dep 'skate-xma' { Test-VsSkateXma $C.SkateXma $Sk8vPin } }
     }
     if ($Install) { Test-Dep 'larp bin' { Test-VsLarpBin $C.LarpBin } }
@@ -230,12 +233,13 @@ try {
         Set-VsLineCounter '^\s*Compiling ' $n 'crate'
     }
 
-    # ---- player: Python (the official embeddable one, downloaded by tools\get-python.ps1, when none is suitable) -----
+    # ---- player: Python (the official embeddable one from downloads\, by tools\get-python.ps1, when none is suitable) -
     if ($Player -and (Enter-Step 'python')) {
         if ($C.Python) { End-VsStep skip "found: $($C.Python)" }
         else {
+            foreach ($id in 'python', 'numpy', 'pillow') { [void](Get-VsStaged $Repo $id $Fetch) }   # missing: this step fails saying where to get it
             $rc = Invoke-Native (Get-Process -Id $PID).Path @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'tools\get-python.ps1'))
-            if ($rc -ne 0) { throw 'downloading the portable Python failed (log above)' }
+            if ($rc -ne 0) { throw 'setting up the portable Python failed (log above)' }
             $C.Python = Get-VsPortablePython $Repo; $C.SkatePython = $C.Python
             End-VsStep done $C.Python
         }
@@ -263,53 +267,12 @@ try {
     if ($SkateData -and (Enter-Step 'skatedata')) {
         $upstream = Join-Path $Gen 'work\upstream'
         New-Item -ItemType Directory -Force $upstream | Out-Null
-        function Get-GitHead([string]$dir) {
-            # a source-archive download (no .git) records its commit in .sk8v-pin (tools\skate3\_common.py reads it too)
-            $pinFile = Join-Path $dir '.sk8v-pin'
-            if (-not (Test-Path (Join-Path $dir '.git')) -and (Test-Path $pinFile)) { return "$(Get-Content -LiteralPath $pinFile -TotalCount 1)".Trim() }
-            $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-            try { "$(& git -c "safe.directory=$($dir -replace '\\', '/')" -C $dir rev-parse HEAD 2>$null)".Trim() }
-            finally { $ErrorActionPreference = $old }
-        }
-        # git: an exact commit, without history blobs (--filter=blob:none); progress on stderr is not an error.
-        function Get-Pinned([string]$dir, $pin, [string[]]$sparse) {
-            $fresh = -not (Test-Path (Join-Path $dir '.git'))
-            if ($fresh) {
-                if ((Invoke-Native 'git' @('clone', '--filter=blob:none', '--no-checkout', $pin.url, $dir)) -ne 0) { throw "git clone $($pin.url) failed" }
-                if ($sparse -and (Invoke-Native 'git' (@('-C', $dir, 'sparse-checkout', 'set', '--no-cone') + $sparse)) -ne 0) { throw 'git sparse-checkout failed' }
-            }
-            # a --no-checkout clone whose default branch already sits at the pin has no files yet: check out anyway
-            if ($fresh -or (Get-GitHead $dir) -ne $pin.commit) {
-                if ((Invoke-Native 'git' @('-C', $dir, 'checkout', '--detach', $pin.commit)) -ne 0) {
-                    if ((Invoke-Native 'git' @('-C', $dir, 'fetch', 'origin', $pin.commit)) -ne 0) { throw "git fetch $($pin.commit) failed" }
-                    if ((Invoke-Native 'git' @('-C', $dir, 'checkout', '--detach', $pin.commit)) -ne 0) { throw "git checkout $($pin.commit) failed" }
-                }
-            }
-        }
-        # The donor engine's tools (tools/asset_pipeline, Apache-2.0 by grant; the rest of the tree is only run in place).
-        # Player mode without git: the pinned commit's source archive from GitHub (codeload), unpacked, commit in .sk8v-pin.
-        function Get-PinnedArchive([string]$dir, $pin) {
-            if ((Test-Path (Join-Path $dir '.sk8v-pin')) -and (Get-GitHead $dir) -eq $pin.commit) { return }
-            $slug = ($pin.url -replace '^https://github\.com/', '') -replace '\.git$', ''
-            $zip = "$dir.zip"; $tmp = "$dir.unpack"
-            Write-Host "    download https://codeload.github.com/$slug/zip/$($pin.commit)"
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            (New-Object Net.WebClient).DownloadFile("https://codeload.github.com/$slug/zip/$($pin.commit)", $zip)
-            foreach ($d in $tmp, $dir) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
-            Move-Item (Get-ChildItem $tmp -Directory | Select-Object -First 1).FullName $dir
-            Remove-Item -Recurse -Force $tmp; Remove-Item -Force $zip
-            Set-Content -LiteralPath (Join-Path $dir '.sk8v-pin') -Value $pin.commit -Encoding ASCII
-        }
+        # The donor engine's tools (tools/asset_pipeline, Apache-2.0 by grant; the rest of the tree is only run in place):
+        # the pinned commit's source zip from downloads\ (checked), unpacked into work\upstream (tools\setup-checks.ps1).
         Write-VsProgress 1 'donor engine tools'
         $donor = $C.SkateDonorDir
-        if (-not $donor) {
-            $donor = Join-Path $upstream $DonorPin.directory
-            if ($Player -and -not (Get-Command git -ErrorAction SilentlyContinue)) { Get-PinnedArchive $donor $DonorPin }
-            else { Get-Pinned $donor $DonorPin @() }
-        }
-        $donorHead = Get-GitHead $donor
+        if (-not $donor) { $donor = Expand-VsPinned $Repo $upstream 'donor' $Fetch }
+        $donorHead = Get-VsPinnedHead $donor
         if ($donorHead -ne $DonorPin.commit) { throw "donor checkout $donor is at $donorHead, expected $($DonorPin.commit)" }
         Write-Host "    donor $donor @ $($DonorPin.commit.Substring(0, 9))"
         # skate-xma.exe (SK8V's LGPL-2.1+ EA-XMA decoder; not vendored): built from SK8V's upstream unless SkateXma is set.
@@ -320,8 +283,7 @@ try {
             $xmaBuild = Join-Path $Gen 'work\skate-xma'
             $xma = Join-Path $xmaBuild 'target\release\skate-xma.exe'
             if (-not (Test-Path $xma) -or $Force) {
-                $sk8v = Join-Path $upstream $Sk8vPin.directory
-                Get-Pinned $sk8v $Sk8vPin @('/rust/skate-xma/')
+                $sk8v = Expand-VsPinned $Repo $upstream 'sk8v' $Fetch
                 # Built outside SK8V's workspace (its other members are not checked out).
                 $crate = Join-Path $xmaBuild 'crate'
                 if (Test-Path $crate) { Remove-Item -Recurse -Force $crate }

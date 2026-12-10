@@ -25,7 +25,7 @@ How it works: [docs/port-overview.md](docs/port-overview.md).
 | larp launcher + VISE | VISE installed into larp's `bin` folder (tested with upstream 0f79f01, v0.3.2+) | loads the plugin; `vise-vfs` streams the board model |
 | VISE checkout | [letilav0/VISE](https://github.com/letilav0/VISE) | SDK headers `sdk/include` (`vise.h`, `vise_game.hpp`) |
 | Skate 3 | your Xbox 360 disc (ISO or extracted folder), converted by `setup.ps1 -SkateData` into `SkateDataDir` (`assets\`, `audio\`; a folder converted earlier by SK8V's own setup works too) | the simulation, sounds, trick fonts (without it: layer mode) |
-| for `-SkateData` | git (fetches the pinned donor engine tools and the skate-xma decoder source), a Python with numpy + Pillow (`SkatePython`) | converting Skate 3 |
+| for `-SkateData` | the pinned donor engine tools and the skate-xma decoder source in `downloads\` (see "What gets downloaded"), a Python with numpy + Pillow (`SkatePython`) | converting Skate 3 |
 | vicerpf | RPF9 archive tool (`vicerpf.exe`, built with cargo) | reading the game archives |
 | Python | 3.12+ (stdlib only) | the generators in `tools/gen` |
 | CMake + MSVC | CMake 3.24+, Visual Studio 2026 Build Tools (x64, C++20) | building the plugin |
@@ -48,13 +48,34 @@ install).
 
 - **Player setup** (the default): for the release zip, whose `bin\` holds the prebuilt plugin (`vise-skate.asi`,
   `SkateVRuntime.dll`, `xex_image.exe`, `skate-xma.exe`). Pick the GTA VI folder and your Skate 3 disc (both
-  usually found for you; larp's folder is found in `%LOCALAPPDATA%\CNF-Larp-Community`), press **Install**. No
-  compilers: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python (~31 MB) is downloaded
-  into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
+  usually found for you; larp's folder is found in `%LOCALAPPDATA%\CNF-Larp-Community`), check the Downloads page,
+  press **Install**. No compilers: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python
+  (~31 MB, bundled in the release) is unpacked into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
   stance (Regular/Goofy) and the restart option. In a source checkout without `bin\` the wizard says the binaries
   must be built and offers the developer setup.
 - **Developer setup** (`Setup - Developer.cmd`, or the button on the first page): every path of `setup.config.ps1` with a
   live check, the options below (build, generators, Skate data, world data, install), then the same run.
+- **Downloads page** (both modes, just before the run): one card per external file your options need, with what it
+  is, why, its licence, links to the project and the exact pinned version. **Download** fetches it into `downloads\`
+  (progress shown), **Open link** opens it in your browser so you can download it yourself (your antivirus scans it),
+  **I have it...** copies the file you picked into `downloads\`. Every file is checked before use (SHA-256, or for a
+  GitHub source zip the commit id that `git archive` writes as the zip comment); Start stays blocked until all are
+  verified. `setup.ps1` itself never downloads: a missing file fails its step with where to get it, unless you run
+  `setup.ps1 -Fetch` (downloads the missing ones it needs, as the Download button does).
+
+### What gets downloaded
+
+Listed in [`downloads.json`](downloads.json) (the wizard reads it). Bundled = the release zip carries it pre-filled in
+`downloads\`, verified, with its licence files and source in `licenses\<id>\`.
+
+| Item | Why | Licence | Mode | Bundled |
+|---|---|---|---|---|
+| [skate-3-rust-engine](https://github.com/SK8-ENGINE/skate-3-rust-engine) @ [`cb79689`](https://github.com/SK8-ENGINE/skate-3-rust-engine/tree/cb7968930f14dad38457e98720d1a274e469eec2) (source zip) | its `tools/asset_pipeline` converts your Skate 3 disc (Skate 3 data) | asset_pipeline + HUD modules Apache-2.0 by grant; the rest none (run in place only) | Player, Dev | no: most of it has no licence |
+| [SK8V](https://github.com/becaring/SK8V) @ [`6a1a6e2`](https://github.com/becaring/SK8V/tree/6a1a6e2e369d1bc11382636400ed2b9d99a58142) (source zip, `rust/skate-xma` used) | builds the `skate-xma` audio decoder (releases ship it prebuilt) | LGPL-2.1-or-later | Dev | no (source; the built `skate-xma.exe` is) |
+| [Python 3.13.15 embeddable](https://www.python.org/downloads/release/python-31315/) | runs the generators and the conversion when no Python 3.12+ with numpy + Pillow is found | PSF-2.0 | Player | yes |
+| [numpy 2.2.6](https://pypi.org/project/numpy/2.2.6/) wheel | the conversion tools (with the portable Python) | BSD-3-Clause + bundled-library notices | Player | yes |
+| [Pillow 11.3.0](https://pypi.org/project/pillow/11.3.0/) wheel | the conversion tools (with the portable Python) | MIT-CMU (HPND) | Player | yes |
+| [vicerpf-core](https://github.com/0x000NULL/vicerpf) @ `582b5ab`, crates.io crates, Rust 1.98.1 (rustup) | the developer build; fetched by cargo / rustup, not staged (shown for information) | MIT / per crate / MIT + Apache-2.0 | Dev | n/a |
 
 The wizard writes `setup.config.ps1` (and reads it next time), runs `setup.ps1` in the background with a progress
 bar per step, an overall bar with the time left, the live log (also saved under `build\setup-logs\`), Cancel (stops
@@ -71,7 +92,8 @@ no game-derived data (since 2026-12-09 it reads the card thumbnails, ramp models
 files the player's own setup generates, see below); the script checks that positively (no source includes a generated
 header; the built `.asi` holds no PNG and none of the ramp / rail archetype names) and puts nothing from `generated\`
 into the zip. It ships `bin\skate_rail_census.exe` (our tool, no game data) so the player setup can build the park
-rails without Rust.
+rails without Rust, and the bundled downloads (fetch them first: the wizard's Downloads page in Player mode, or
+`setup.ps1 -Mode Player -Fetch`; packaging fails when one is missing or its hash differs).
 
 ## Setup (manual)
 
@@ -117,11 +139,11 @@ skate-park prebake cells are retired: they overrode the world cache; `bake_preba
 **Skate 3 data: `.\setup.ps1 -SkateData`.** Converts your own Skate 3 (Xbox 360) disc (`SkateDisc`: the ISO or its
 extracted folder) into `SkateDataDir` (`assets\`: physics, skater, HUD; `audio\`: sample cache and tuning), with
 `tools/skate3/prepare-skate.py` (the Skate half of SK8V's `prepare.py`, no GTA V needed): disc, convert, audio,
-audio-tuning, each resumable. It fetches the donor engine's conversion tools
+audio-tuning, each resumable. It unpacks the donor engine's conversion tools
 ([SK8-ENGINE/skate-3-rust-engine](https://github.com/SK8-ENGINE/skate-3-rust-engine) at the pinned `cb79689`; run in
-place, not copied) and builds the `skate-xma` audio decoder from SK8V's upstream (LGPL-2.1+, not vendored) into
-`generated\work`, unless `SkateDonorDir` / `SkateXma` point at copies you have. Needs git and a Python with numpy and
-Pillow (`SkatePython`). A few minutes and about 1.5 GB. If you already converted Skate 3 with SK8V, just set
+place, not copied) and builds the `skate-xma` audio decoder from SK8V's source (LGPL-2.1+, not vendored) into
+`generated\work`, from the verified source zips in `downloads\` (see "What gets downloaded"), unless `SkateDonorDir` /
+`SkateXma` point at copies you have. Needs a Python with numpy and Pillow (`SkatePython`); git is not needed. A few minutes and about 1.5 GB. If you already converted Skate 3 with SK8V, just set
 `SkateDataDir` to that folder.
 
 **vise-skate-gen (the world-data generator in Rust).** `tools/vise-skate-gen` is one CLI, `vise-skate-gen.exe`, that

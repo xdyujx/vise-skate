@@ -1,42 +1,32 @@
 # Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: from SK8V tools/get-python.ps1 (Apache-2.0, runtime/LICENSE);
 # target <repo>\python, '##VS progress' lines for setup.ps1 (tools\setup-ui.ps1), ASCII only.
 #
-# Downloads the Python setup runs on (player mode, when no suitable Python is found) into <repo>\python: the official
-# embeddable Python from python.org plus the numpy and Pillow wheels from PyPI (the donor tools' pins), each checked
-# against its published SHA-256 before use. About 31 MB; nothing is installed system-wide and your own Python is never
-# touched. setup.ps1 runs it in its 'python' step (the wizard's Install button says so first).
+# 2026-12-09: no download here any more: the files come from <repo>\downloads\ (downloads.json; the wizard's Downloads
+# page), each checked against its pinned SHA-256 before use.
+#
+# Builds the Python setup runs on (player mode, when no suitable Python is found) in <repo>\python: the official
+# embeddable Python from python.org plus the numpy and Pillow wheels from PyPI (the donor tools' pins). About 31 MB;
+# nothing is installed system-wide and your own Python is never touched. setup.ps1 runs it in its 'python' step.
 #   powershell -ExecutionPolicy Bypass -File tools\get-python.ps1
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Target = Join-Path $Root 'python'
-$Pins = @(
-  @{ Url = 'https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip'
-     Sha = 'd1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf' },
-  @{ Url = 'https://files.pythonhosted.org/packages/cb/3b/d58c12eafcb298d4e6d0d40216866ab15f59e55d148a5658bb3132311fcf/numpy-2.2.6-cp313-cp313-win_amd64.whl'
-     Sha = 'b0544343a702fa80c95ad5d3d608ea3599dd54d4632df855e4c8d24eb6ecfa1c' },
-  @{ Url = 'https://files.pythonhosted.org/packages/23/85/397c73524e0cd212067e0c969aa245b01d50183439550d24d9f55781b776/pillow-11.3.0-cp313-cp313-win_amd64.whl'
-     Sha = '0bce5c4fd0921f99d2e858dc4d4d64193407e1b99478bc5cacecba2311abde51' }
-)
+. (Join-Path $PSScriptRoot 'setup-checks.ps1')
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $stage = "$Target.download"
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory $stage | Out-Null
-$web = New-Object Net.WebClient
+$ids = @('python', 'numpy', 'pillow')
 $i = 0
-foreach ($pin in $Pins) {
-  $name = [IO.Path]::GetFileName($pin.Url)
-  $file = Join-Path $stage $name
-  Write-Host ('##VS progress pct={0} msg="downloading {1}"' -f [int](90 * $i / $Pins.Count), $name)
-  Write-Host "== python: Downloading $name"
-  $web.DownloadFile($pin.Url, $file)
-  $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
-  if ($sha -ne $pin.Sha) { throw "$name does not match its published SHA-256 (got $sha); nothing was installed" }
+foreach ($id in $ids) {
+  $file = Get-VsStaged $Root $id   # throws "<name> is missing: ..." / wrong file
+  $name = Split-Path $file -Leaf
+  Write-Host ('##VS progress pct={0} msg="unpacking {1}"' -f [int](90 * $i / $ids.Count), $name)
+  Write-Host "== python: unpacking $name (SHA-256 verified)"
   # The interpreter goes to the root, the wheels (plain zips) into site-packages.
   $dest = if ($name.EndsWith('.zip')) { "$stage\py" } else { "$stage\py\Lib\site-packages" }
   [IO.Compression.ZipFile]::ExtractToDirectory($file, $dest)
-  Remove-Item -LiteralPath $file
   $i++
 }
 Write-Host '##VS progress pct=92 msg="checking the downloaded Python"'

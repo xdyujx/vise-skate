@@ -36,7 +36,9 @@ __pycache__/
 # Claude Code (agent worktrees, local settings)
 /.claude/
 
-# Portable Python downloaded by the player setup (tools/get-python.ps1)
+# Downloads staged by the setup wizard (downloads.json; a release ships the bundled ones) and the portable Python
+# tools/get-python.ps1 unpacks from them
+/downloads/
 /python/
 /python.download/
 /setup-gui-error.log

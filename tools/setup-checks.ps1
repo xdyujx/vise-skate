@@ -126,30 +126,114 @@ function Test-VsSkatePython([string]$Path) {
 }
 function Get-VsSkatePins([string]$Repo) {
     $lock = Get-Content -Raw (Join-Path $Repo 'tools\skate3\upstreams.lock.json') | ConvertFrom-Json
-    [pscustomobject]@{
+    $p = [pscustomobject]@{
         Donor = $lock.repositories | Where-Object { $_.name -eq 'skate-3-rust-engine-donor' }
         Sk8v  = $lock.repositories | Where-Object { $_.name -eq 'SK8V' }
     }
+    # downloads.json stages these commits' source zips: the two pin lists must agree
+    foreach ($x in @(@('donor', $p.Donor), @('sk8v', $p.Sk8v))) {
+        if ((Get-VsDownload $Repo $x[0]).commit -ne $x[1].commit) { throw "downloads.json '$($x[0])' and tools\skate3\upstreams.lock.json pin different commits" }
+    }
+    $p
 }
-# $CanDownload: player mode fetches the pinned commit's source archive from GitHub when git is missing.
-function Test-VsDonor([string]$Dir, $Pin, [bool]$CanDownload = $false) {
+function Test-VsDonor([string]$Dir, $Pin) {
     if ($Dir) {
         if (-not (Test-Path -LiteralPath (Join-Path $Dir 'tools\asset_pipeline\asset_exports.py'))) { throw "$Dir is not a skate-3-rust-engine checkout" }
         return New-VsResult $Dir "$Dir (yours; must be at $($Pin.commit.Substring(0, 9)))"
     }
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-        if ($CanDownload) { return New-VsResult '' "downloaded by the Skate 3 data step: $($Pin.url -replace '\.git$', '') @ $($Pin.commit.Substring(0, 9)) (source archive)" }
-        throw 'git not found (needed to fetch the donor engine tools; or set SkateDonorDir)'
-    }
-    New-VsResult '' "fetched by -SkateData: $($Pin.url) @ $($Pin.commit.Substring(0, 9))"
+    New-VsResult '' "from downloads\ (the wizard's Downloads page): $($Pin.url -replace '\.git$', '') @ $($Pin.commit.Substring(0, 9))"
 }
 function Test-VsSkateXma([string]$Path, $Pin) {
     if ($Path) {
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "SkateXma '$Path' not found" }
         return New-VsResult $Path "$Path (yours)"
     }
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git not found (needed to fetch the skate-xma decoder source; or set SkateXma)' }
-    New-VsResult '' "built by -SkateData from $($Pin.url) @ $($Pin.commit.Substring(0, 9)) (rust/skate-xma, LGPL-2.1+)"
+    New-VsResult '' "built by -SkateData from downloads\: $($Pin.url -replace '\.git$', '') @ $($Pin.commit.Substring(0, 9)) (rust/skate-xma, LGPL-2.1+)"
+}
+
+# ---- downloads (downloads.json): every file setup takes from the internet, pinned, staged in <repo>\downloads\ -------
+# The wizard's Downloads page fetches them (or copies a file you downloaded yourself); setup.ps1 only uses them after
+# their check passes (SHA-256, or for a GitHub source zip the commit id git-archive writes as the zip comment) and never
+# downloads, unless -Fetch. A release carries the redistributable ones pre-filled (licenses\<id>\ beside them).
+function Get-VsDownloads([string]$Repo) { (Get-Content -Raw -LiteralPath (Join-Path $Repo 'downloads.json') | ConvertFrom-Json).downloads }
+function Get-VsDownload([string]$Repo, [string]$Id) { Get-VsDownloads $Repo | Where-Object { $_.id -eq $Id } }
+function Get-VsDownloadPath([string]$Repo, $Item) { Join-Path $Repo "downloads\$($Item.file)" }
+# The zip comment: from the end-of-central-directory record (PK 5 6; comment length at +20, the text after it).
+function Get-VsZipComment([string]$Path) {
+    $fs = [IO.File]::OpenRead($Path)
+    try { $n = [int][Math]::Min($fs.Length, 65557); [void]$fs.Seek(-$n, 'End'); $b = New-Object byte[] $n; [void]$fs.Read($b, 0, $n) } finally { $fs.Close() }
+    for ($i = $n - 22; $i -ge 0; $i--) {
+        if ($b[$i] -eq 0x50 -and $b[$i + 1] -eq 0x4B -and $b[$i + 2] -eq 5 -and $b[$i + 3] -eq 6) {
+            return [Text.Encoding]::ASCII.GetString($b, $i + 22, [Math]::Min([BitConverter]::ToUInt16($b, $i + 20), $n - $i - 22))
+        }
+    }
+    ''
+}
+# State ok | missing | wrong; Text for the wizard card and setup's messages.
+function Test-VsDownload([string]$Repo, $Item) {
+    $p = Get-VsDownloadPath $Repo $Item
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return [pscustomobject]@{ State = 'missing'; Text = "missing: downloads\$($Item.file)"; Path = $p } }
+    if ($Item.sha256) { $what = 'SHA-256'; $want = $Item.sha256; $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }
+    else { $what = 'commit'; $want = $Item.commit; $got = "$(Get-VsZipComment $p)".Trim() }
+    if ($got -ne $want) { return [pscustomobject]@{ State = 'wrong'; Text = "wrong file: downloads\$($Item.file) has $what '$got', expected $want"; Path = $p } }
+    $note = if (Test-Path -LiteralPath (Join-Path $Repo "licenses\$($Item.id)\SOURCE.txt")) { ', bundled with this release' } else { '' }
+    [pscustomobject]@{ State = 'ok'; Text = "verified: downloads\$($Item.file) ($what $($want.Substring(0, 12))$note)"; Path = $p }
+}
+# The commit an unpacked source tree is at: .sk8v-pin (unpacked from a zip), else git (your own checkout); '' = none.
+function Get-VsPinnedHead([string]$Dir) {
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir)) { return '' }
+    $pin = Join-Path $Dir '.sk8v-pin'
+    if (-not (Test-Path (Join-Path $Dir '.git')) -and (Test-Path $pin)) { return "$(Get-Content -LiteralPath $pin -TotalCount 1)".Trim() }
+    "$(Invoke-VsQuiet 'git' @('-c', "safe.directory=$($Dir -replace '\\', '/')", '-C', $Dir, 'rev-parse', 'HEAD'))".Trim()
+}
+# The wizard's card state: a source zip already unpacked at its pin in <GeneratedDir>\work\upstream needs no file.
+function Get-VsDownloadState([string]$Repo, $Item, [string]$Gen) {
+    if ($Item.unpack -and (Get-VsPinnedHead (Join-Path $Gen "work\upstream\$($Item.unpack)")) -eq $Item.commit) {
+        return [pscustomobject]@{ State = 'ok'; Text = "already unpacked at $($Item.commit.Substring(0, 9)) in $(Join-Path $Gen "work\upstream\$($Item.unpack)")" }
+    }
+    Test-VsDownload $Repo $Item
+}
+# Downloads $Item into downloads\ (a .part file, renamed when complete), then checks it. $Progress (a synchronized
+# hashtable) gets Bytes / Total for the wizard's card.
+function Save-VsDownload([string]$Repo, $Item, [hashtable]$Progress = @{}) {
+    $dst = Get-VsDownloadPath $Repo $Item; $part = "$dst.part"
+    New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $resp = [Net.WebRequest]::Create($Item.url).GetResponse()
+    try {
+        $Progress.Total = $resp.ContentLength; $in = $resp.GetResponseStream(); $out = [IO.File]::Create($part)
+        try {
+            $buf = New-Object byte[] 262144; $n = 0L
+            while (($r = $in.Read($buf, 0, $buf.Length)) -gt 0) { $out.Write($buf, 0, $r); $n += $r; $Progress.Bytes = $n }
+        } finally { $out.Close(); $in.Close() }
+    } finally { $resp.Close() }
+    Move-Item -LiteralPath $part -Destination $dst -Force
+    Test-VsDownload $Repo $Item
+}
+# The verified file of download $Id (setup.ps1, get-python.ps1); -Fetch first downloads it when missing or wrong.
+function Get-VsStaged([string]$Repo, [string]$Id, [bool]$Fetch = $false) {
+    $it = Get-VsDownload $Repo $Id
+    if ($Fetch -and (Test-VsDownload $Repo $it).State -ne 'ok') { Write-Host "    download $($it.url)"; [void](Save-VsDownload $Repo $it) }
+    $t = Test-VsDownload $Repo $it
+    if ($t.State -eq 'ok') { return $t.Path }
+    if ($t.State -eq 'missing') { throw "$($it.name) is missing: open the wizard's Downloads page or put $($it.file) in downloads\ ($($it.url))" }
+    throw "$($it.name): $($t.Text); download it again (the wizard's Downloads page, or $($it.url))"
+}
+# A pinned GitHub source zip from downloads\, unpacked once into $Upstream\<unpack> with its commit in .sk8v-pin
+# (tools\skate3\_common.py reads it too); a tree already at the pin is kept. Returns the folder.
+function Expand-VsPinned([string]$Repo, [string]$Upstream, [string]$Id, [bool]$Fetch = $false) {
+    $it = Get-VsDownload $Repo $Id
+    $dir = Join-Path $Upstream $it.unpack
+    if ((Get-VsPinnedHead $dir) -eq $it.commit) { return $dir }
+    $zip = Get-VsStaged $Repo $Id $Fetch
+    $tmp = "$dir.unpack"
+    foreach ($d in $tmp, $dir) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
+    Move-Item -LiteralPath (Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1).FullName -Destination $dir
+    Remove-Item -LiteralPath $tmp -Recurse -Force
+    Set-Content -LiteralPath (Join-Path $dir '.sk8v-pin') -Value $it.commit -Encoding ASCII
+    $dir
 }
 function Test-VsLarpBin([string]$Dir) {
     if (-not $Dir) { throw 'LarpBin not set (larp''s bin folder: the install target)' }
@@ -185,7 +269,7 @@ function Test-VsPrebuilt([string]$Repo) {
     if ($missing) { throw "bin\ lacks $($missing -join ', '): not a release folder (build them with the developer setup, or use the release zip)" }
     New-VsResult (Join-Path $Repo 'bin') "$(Join-Path $Repo 'bin') (prebuilt plugin, runtime, decoders)"
 }
-# The portable Python tools\get-python.ps1 downloads (official embeddable Python + numpy + Pillow).
+# The portable Python tools\get-python.ps1 unpacks from downloads\ (official embeddable Python + numpy + Pillow).
 function Get-VsPortablePython([string]$Repo) { Join-Path $Repo 'python\python.exe' }
 # Player mode: one Python for the generators and the Skate 3 conversion (3.12+, numpy, Pillow). Value = the python.exe
 # to use, or '' = none suitable yet: setup downloads the portable one (Warn says so).
@@ -201,13 +285,13 @@ function Test-VsPlayerPython([string]$Path, [string]$Repo) {
     }
     $pre = ''
     if ($why) { $pre = ($why -replace ' \(the donor tools need them.*', '') + ': ' }
-    New-VsResult '' 'not found' "${pre}setup downloads the official embeddable Python + numpy + Pillow (~31 MB) into python\"
+    New-VsResult '' 'not found' "${pre}setup unpacks the official embeddable Python + numpy + Pillow (~31 MB, the Downloads page) into python\"
 }
 
 # One setting of setup.config.ps1 -> a result for the wizard: State ok | warn | fail | empty, Text, Value.
 # $All = every current setting (some checks look at others); $Opt = @{ SkateData = bool; Mode = 'Player' | 'Dev' }.
 function Test-VsSetting([string]$Name, [string]$Value, [hashtable]$All, [string]$Repo, [hashtable]$Opt = @{}) {
-    $optional = @{ SkatePython = 'the Python above'; SkateDonorDir = 'fetched with git'; SkateXma = 'built from source';
+    $optional = @{ SkatePython = 'the Python above'; SkateDonorDir = 'from downloads\'; SkateXma = 'built from source';
                    BackupDir = '<repo>\backups'; GeneratedDir = '<repo>\generated' }
     try {
         $r = switch ($Name) {
@@ -221,7 +305,7 @@ function Test-VsSetting([string]$Name, [string]$Value, [hashtable]$All, [string]
             'SkateDataDir' { Test-VsSkateDataDir $Value ([bool]$Opt.SkateData) }
             'SkateDisc'    { if (-not $Value -and -not $Opt.SkateData) { New-VsResult '' 'only needed for "Skate 3 data"' } else { Test-VsSkateDisc $Value } }
             'SkatePython'  { if (-not $Value) { $py = if ($All.Python) { $All.Python } else { 'python' }; $x = Test-VsSkatePython $py; $x.Text = "empty = Python above: $($x.Text)"; $x } else { Test-VsSkatePython $Value } }
-            'SkateDonorDir' { Test-VsDonor $Value (Get-VsSkatePins $Repo).Donor ($Opt.Mode -eq 'Player') }
+            'SkateDonorDir' { Test-VsDonor $Value (Get-VsSkatePins $Repo).Donor }
             'SkateXma'     { if (-not $Value -and (Test-Path (Join-Path $Repo 'bin\skate-xma.exe'))) { New-VsResult '' "prebuilt: $(Join-Path $Repo 'bin\skate-xma.exe')" } else { Test-VsSkateXma $Value (Get-VsSkatePins $Repo).Sk8v } }
             'LarpBin'      { Test-VsLarpBin $Value }
             'Launcher'     { Test-VsLauncher $Value }

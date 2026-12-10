@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "notes": "vise-skate (2026-12-09): the upstreams setup.ps1 -SkateData fetches (never committed; into <GeneratedDir>\\work\\upstream). Entries copied from SK8V's upstreams.lock.json (Apache-2.0); SK8V added for its LGPL skate-xma decoder.",
+  "notes": "vise-skate (2026-12-09): the upstreams setup.ps1 -SkateData unpacks (never committed; source zips from downloads\\, pinned again in downloads.json, which must agree; into <GeneratedDir>\\work\\upstream). Entries copied from SK8V's upstreams.lock.json (Apache-2.0); SK8V added for its LGPL skate-xma decoder.",
   "repositories": [
     {
       "name": "skate-3-rust-engine-donor",

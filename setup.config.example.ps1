@@ -34,8 +34,9 @@
     # A Python with numpy and Pillow (the donor conversion tools need them; empty = Python above):
     #   <python> -m pip install numpy==2.2.6 Pillow==11.3.0
     SkatePython  = ''
-    # Optional: an existing skate-3-rust-engine checkout at cb79689 (empty = -SkateData fetches it with git into
-    # generated\work\upstream), and an existing skate-xma.exe (empty = built from SK8V's upstream, LGPL-2.1+).
+    # Optional: an existing skate-3-rust-engine checkout at cb79689 (empty = -SkateData unpacks the pinned source zip
+    # from downloads\ into generated\work\upstream), and an existing skate-xma.exe (empty = built from SK8V's source
+    # zip in downloads\, LGPL-2.1+). downloads\: the setup wizard's Downloads page, or setup.ps1 -Fetch.
     SkateDonorDir = ''
     SkateXma     = ''
 

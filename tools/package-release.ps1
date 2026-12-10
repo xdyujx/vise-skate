@@ -9,6 +9,11 @@
 #   tools\*.ps1 (setup tools), tools\gen\*.py, tools\skate3\*.py + upstreams.lock.json  scripts only
 #   LICENSE, NOTICE, runtime\LICENSE, runtime\NOTICE
 #   licenses\skate-xma\  the LGPL text + SOURCE.txt (where its source is: repo url @ commit)
+#   downloads.json + downloads\: the redistributable downloads ("bundle": true: the embeddable Python, the numpy and
+#                       Pillow wheels), taken verified from this checkout's downloads\ (the wizard's Downloads page
+#                       fetches them); each with licenses\<id>\: its licence files from inside the archive + SOURCE.txt
+#                       (url, version, SHA-256). The donor engine (no licence for most of it) and SK8V's source are
+#                       never bundled: the player's Downloads page offers the donor.
 #   README-player.md
 #
 # It REFUSES to package when the plugin carries game-derived data: a source file including a generated header, or the
@@ -127,7 +132,7 @@ if (Test-Path -LiteralPath $genTool) {
     Copy-In $genTool 'bin\vise-skate-gen.exe'
     Copy-In (Join-Path $Repo 'tools\vise-skate-gen\THIRD_PARTY_NOTICES.md') 'licenses\vise-skate-gen\THIRD_PARTY_NOTICES.md'
 } else { Write-Host "package-release: $genTool not built: the release's -WorldData falls back to Python (slow)" -ForegroundColor Yellow }
-foreach ($f in 'vise-skate.ini', 'Setup - Player.cmd', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
+foreach ($f in 'vise-skate.ini', 'Setup - Player.cmd', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'downloads.json', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
     Copy-In (Join-Path $Repo $f) $f
 }
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'tools') -Filter *.ps1) { if ($f.Name -ne 'package-release.ps1') { Copy-In $f.FullName "tools\$($f.Name)" } }
@@ -141,6 +146,34 @@ Set-Content -LiteralPath (Join-Path $stage 'licenses\skate-xma\SOURCE.txt') -Enc
     "Source: $srcNote"
     'The licence text is COPYING.LESSER in this folder. The developer setup (setup.ps1 -Mode Dev -SkateData) rebuilds it from that source.'
 )
+# The bundled downloads: exactly the pinned files (hash-checked), their licence files from inside each archive (the
+# root or *.dist-info licence files, and numpy's per-module ones; numpy's LICENSE.txt carries its bundled libraries'
+# notices), and where each came from.
+. (Join-Path $Repo 'tools\setup-checks.ps1')
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+foreach ($it in @(Get-VsDownloads $Repo | Where-Object { $_.bundle })) {
+    $t = Test-VsDownload $Repo $it
+    if ($t.State -ne 'ok') { Stop-Package "bundled download $($it.id): $($t.Text) (fetch it on the wizard's Downloads page or with setup.ps1 -Fetch)" }
+    Copy-In $t.Path "downloads\$($it.file)"
+    $lic = Join-Path $stage "licenses\$($it.id)"
+    $z = [IO.Compression.ZipFile]::OpenRead($t.Path)
+    try {
+        $n = 0
+        foreach ($e in $z.Entries | Where-Object { $_.FullName -match '(^|/)(LICEN[CS]E|COPYING|NOTICE)[^/]*$' }) {
+            $dst = Join-Path $lic ($e.FullName -replace '/', '\')
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dst, $true); $n++
+        }
+    } finally { $z.Dispose() }
+    if (-not $n) { Stop-Package "no licence file inside $($it.file): it must ship with its licence" }
+    Set-Content -LiteralPath (Join-Path $lic 'SOURCE.txt') -Encoding ascii -Value @(
+        "downloads\$($it.file) is $($it.name), unmodified."
+        "Source: $($it.url)"
+        "Version: $($it.version) ($($it.versionUrl))"
+        "SHA-256: $($it.sha256)"
+        "Licence: $($it.licence) (the licence files in this folder are copied from inside the archive)"
+    )
+}
 
 # a last guard: nothing game-derived in the staged tree
 $bad = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
