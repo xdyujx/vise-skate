@@ -6,7 +6,8 @@
 #   bin\vise-skate.asi, bin\SkateVRuntime.dll, bin\xex_image.exe, bin\skate-xma.exe   prebuilt (no compilers needed)
 #   bin\vicerpf.exe + licenses\vicerpf\LICENSE                                       optional (vicerpf is MIT)
 #   vise-skate.ini, Setup - Player.cmd, setup-gui.ps1, setup.ps1, install.ps1, setup.config.example.ps1
-#   tools\*.ps1 (setup tools), tools\gen\*.py, tools\skate3\*.py + upstreams.lock.json  scripts only
+#   tools\*.ps1 (setup tools), tools\skate3\*.py + upstreams.lock.json  scripts only (no tools\gen: players use
+#                       bin\vise-skate-gen.exe)
 #   LICENSE, NOTICE, runtime\LICENSE, runtime\NOTICE
 #   licenses\skate-xma\  the LGPL text + SOURCE.txt (where its source is: repo url @ commit)
 #   downloads.json + downloads\: the redistributable downloads ("bundle": true: the embeddable Python, the numpy and
@@ -127,18 +128,17 @@ if ($Vicerpf) {
     if (-not $vl) { Stop-Package 'vicerpf is MIT: its LICENSE must ship with it, and none was found next to its source' }
     Copy-In $vl.FullName 'licenses\vicerpf\LICENSE'
 }
-# vise-skate-gen.exe (tools\vise-skate-gen, Rust: the world collision cache; setup.ps1 -WorldData runs bin\'s copy in
-# player mode, the Python generator when it is missing). Build: cargo build --release --locked in tools\vise-skate-gen.
+# vise-skate-gen.exe (tools\vise-skate-gen, Rust): every generator of the player setup (the release has no Python ones).
+# Build: cargo build --release --locked in tools\vise-skate-gen.
 $genTool = Join-Path $Repo 'tools\vise-skate-gen\target\release\vise-skate-gen.exe'
-if (Test-Path -LiteralPath $genTool) {
-    Copy-In $genTool 'bin\vise-skate-gen.exe'
-    Copy-In (Join-Path $Repo 'tools\vise-skate-gen\THIRD_PARTY_NOTICES.md') 'licenses\vise-skate-gen\THIRD_PARTY_NOTICES.md'
-} else { Write-Host "package-release: $genTool not built: the release's -WorldData falls back to Python (slow)" -ForegroundColor Yellow }
+if (-not (Test-Path -LiteralPath $genTool)) { Stop-Package "$genTool not built (cargo build --release --locked in tools\vise-skate-gen)" }
+Copy-In $genTool 'bin\vise-skate-gen.exe'
+Copy-In (Join-Path $Repo 'tools\vise-skate-gen\THIRD_PARTY_NOTICES.md') 'licenses\vise-skate-gen\THIRD_PARTY_NOTICES.md'
 foreach ($f in 'vise-skate.ini', 'Setup - Player.cmd', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'downloads.json', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
     Copy-In (Join-Path $Repo $f) $f
 }
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'tools') -Filter *.ps1) { if ($f.Name -ne 'package-release.ps1') { Copy-In $f.FullName "tools\$($f.Name)" } }
-foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'tools\gen') -Filter *.py) { Copy-In $f.FullName "tools\gen\$($f.Name)" }
+# tools\gen\*.py (the Python references) stay out: players run bin\vise-skate-gen.exe; developers clone the repo
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'tools\skate3') -File | Where-Object { $_.Extension -in '.py', '.json' }) { Copy-In $f.FullName "tools\skate3\$($f.Name)" }
 Copy-In (Join-Path $Repo 'docs\README-player.md') 'README-player.md'
 Copy-In $lgpl 'licenses\skate-xma\COPYING.LESSER'

@@ -452,7 +452,7 @@ namespace VsSetup {
                 <TextBlock Style="{StaticResource H2}" Text="You need"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; GTA VI (Xbox Series 1.0.2.1 dump) running on larp"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; VISE installed in larp"/>
-                <TextBlock Style="{StaticResource Body}" Text="&#x2022; Your Skate 3 (Xbox 360) disc image or extracted folder"/>
+                <TextBlock Style="{StaticResource Body}" Text="&#x2022; Skate 3 for Xbox 360 as an ISO (e.g. Skate3.iso, a dump of your own disc) or its extracted folder"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; A controller"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; About 5 GB free disk space"/>
               </StackPanel>
@@ -469,8 +469,8 @@ namespace VsSetup {
             <Border Grid.Column="4" Style="{StaticResource Card}">
               <StackPanel>
                 <TextBlock Style="{StaticResource H2}" Text="How long"/>
-                <TextBlock Style="{StaticResource Body}" Text="About 45-75 minutes the first time, mostly the city's collision (you can switch that off under Advanced: about 15 minutes then)."/>
-                <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="No Visual Studio, CMake or Rust needed. If no suitable Python is found, the Downloads page offers an official portable one (~31 MB, kept in this folder)."/>
+                <TextBlock Style="{StaticResource Body}" Text="About 15-25 minutes the first time, mostly the city's collision (you can switch that off under Advanced: about 5-10 minutes then)."/>
+                <TextBlock Style="{StaticResource Body}" Margin="0,10,0,0" Text="No Visual Studio, CMake or Rust needed. Python is only used to convert Skate 3: if no suitable one is found, the Downloads page offers an official portable one (~31 MB, kept in this folder)."/>
               </StackPanel>
             </Border>
           </Grid>
@@ -499,7 +499,7 @@ namespace VsSetup {
               <StackPanel>
                 <TextBlock Style="{StaticResource H2}" Text="What you need"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; Your GTA VI Xbox Series 1.0.2.1 dump (exe + .rpf)"/>
-                <TextBlock Style="{StaticResource Body}" Text="&#x2022; Your Skate 3 (Xbox 360) ISO or extracted disc"/>
+                <TextBlock Style="{StaticResource Body}" Text="&#x2022; Skate 3 for Xbox 360 as an ISO (Skate3.iso, a dump of your own disc) or its extracted folder"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; larp with VISE installed, and a VISE checkout"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; vicerpf.exe, Python 3.12+, CMake 3.24+ with VS 2026 Build Tools, Rust (rustup)"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; For Skate 3 data: a Python with numpy + Pillow (the pinned donor tools and SK8V source: the Downloads page)"/>
@@ -545,7 +545,7 @@ namespace VsSetup {
                     <CheckBox x:Name="PlSkate" Style="{StaticResource Switch}" Margin="0,0,0,10">
                       <StackPanel>
                         <TextBlock Text="Convert Skate 3 data" FontWeight="SemiBold"/>
-                        <TextBlock Style="{StaticResource Body}" Text="Physics, skater, HUD and sounds from your disc (10-20 min, ~2 GB; quick when already done). Off = layer mode."/>
+                        <TextBlock Style="{StaticResource Body}" Text="Physics, skater, HUD and sounds from your Skate 3 ISO (about 5 min, ~2 GB; quick when already done). Off = layer mode."/>
                       </StackPanel>
                     </CheckBox>
                     <CheckBox x:Name="PlWorld" Style="{StaticResource Switch}" Margin="0,0,0,10">
@@ -622,7 +622,7 @@ namespace VsSetup {
                   <CheckBox x:Name="OptWorldData" Style="{StaticResource Switch}">
                     <StackPanel>
                       <TextBlock Text="World data (recommended, long)" FontWeight="SemiBold" FontSize="14"/>
-                      <TextBlock Style="{StaticResource Body}" Text="The whole map's exact collision tiles, map-wide grind rails and vehicle / prop collision. Tens of minutes, about 2 GB, uses most CPU cores. Without it the plugin samples the world live."/>
+                      <TextBlock Style="{StaticResource Body}" Text="The whole map's exact collision tiles, map-wide grind rails and vehicle / prop collision. About 5-10 minutes, about 2 GB, uses most CPU cores. Without it the plugin samples the world live."/>
                     </StackPanel>
                   </CheckBox>
                 </DockPanel>
@@ -825,7 +825,7 @@ if ($Demo) { $U.DemoBadge.Visibility = 'Visible' }
 # Every setting of setup.config.example.ps1, in the order the Paths page shows them.
 $Settings = @(
     @{ Key = 'GameDir'; Label = 'GTA VI game dump'; Kind = 'folder'; Group = 'Your games'; Hint = 'folder holding game_scarlett_master.exe (1.0.2.1) and the .rpf archives; read only' },
-    @{ Key = 'SkateDisc'; Label = 'Skate 3 disc'; Kind = 'isofolder'; Group = 'Your games'; Hint = 'your Skate 3 (Xbox 360) ISO, or a folder with its extracted files' },
+    @{ Key = 'SkateDisc'; Label = 'Skate 3 ISO'; Kind = 'isofolder'; Group = 'Your games'; Hint = 'Skate3.iso: Skate 3 for Xbox 360, dumped from your own disc (or a folder with its extracted files)' },
     @{ Key = 'SkateDataDir'; Label = 'Skate 3 data output'; Kind = 'folder'; Group = 'Your games'; Hint = 'converted assets\ + audio\ (written by the Skate 3 data step; an SK8V conversion works too)' },
     @{ Key = 'LarpBin'; Label = "larp's bin folder"; Kind = 'folder'; Group = 'Game install (larp + VISE)'; Hint = 'install target; VISE must be installed there' },
     @{ Key = 'Launcher'; Label = 'Game launcher'; Kind = 'file'; Filter = 'Launchers (*.cmd;*.bat;*.exe)|*.cmd;*.bat;*.exe|All files|*.*'; Group = 'Game install (larp + VISE)'; Hint = 'used only to restart the game after an install' },
@@ -1134,24 +1134,26 @@ function Receive-Jobs {
 
 # ---- Options page ---------------------------------------------------------------------------------------------------
 function Get-PlanEstimate {
+    # the plan estimates of setup.ps1 (measured in the 2026-12-10 release test, Rust generators)
+    $names = if (Test-Path (Join-Path (Get-GenDir) 'work\names.txt')) { 0 } else { 200 }
     if ($S.Mode -eq 'Player') {
-        $t = 5 + 60 + 40 + 60 + 60 + 60 + 120 + 10  # + board catalogue, ramp models, previews, park rails (2026-12-09 runtime-data)
-        if ($U.PlSkate.IsChecked) { $t += 900 }
-        if ($U.PlWorld.IsChecked) { $t += 300 + 1500 + 900 + 600 }
+        $t = 5 + $names + 5 + 5 + 5 + 90 + 80 + 60  # board model, catalogue, ramps, previews, park rails, install
+        if ($U.PlSkate.IsChecked) { $t += 60 + 300 }
+        if ($U.PlWorld.IsChecked) { $t += 15 + 360 + 120 + 10 }
         return $t
     }
-    $t = 5
+    $t = 5 + $names
     if ($U.OptBuild.IsChecked) { $t += 420 + 120 }
-    if ($U.OptSkateData.IsChecked) { $t += 900 }
-    if ($U.OptGenerate.IsChecked) { $t += 120 + 40 + 60 + 60 + 60 + 120 }
-    if ($U.OptGenerate.IsChecked -and $U.OptWorldData.IsChecked) { $t += 300 + 1500 + 900 + 600 }
-    if ($U.OptInstall.IsChecked) { $t += 10 }
+    if ($U.OptSkateData.IsChecked) { $t += 300 }
+    if ($U.OptGenerate.IsChecked) { $t += 120 + 90 + 5 + 5 + 5 + 90 + 80 }
+    if ($U.OptGenerate.IsChecked -and $U.OptWorldData.IsChecked) { $t += 15 + 360 + 120 + 10 }
+    if ($U.OptInstall.IsChecked) { $t += 60 }
     $t
 }
 function Get-Required {
     if ($S.Mode -eq 'Player') {
-        $req = @('GameDir', 'Vicerpf', 'LarpBin', 'Python')
-        if ($U.PlSkate.IsChecked) { $req += @('SkateDisc', 'SkateDataDir', 'SkateDonorDir') }
+        $req = @('GameDir', 'Vicerpf', 'LarpBin')
+        if ($U.PlSkate.IsChecked) { $req += @('Python', 'SkateDisc', 'SkateDataDir', 'SkateDonorDir') }  # Python: the Skate 3 conversion only
         return $req
     }
     $req = @('GameDir', 'Vicerpf', 'Python', 'CMake', 'Cargo', 'ViseDir')
@@ -1199,7 +1201,7 @@ function Get-NeededDownloads {
     if ($sd -and -not $S.Rows.SkateDonorDir.Box.Text.Trim()) { $ids += 'donor' }
     $xmaBuilt = Test-Path (Join-Path (Get-GenDir) 'work\skate-xma\target\release\skate-xma.exe')
     if (-not $player -and $sd -and -not $S.Rows.SkateXma.Box.Text.Trim() -and (-not $xmaBuilt -or $U.OptForce.IsChecked)) { $ids += 'sk8v' }
-    if ($player -and $S.Rows.Python.State -eq 'warn') { $ids += @('python', 'numpy', 'pillow') }
+    if ($player -and $sd -and $S.Rows.Python.State -eq 'warn') { $ids += @('python', 'numpy', 'pillow') }
     $ids
 }
 function Get-DlProblem {

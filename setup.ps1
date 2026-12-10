@@ -98,24 +98,25 @@ $Bin = Join-Path $Repo 'bin'
 
 # ---- the plan: every step this run goes through (estimates in seconds; earlier runs' times replace them) -----------
 # world-cache: vise-skate-gen.exe (Rust) unless -PythonWorldData (estimates for an 8-thread PC: tools\vise-skate-gen\README)
-$WorldCacheEst = if ($PythonWorldData) { 3300 } else { 420 }
-$WorldIndexEst = if ($PythonWorldData) { 300 } else { 30 }
+# Rust estimates measured in the 2026-12-10 release test (Player, 32 threads); setup-times.json replaces them after a run
+$WorldCacheEst = if ($PythonWorldData) { 3300 } else { 360 }
+$WorldIndexEst = if ($PythonWorldData) { 300 } else { 15 }
 $WorldRailsEst = if ($PythonWorldData) { 900 } else { 120 }
-$WorldBoundsEst = if ($PythonWorldData) { 600 } else { 15 }
+$WorldBoundsEst = if ($PythonWorldData) { 600 } else { 10 }
 $plan = @(@{ Id = 'deps'; Title = 'Check dependencies'; Est = 5 })
-if (-not $CheckOnly -and -not (Test-Path (Join-Path $Gen 'work\names.txt'))) { $plan += @{ Id = 'names'; Title = 'Archive name list (vicerpf)'; Est = 240 } }
+if (-not $CheckOnly -and -not (Test-Path (Join-Path $Gen 'work\names.txt'))) { $plan += @{ Id = 'names'; Title = 'Archive name list (vicerpf)'; Est = 200 } }
 if (-not $CheckOnly -and $Player) {
-    $plan += @{ Id = 'python'; Title = 'Python (portable one if needed)'; Est = 60 }
-    if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 900 } }
+    # Python only for the Skate 3 conversion: the release's generators are bin\vise-skate-gen.exe
+    if ($SkateData) { $plan += @(@{ Id = 'python'; Title = 'Python (portable one if needed)'; Est = 60 }, @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 300 }) }
     if (-not $SkipGenerate) {
-        $plan += @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 40 }
+        $plan += @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 5 }
         # 2026-12-09 runtime-data: the plugin's data files (ramp models, card previews, park rails) come from the
         # player's own game files too (the park rails need bin\skate_rail_census.exe, shipped in the release)
         $plan += @(
-            @{ Id = 'gen-boards'; Title = 'Board catalogue'; Est = 60 },
-            @{ Id = 'gen-ramps'; Title = 'Ramp models'; Est = 60 },
-            @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 60 },
-            @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 120 })
+            @{ Id = 'gen-boards'; Title = 'Board catalogue'; Est = 5 },
+            @{ Id = 'gen-ramps'; Title = 'Ramp models'; Est = 5 },
+            @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 90 },
+            @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 80 })
         if ($WorldData) {
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = $WorldIndexEst },
@@ -124,20 +125,20 @@ if (-not $CheckOnly -and $Player) {
                 @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = $WorldBoundsEst })
         }
     }
-    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into larp'; Est = 10 } }
+    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into larp'; Est = 60 } }
 } elseif (-not $CheckOnly) {
     if (-not $SkipBuild) { $plan += @{ Id = 'runtime'; Title = 'Build the Skate runtime (cargo)'; Est = 420 } }
-    if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 900 } }
+    if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 300 } }
     if (-not $SkipGenerate) {
         $plan += @(
             @{ Id = 'census'; Title = 'Build the rail census tool'; Est = 120 })
         if (-not $PythonGen) { $plan += @{ Id = 'gen-tool'; Title = 'Build vise-skate-gen (cargo)'; Est = 90 } }
         $plan += @(
-            @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 40 },
-            @{ Id = 'gen-boards'; Title = 'Board catalogue'; Est = 60 },
-            @{ Id = 'gen-ramps'; Title = 'Ramp models'; Est = 60 },
-            @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 60 },
-            @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 120 })
+            @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 5 },
+            @{ Id = 'gen-boards'; Title = 'Board catalogue'; Est = 5 },
+            @{ Id = 'gen-ramps'; Title = 'Ramp models'; Est = 5 },
+            @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 90 },
+            @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 80 })
         if ($WorldData) {
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = $WorldIndexEst },
@@ -147,7 +148,7 @@ if (-not $CheckOnly -and $Player) {
         }
     }
     if (-not $SkipBuild) { $plan += @{ Id = 'plugin'; Title = 'Build the plugin (CMake)'; Est = 120 } }
-    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into larp'; Est = 10 } }
+    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into larp'; Est = 60 } }
 }
 if ($From -and -not ($plan | Where-Object { $_.Id -eq $From })) {
     throw "-From '$From': no such step in this run (steps: $(($plan | ForEach-Object { $_.Id }) -join ', '))"
@@ -268,7 +269,7 @@ try {
     }
 
     # ---- player: Python (the official embeddable one from downloads\, by tools\get-python.ps1, when none is suitable) -
-    if ($Player -and (Enter-Step 'python')) {
+    if ($Player -and $SkateData -and (Enter-Step 'python')) {
         if ($C.Python) { End-VsStep skip "found: $($C.Python)" }
         else {
             foreach ($id in 'python', 'numpy', 'pillow') { [void](Get-VsStaged $Repo $id $Fetch) }   # missing: this step fails saying where to get it
@@ -381,6 +382,7 @@ try {
         function Invoke-GenTool([string]$id, [string[]]$outputs, [string]$pyScript, [string[]]$pyArgs, [string[]]$genArgs) {
             $py = $PythonGen -or ($PythonWorldData -and $id -like 'world-*')
             if ($py -or -not (Test-Path $GenTool)) {
+                if ($Player) { throw "$GenTool not found: unpack the release zip again (it ships the generators)" }
                 if (-not $py) { Write-Host "    $GenTool not found: the Python generator $pyScript instead" }
                 Invoke-Gen $id $outputs $pyScript $pyArgs; return
             }

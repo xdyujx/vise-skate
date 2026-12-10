@@ -24,7 +24,7 @@ How it works: [docs/port-overview.md](docs/port-overview.md).
 | GTA VI game dump | Xbox Series **1.0.2.1** (`game_scarlett_master.exe`, image size 0x0B06D000, timestamp 1794606036) + its `.rpf` archives, your own copy | read (never written) by the generators |
 | larp launcher + VISE | VISE installed into larp's `bin` folder (tested with upstream 0f79f01, v0.3.2+) | loads the plugin; `vise-vfs` streams the board model |
 | VISE checkout | [letilav0/VISE](https://github.com/letilav0/VISE) | SDK headers `sdk/include` (`vise.h`, `vise_game.hpp`) |
-| Skate 3 | your Xbox 360 disc (ISO or extracted folder), converted by `setup.ps1 -SkateData` into `SkateDataDir` (`assets\`, `audio\`; a folder converted earlier by SK8V's own setup works too) | the simulation, sounds, trick fonts (without it: layer mode) |
+| Skate 3 | Skate 3 for Xbox 360 as an ISO (e.g. `Skate3.iso`, a dump of your own disc) or its extracted folder, converted by `setup.ps1 -SkateData` into `SkateDataDir` (`assets\`, `audio\`; a folder converted earlier by SK8V's own setup works too) | the simulation, sounds, trick fonts (without it: layer mode) |
 | for `-SkateData` | the pinned donor engine tools and the skate-xma decoder source in `downloads\` (see "What gets downloaded"), a Python with numpy + Pillow (`SkatePython`) | converting Skate 3 |
 | vicerpf | RPF9 archive tool (`vicerpf.exe`, built with cargo) | reading the game archives |
 | Python | 3.12+ (stdlib only) | only `-PythonGen` / `-PythonWorldData` (the generators run in Rust, `tools/vise-skate-gen`, by default) |
@@ -47,9 +47,9 @@ with cargo (`runtime/target/release/SkateVRuntime.dll`; same release profile as 
 install).
 
 - **Player setup** (the default): for the release zip, whose `bin\` holds the prebuilt plugin (`vise-skate.asi`,
-  `SkateVRuntime.dll`, `xex_image.exe`, `skate-xma.exe`). Pick the GTA VI folder and your Skate 3 disc (both
+  `SkateVRuntime.dll`, `xex_image.exe`, `skate-xma.exe`). Pick the GTA VI folder and your Skate 3 ISO (both
   usually found for you; larp's folder is found in `%LOCALAPPDATA%\CNF-Larp-Community`), check the Downloads page,
-  press **Install**. No compilers: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python
+  press **Install**. No compilers (the generators are `bin\vise-skate-gen.exe`). Python is only for converting Skate 3: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python
   (~31 MB, bundled in the release) is unpacked into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
   stance (Regular/Goofy) and the restart option. In a source checkout without `bin\` the wizard says the binaries
   must be built and offers the developer setup.
@@ -133,11 +133,11 @@ rails without Rust, and the bundled downloads (fetch them first: the wizard's Do
 **World collision: `.\setup.ps1 -WorldData` (recommended).** The world cache (`worldcache` tiles: the map's own
 static collision, decoded offline from the game's `.zbn` bounds into 64 m tiles) is the world collision source: the
 plugin streams the tiles near the player as exact triangles. `-WorldData` builds it, plus map-wide grind rails and
-vehicle / prop collision templates, into `generated/world/` (tens of minutes, about 2 GB); `install.ps1` then installs
+vehicle / prop collision templates, into `generated/world/` (about 5-10 minutes with the Rust generators, about 2 GB); `install.ps1` then installs
 them. Without it the plugin falls back to live sampling (heightfield, wall rays) around the player. (The older
 skate-park prebake cells are retired: they overrode the world cache; `bake_prebake=0` in the ini.)
 
-**Skate 3 data: `.\setup.ps1 -SkateData`.** Converts your own Skate 3 (Xbox 360) disc (`SkateDisc`: the ISO or its
+**Skate 3 data: `.\setup.ps1 -SkateData`.** Converts Skate 3 for Xbox 360, dumped from your own disc (`SkateDisc`: the ISO, e.g. `Skate3.iso`, or its
 extracted folder) into `SkateDataDir` (`assets\`: physics, skater, HUD; `audio\`: sample cache and tuning), with
 `tools/skate3/prepare-skate.py` (the Skate half of SK8V's `prepare.py`, no GTA V needed): disc, convert, audio,
 audio-tuning, each resumable. It unpacks the donor engine's conversion tools
