@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: sv_set_host_world (host-world triangles, ABI stays 8), sv_add_velocity (velocity boost) and sv_get_collision_shapes (debug view). Apache-2.0, LICENSE / NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: sv_set_host_world (host-world triangles, ABI stays 8), sv_add_velocity (velocity boost), sv_get_collision_shapes (debug view) and sv_set_world_collision (diagnostics). Apache-2.0, LICENSE / NOTICE.
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -403,6 +403,14 @@ static_assert(sizeof(SvCollisionShape) == 68);
 static_assert(offsetof(SvCollisionShape, axes) == 20);
 static_assert(offsetof(SvCollisionShape, half_extents) == 56);
 using SvGetCollisionShapesFn = std::uint32_t(__cdecl*)(const void*, SvCollisionShape*, std::uint32_t);
+
+// sv_set_world_collision(rt, mask): optional export (GTA VI port, 2026-12-09,
+// diagnostics; ABI stays 8; not saved). Which volumes meet the world in the
+// solve (and sv_get_collision_shapes): bit 0 skater body parts, bit 1 board
+// deck and trucks (wheels always). 3 = retail (the default). Board-skater
+// contacts keep every volume. Returns the mask now in effect (read back).
+// Export: sv_set_world_collision (resolve by name).
+using SvSetWorldCollisionFn = std::uint32_t(__cdecl*)(void*, std::uint32_t);
 
 // sv_set_verbose_log(rt, enabled): nonzero writes the periodic lines (perf,
 // skater trace, collision streaming) to the runtime log. Returns 1.

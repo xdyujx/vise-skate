@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); collision_shapes (debug view). Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); collision_shapes (debug view); WORLD_COLLISION (diagnostic switches). Apache-2.0, see runtime/NOTICE.
 use super::{GamePhysics, PlayerControls, SkaterRuntime};
 pub use super::skater::SkatevLaunch;
 use crate::{camera::CameraRuntime, graph_runtime::StockGraphs, input::ControllerInput};
@@ -40,6 +40,39 @@ pub struct CollisionShape {
     pub axes: [[f32; 3]; 3],
     /// Box half extents; capsule: [half_length, 0, 0].
     pub half_extents: [f32; 3],
+}
+
+/// SkateV diagnostics (GTA VI port, 2026-12-09, `sv_set_world_collision`):
+/// which volumes meet the world. Bit 0: skater body parts; bit 1: board deck
+/// and trucks (wheels always). 3 = retail; not saved.
+pub static WORLD_COLLISION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3);
+
+/// Drops the volumes `WORLD_COLLISION` switches off from a world query
+/// (the solve's world queries and the debug view only; board-skater and
+/// remote-actor contacts keep every volume).
+pub(super) fn retain_world_collision(volumes: &mut Vec<skate_core::physics::board_world::BoardWorldVolume>) {
+    let mask = WORLD_COLLISION.load(std::sync::atomic::Ordering::Relaxed);
+    volumes.retain(|v| meets_world(v.body, mask));
+}
+
+fn meets_world(body: skate_core::physics::board_step::CollisionBody, mask: u32) -> bool {
+    use skate_core::physics::{board::BodyId, board_step::CollisionBody};
+    match body {
+        CollisionBody::Board(BodyId::Deck | BodyId::FrontTruck | BodyId::BackTruck) => mask & 2 != 0,
+        CollisionBody::Board(_) => true,
+        _ => mask & 1 != 0,
+    }
+}
+
+#[test]
+fn world_collision_switches_keep_the_wheels() {
+    use skate_core::physics::{board::BodyId, board_step::CollisionBody};
+    for mask in 0..4 {
+        assert!(meets_world(CollisionBody::Board(BodyId::LeftBackWheel), mask));
+        assert_eq!(meets_world(CollisionBody::Board(BodyId::Deck), mask), mask & 2 != 0);
+        assert_eq!(meets_world(CollisionBody::Board(BodyId::FrontTruck), mask), mask & 2 != 0);
+        assert_eq!(meets_world(CollisionBody::Attached(3), mask), mask & 1 != 0);
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -247,9 +280,11 @@ impl Session {
         let v = |x: skate_core::math::Vector3| [x.x, x.y, x.z];
         let mut board = super::colliders::world_volumes(&self.physics.board, &self.physics.settings);
         board.retain(|volume| self.skater.board_possession_live.volume_enabled(volume.body));
+        retain_world_collision(&mut board);
         // Err: a hat or an unfiltered volume group (the solve fails the same way): no skater shapes
-        let skater = super::skeleton_colliders::world_volumes(&self.skater.skeleton, &self.skater.skeleton_collision)
+        let mut skater = super::skeleton_colliders::world_volumes(&self.skater.skeleton, &self.skater.skeleton_collision)
             .unwrap_or_default();
+        retain_world_collision(&mut skater);
         let owned = board.iter().map(|b| (0u8, b)).chain(skater.iter().map(|b| (1u8, b)));
         owned
             .map(|(owner, b)| {
