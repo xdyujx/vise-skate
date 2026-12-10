@@ -63,7 +63,8 @@ enum class Kind : uint8_t {
     dbg_world,      // 2026-12-09 debuglegend: world = the baked + auto-generated layers together
     dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
     dbg_auto,       // 2026-12-09 (user): auto collision switch (auto_coll.hpp)
-    dbg_coll,       // 2026-12-09 (user): arg = diagcoll::Which (auto_coll.hpp)    dbg_wcache,
+    dbg_coll,       // 2026-12-09 (user): arg = diagcoll::Which (auto_coll.hpp)
+    dbg_wcache,
     dbg_bw_skel,
     dbg_bw_frame,
     dbg_cap_inject,
