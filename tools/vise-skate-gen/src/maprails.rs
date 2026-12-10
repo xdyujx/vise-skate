@@ -61,10 +61,10 @@ fn length(a: V3) -> f64 {
 fn sq(x: f64) -> f64 {
     x.powf(black_box(2.0))
 }
-fn cos_deg(d: f64) -> f64 {
+pub(crate) fn cos_deg(d: f64) -> f64 {
     black_box(black_box(d).to_radians()).cos()
 }
-fn py_min(a: f64, b: f64) -> f64 {
+pub(crate) fn py_min(a: f64, b: f64) -> f64 {
     if b < a {
         b
     } else {

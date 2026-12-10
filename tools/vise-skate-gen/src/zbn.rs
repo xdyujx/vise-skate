@@ -116,7 +116,7 @@ pub fn mul(a: &Mat, b: &Mat) -> Mat {
 }
 
 /// cos / sin of 2 pi i / sides, computed at run time with the C library (the same ucrt functions CPython calls).
-fn ring_trig(sides: usize) -> Vec<(f64, f64)> {
+pub fn ring_trig(sides: usize) -> Vec<(f64, f64)> {
     (0..sides)
         .map(|i| {
             let a = std::hint::black_box(2.0 * std::f64::consts::PI * (i as f64) / (sides as f64));
@@ -189,6 +189,54 @@ pub fn tube4_tris(p0: V3, p1: V3, r: f64, tris: &mut Vec<Tri>) {
         let j = (i + 1) % SEG;
         out_tri(tris, [p0, add(p0, ring[i]), add(p0, ring[j])], mid);
         out_tri(tris, [p1, add(p1, ring[i]), add(p1, ring[j])], mid);
+    }
+}
+
+/// zbn.tube_tris(p0, p1, r, 'sphere' | 'flat', seg): sides, then flat caps or two hemispheres (2 rings + tip each).
+pub fn tube_tris(p0: V3, p1: V3, r: f64, sphere: bool, seg: usize, tris: &mut Vec<Tri>) {
+    let mut ax = sub(p1, p0);
+    if dot(ax, ax).sqrt() < 1e-6 {
+        ax = [0.0, 0.0, 1.0];
+    }
+    let w = norm(ax);
+    let u = norm(cross(w, if w[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }));
+    let v = cross(w, u);
+    let ring: Vec<V3> = ring_trig(seg).iter().map(|&(c, s)| add(mulv(u, c * r), mulv(v, s * r))).collect();
+    let mid = mulv(add(p0, p1), 0.5);
+    let side_c = add(p0, mulv(sub(p1, p0), 0.5));
+    for i in 0..seg {
+        let j = (i + 1) % seg;
+        let (a0, a1, b0, b1) = (add(p0, ring[i]), add(p0, ring[j]), add(p1, ring[i]), add(p1, ring[j]));
+        out_tri(tris, [a0, a1, b1], side_c);
+        out_tri(tris, [a0, b1, b0], side_c);
+    }
+    if !sphere {
+        for i in 0..seg {
+            let j = (i + 1) % seg;
+            out_tri(tris, [p0, add(p0, ring[i]), add(p0, ring[j])], mid);
+            out_tri(tris, [p1, add(p1, ring[i]), add(p1, ring[j])], mid);
+        }
+        return;
+    }
+    for (end, sgn) in [(p0, -1.0), (p1, 1.0)] {
+        let mut rings = vec![ring.clone()];
+        for k in 1..3 {
+            let a = std::hint::black_box(k as f64 * std::f64::consts::PI / 6.0);
+            let (ca, sa) = (std::hint::black_box(a).cos(), std::hint::black_box(a).sin());
+            rings.push(ring.iter().map(|&x| add(mulv(x, ca), mulv(w, sgn * r * sa))).collect());
+        }
+        let tip = add(end, mulv(w, sgn * r));
+        for k in 0..2 {
+            for i in 0..seg {
+                let j = (i + 1) % seg;
+                let (q0, q1, s0, s1) = (add(end, rings[k][i]), add(end, rings[k][j]), add(end, rings[k + 1][i]), add(end, rings[k + 1][j]));
+                out_tri(tris, [q0, q1, s1], end);
+                out_tri(tris, [q0, s1, s0], end);
+            }
+        }
+        for i in 0..seg {
+            out_tri(tris, [add(end, rings[2][i]), add(end, rings[2][(i + 1) % seg]), tip], end);
+        }
     }
 }
 
@@ -285,51 +333,7 @@ pub fn load_parts(b: &[u8], o: usize, mat: &Mat, out: &mut Vec<Part>) -> R<()> {
             load_parts(b, c, &mul(mat, &m), out)?;
         }
     } else if t == T_BVH || t == T_GEOM {
-        let (nv, np) = (u32_at(b, o + 0xD0)? as usize, u32_at(b, o + 0xD4)? as usize);
-        if u32_at(b, o + 0x84)? as usize != nv {
-            return Err(Bad);
-        }
-        let (uq, ctr) = (vec3_at(b, o + 0x90)?, vec3_at(b, o + 0xA0)?);
-        let (vp, pp) = (ptr_at(b, o + 0xB0)?, ptr_at(b, o + 0x88)?);
-        let mut verts = Vec::with_capacity(nv);
-        for i in 0..nv {
-            let q = vp.ok_or(Bad)? + 6 * i;
-            let s = |k: usize| -> R<f64> { Ok(u16_at(b, q + 2 * k)? as i16 as f64) };
-            verts.push(xf(mat, [s(0)? * uq[0] + ctr[0], s(1)? * uq[1] + ctr[1], s(2)? * uq[2] + ctr[2]]));
-        }
-        let nm = u8_at(b, o + 0x120)? as usize;
-        let (mp, _ip) = (ptr_at(b, o + 0xF0)?, ptr_at(b, o + 0x118)?);
-        if let Some(mp) = mp {
-            for k in 0..nm {
-                u64_at(b, mp + 8 * k)?;
-            }
-        }
-        let mut polys = Vec::with_capacity(np);
-        for k in 0..np {
-            let q = pp.ok_or(Bad)? + 16 * k;
-            let t = u8_at(b, q + 3)?;
-            let (v, r): ([usize; 4], f64) = match t {
-                P_TRI => {
-                    u16_at(b, q + 14)?;
-                    ([u16_at(b, q + 4)? as usize & 0x7FFF, u16_at(b, q + 6)? as usize & 0x7FFF, u16_at(b, q + 8)? as usize & 0x7FFF, 0], 0.0)
-                }
-                P_CAPSULE | P_CYLINDER => ([u16_at(b, q)? as usize, u16_at(b, q + 8)? as usize, 0, 0], f32_at(b, q + 4)?),
-                P_SPHERE => ([u16_at(b, q)? as usize, 0, 0, 0], f32_at(b, q + 4)?),
-                P_BOX => ([u16_at(b, q + 4)? as usize, u16_at(b, q + 6)? as usize, u16_at(b, q + 8)? as usize, u16_at(b, q + 10)? as usize], 0.0),
-                _ => return Err(Bad),
-            };
-            let used = match t {
-                P_TRI => 3,
-                P_CAPSULE | P_CYLINDER => 2,
-                P_SPHERE => 1,
-                _ => 4,
-            };
-            if v[..used].iter().any(|&x| x >= nv) {
-                return Err(Bad);
-            }
-            polys.push((t, v, r));
-        }
-        out.push(Part { verts, polys, bbox: (vec3_at(b, o + 0x30)?, vec3_at(b, o + 0x20)?) });
+        out.push(geometry(b, o, mat)?);
     } else if t == T_BOX || ROUND.contains(&t) {
         let (mn, mx) = (vec3_at(b, o + 0x30)?, vec3_at(b, o + 0x20)?);
         let (verts, poly) = if t == T_BOX {
@@ -351,6 +355,55 @@ pub fn load_parts(b: &[u8], o: usize, mat: &Mat, out: &mut Vec<Part>) -> R<()> {
         return Err(Bad);
     }
     Ok(())
+}
+
+/// zbn._geometry: a type 4 / 5 geometry child (vertices placed by `mat`). Err = what the Python raises.
+pub fn geometry(b: &[u8], o: usize, mat: &Mat) -> R<Part> {
+    let (nv, np) = (u32_at(b, o + 0xD0)? as usize, u32_at(b, o + 0xD4)? as usize);
+    if u32_at(b, o + 0x84)? as usize != nv {
+        return Err(Bad);
+    }
+    let (uq, ctr) = (vec3_at(b, o + 0x90)?, vec3_at(b, o + 0xA0)?);
+    let (vp, pp) = (ptr_at(b, o + 0xB0)?, ptr_at(b, o + 0x88)?);
+    let mut verts = Vec::with_capacity(nv);
+    for i in 0..nv {
+        let q = vp.ok_or(Bad)? + 6 * i;
+        let s = |k: usize| -> R<f64> { Ok(u16_at(b, q + 2 * k)? as i16 as f64) };
+        verts.push(xf(mat, [s(0)? * uq[0] + ctr[0], s(1)? * uq[1] + ctr[1], s(2)? * uq[2] + ctr[2]]));
+    }
+    let nm = u8_at(b, o + 0x120)? as usize;
+    let (mp, _ip) = (ptr_at(b, o + 0xF0)?, ptr_at(b, o + 0x118)?);
+    if let Some(mp) = mp {
+        for k in 0..nm {
+            u64_at(b, mp + 8 * k)?;
+        }
+    }
+    let mut polys = Vec::with_capacity(np);
+    for k in 0..np {
+        let q = pp.ok_or(Bad)? + 16 * k;
+        let t = u8_at(b, q + 3)?;
+        let (v, r): ([usize; 4], f64) = match t {
+            P_TRI => {
+                u16_at(b, q + 14)?;
+                ([u16_at(b, q + 4)? as usize & 0x7FFF, u16_at(b, q + 6)? as usize & 0x7FFF, u16_at(b, q + 8)? as usize & 0x7FFF, 0], 0.0)
+            }
+            P_CAPSULE | P_CYLINDER => ([u16_at(b, q)? as usize, u16_at(b, q + 8)? as usize, 0, 0], f32_at(b, q + 4)?),
+            P_SPHERE => ([u16_at(b, q)? as usize, 0, 0, 0], f32_at(b, q + 4)?),
+            P_BOX => ([u16_at(b, q + 4)? as usize, u16_at(b, q + 6)? as usize, u16_at(b, q + 8)? as usize, u16_at(b, q + 10)? as usize], 0.0),
+            _ => return Err(Bad),
+        };
+        let used = match t {
+            P_TRI => 3,
+            P_CAPSULE | P_CYLINDER => 2,
+            P_SPHERE => 1,
+            _ => 4,
+        };
+        if v[..used].iter().any(|&x| x >= nv) {
+            return Err(Bad);
+        }
+        polys.push((t, v, r));
+    }
+    Ok(Part { verts, polys, bbox: (vec3_at(b, o + 0x30)?, vec3_at(b, o + 0x20)?) })
 }
 
 /// zbn.find_embedded: offsets of phBound composites in a drawable / fragment (virtual block `virt` bytes). Err = a

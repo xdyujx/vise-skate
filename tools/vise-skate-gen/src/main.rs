@@ -7,6 +7,10 @@
 //!                                             generated/work/extracted/_analysis/objrails (gen_skate_object_rails.py index)
 //!   vise-skate-gen map-rails [--out DIR] [--only S] [--only-meta S] [--no-props]
 //!                                             map grind rails, SKRL cells (gen_skate_map_rails.py; same options)
+//!   vise-skate-gen entity-bounds [--out DIR] [--vehicles] [--force]
+//!                                             car / prop collision templates: <key64>.svwc + .rails, index.tsv,
+//!                                             names.tsv (gen_skate_entity_bounds.py; default --out: larp's
+//!                                             bin\plugins\skate\cache\bounds, VISE_SKATE_BIN)
 //!   vise-skate-gen compare-tiles <a> <b>      two world-cache output folders: headers + decompressed payloads
 //!
 //! Common options / environment (as setup.ps1 sets them for the Python generators):
@@ -23,6 +27,7 @@
 //!   --keep-parts, --compare-parts DIR (the Python generator's parts folder: every block must be byte-identical),
 //!   --cells cx_cy,... (only these tiles).
 
+mod bounds;
 mod compress;
 mod game;
 mod maprails;
@@ -257,6 +262,18 @@ fn real_main() -> Result<()> {
             let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
             maprails::run(&game, &opts, &log, &prog)
         }
+        "entity-bounds" => {
+            let bin = env_path("VISE_SKATE_BIN").unwrap_or_else(|| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("CNF-Larp-Community").join("bin"));
+            let opts = bounds::Opts {
+                out: a.val("--out")?.map(PathBuf::from).unwrap_or_else(|| bin.join("plugins").join("skate").join("cache").join("bounds")),
+                vehicles: a.flag("--vehicles"),
+                force: a.flag("--force"),
+            };
+            a.done()?;
+            let log = Log::new(&opts.out.join("gen.log"))?;
+            let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
+            bounds::run(&game, &opts, &log, &prog)
+        }
         "compare-tiles" => {
             let (x, y) = (a.v.first().cloned().context("compare-tiles <a> <b>")?, a.v.get(1).cloned().context("compare-tiles <a> <b>")?);
             a.v.drain(..2);
@@ -267,6 +284,6 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, compare-tiles; --help)"),
+        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, entity-bounds, compare-tiles; --help)"),
     }
 }

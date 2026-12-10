@@ -149,11 +149,11 @@ place, not copied) and builds the `skate-xma` audio decoder from SK8V's source (
 **vise-skate-gen (the world-data generator in Rust).** `tools/vise-skate-gen` is one CLI, `vise-skate-gen.exe`, that
 reads the game's archives in memory (it links [vicerpf-core](https://github.com/0x000NULL/vicerpf), MIT, pinned by
 commit) and writes the same files as the Python generators, byte for byte, in a fraction of the time. Today it does the
-prop placement index (`placement-index`), the world collision cache (`world-cache`) and the map grind rails
-(`map-rails`); vehicle / prop templates still run in Python. `-WorldData` uses it: in a source checkout setup.ps1 builds it (step `gen-tool`:
+prop placement index (`placement-index`), the world collision cache (`world-cache`), the map grind rails
+(`map-rails`) and the vehicle / prop templates (`entity-bounds`). `-WorldData` uses it: in a source checkout setup.ps1 builds it (step `gen-tool`:
 `cargo build --release --locked` in `tools\vise-skate-gen`), a release carries it in `bin\`. `-PythonWorldData` runs
-the Python references (`tools/gen/gen_skate_object_rails.py index`, `gen_skate_world_cache.py`, `gen_skate_map_rails.py`) instead; they stay until
-two releases have passed. By hand:
+the Python references (`tools/gen/gen_skate_object_rails.py index`, `gen_skate_world_cache.py`, `gen_skate_map_rails.py`,
+`gen_skate_entity_bounds.py`) instead; they stay until two releases have passed. By hand:
 
 ```powershell
 cd tools\vise-skate-gen; cargo build --release --locked; cd ..\..
@@ -161,6 +161,7 @@ $env:VISE_SKATE_GAME = 'D:\gta6-dump'   # or --game
 tools\vise-skate-gen\target\release\vise-skate-gen.exe placement-index   # generated\work\extracted\_analysis\objrails
 tools\vise-skate-gen\target\release\vise-skate-gen.exe world-cache --out generated\world\worldcache
 tools\vise-skate-gen\target\release\vise-skate-gen.exe map-rails --out generated\world\rails_prebake
+tools\vise-skate-gen\target\release\vise-skate-gen.exe entity-bounds --vehicles --out generated\world\bounds   # --force rebuilds
 tools\vise-skate-gen\target\release\vise-skate-gen.exe compare-tiles <folder a> <folder b>   # headers + payloads
 ```
 
