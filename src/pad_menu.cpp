@@ -267,6 +267,9 @@ void build(List& l, int page, int level, bool view_on) {
             std::snprintf(l.hint, sizeof(l.hint), "A: toggle / mark aimed");
             // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
             // (their code and the VISE Menu pages stay)
+            // 2026-12-10 (user): first row, A cycles Auto -> On -> Off (diagcoll::g_body)
+            add(l, Kind::dbg_coll, diagcoll::kBody, -1, "Skater body collision: %s",
+                diagcoll::body_mode_name(diagcoll::g_body.load()));
             add(l, Kind::dbg_view, 0, view_on ? 1 : 0, "Show Skate collision");
             {  // 2026-12-09 debuglegend: one row per view layer; its check box is the layer's colour (legend)
                 // 2026-12-09 (user): world split into pre-generated (light blue) and auto-generated (deep orange)
@@ -289,7 +292,6 @@ void build(List& l, int page, int level, bool view_on) {
             add(l, Kind::dbg_auto, 0, autocoll::on() ? 1 : 0, "Use auto collision");  // 2026-12-09 (user)
             // 2026-12-09 (user): which collider catches on ramps / ledges (live, not saved)
             add(l, Kind::dbg_coll, diagcoll::kPed, diagcoll::on(diagcoll::kPed) ? 1 : 0, "GTA ped collision while skating");
-            add(l, Kind::dbg_coll, diagcoll::kBody, diagcoll::on(diagcoll::kBody) ? 1 : 0, "Skater body collision");
             add(l, Kind::dbg_coll, diagcoll::kDeck, diagcoll::on(diagcoll::kDeck) ? 1 : 0, "Board deck collision");
             add(l, Kind::dbg_hulk, 0, react::hulk_on() ? 1 : 0, "Hulk");  // 2026-12-09 nativebump
             // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
@@ -419,6 +421,13 @@ Host activate(const Item& it, bool view_on) {
         case Kind::dbg_coll: {  // 2026-12-09 (user): atomic only; plugin_entry's tick applies it and logs the readback
             static const char* const names[] = {"GTA ped collision while skating", "Skater body collision",
                                                 "Board deck collision"};
+            if (it.arg == diagcoll::kBody) {  // 2026-12-10 (user): Auto -> On -> Off; the tick logs each switch
+                const int m = (diagcoll::g_body.load() + 1) % 3;
+                diagcoll::g_body.store(m);
+                logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], diagcoll::body_mode_name(m));
+                flash("%s: %s", names[it.arg], diagcoll::body_mode_name(m));
+                return Host::none;
+            }
             const bool on = !diagcoll::on(it.arg);
             diagcoll::g_on[it.arg].store(on);
             logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], on ? "on" : "off");

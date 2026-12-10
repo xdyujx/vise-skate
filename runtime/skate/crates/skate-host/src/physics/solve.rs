@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: world-collision diagnostic switches (bridge::WORLD_COLLISION). Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: world-collision diagnostic switches (bridge::WORLD_COLLISION); 2026-12-10: body vs moving host bodies only (bit 2). Apache-2.0, see runtime/NOTICE.
 //! One physical solve for the board, skater and original animation targets.
 //! The caller publishes forces and drive targets before entering this phase.
 mod assembly_contacts;
@@ -55,12 +55,22 @@ pub(super) fn advance(
         &mut skeleton_world_volumes,
         &skater.skeleton_collision,
     );
+    let mut skeleton_dynamic_volumes = skeleton_world_volumes.clone();
     super::bridge::retain_world_collision(&mut skeleton_world_volumes);
     contacts.extend_from_slice(physics.world.query_primitives(
         &skeleton_world_volumes,
         skeleton_query,
         physics.retention,
     ));
+    // SkateV 2026-12-10 (bit 2): body parts kept off the static world still meet cars.
+    super::bridge::retain_dynamic_only(&mut skeleton_dynamic_volumes);
+    if !skeleton_dynamic_volumes.is_empty() {
+        contacts.extend_from_slice(physics.world.query_dynamic_primitives(
+            &skeleton_dynamic_volumes,
+            skeleton_query,
+            physics.retention,
+        ));
+    }
     // Skitching: the towing vehicle's contacts are left out (see
     // `Proxies::tow`); a let-go tow rejoins once clear of the rider.
     let towing = (skater.player_state.current() == skate_core::player::state::PhysicalStateId::Skitching)

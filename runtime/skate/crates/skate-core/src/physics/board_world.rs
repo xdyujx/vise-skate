@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-10: query_dynamic_primitives (moving host geometry only). Apache-2.0, see runtime/NOTICE.
 //! Contacts for every board primitive against the host triangle world.
 //! Rust owns geometry storage and traversal. Recovered query8277B720,
 //! triangle fixup82AD3130, material combine82763078 and contact retention
@@ -130,6 +131,8 @@ pub struct BoardWorld {
     /// entity (an attached proxy with the entity's velocity and mass). Contacts
     /// with an unmapped entity keep the static-world body.
     dynamic_bodies: std::collections::HashMap<u32, (CollisionBody, Vector3)>,
+    /// SkateV (`query_dynamic_primitives`): the query skips static triangles.
+    skip_static: bool,
 }
 
 impl BoardWorld {
@@ -180,6 +183,7 @@ impl BoardWorld {
             dynamic_entities: Vec::new(),
             dynamic_hits: Vec::new(),
             dynamic_bodies: std::collections::HashMap::new(),
+            skip_static: false,
             buffer: ContactBuffer {
                 count: 0,
                 flushed: 0,
@@ -387,11 +391,11 @@ impl BoardWorld {
         let bounds = bounds
             .and_then(|b| Bounds::from_points(b.iter().flat_map(|b| [b.min, b.max])))
             .map(|b| b.expanded(padding));
-        let candidates: Vec<_> = self
-            .candidate_ranges(bounds)
-            .into_iter()
-            .flatten()
-            .collect();
+        let candidates: Vec<_> = if self.skip_static {
+            Vec::new()
+        } else {
+            self.candidate_ranges(bounds).into_iter().flatten().collect()
+        };
         let triangles = &self.triangles;
         let triangle_bounds = &self.triangle_bounds;
         let imported_floor_seams = self.imported_floor_seams;
@@ -533,6 +537,20 @@ impl BoardWorld {
             }
         }
         self.buffer.flush(&mut publish);
+        &self.contacts
+    }
+
+    /// SkateV (GTA VI port, 2026-12-10): as `query_primitives`, moving host
+    /// geometry only (cars, props); static triangles never fill its buffer.
+    pub fn query_dynamic_primitives(
+        &mut self,
+        volumes: &[BoardWorldVolume],
+        query: WorldContactSettings,
+        retention: ContactRetentionSettings,
+    ) -> &[BoardCollision] {
+        self.skip_static = true;
+        let _ = self.query_primitives(volumes, query, retention);
+        self.skip_static = false;
         &self.contacts
     }
 

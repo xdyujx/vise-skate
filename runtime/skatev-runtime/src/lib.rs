@@ -1207,12 +1207,13 @@ pub unsafe extern "C" fn sv_set_lip_rule(rt: *mut c_void, enabled: u32) -> u32 {
 
 /// GTA VI port 2026-12-09 (optional export, ABI stays 8; diagnostics, not
 /// saved): which volumes meet the world in the solve and the debug view. Bit
-/// 0: skater body parts; bit 1: board deck and trucks (wheels always). 3 =
-/// retail. Returns the mask now in effect (read back).
+/// 0: skater body parts; bit 1: board deck and trucks (wheels always); bit 2
+/// (2026-12-10): with bit 0 off, the body still meets moving host bodies
+/// (cars, props). 3 = retail. Returns the mask now in effect (read back).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sv_set_world_collision(_rt: *mut c_void, mask: u32) -> u32 {
     use skate_host::bridge::WORLD_COLLISION as W;
-    W.store(mask & 3, std::sync::atomic::Ordering::Relaxed);
+    W.store(mask & 7, std::sync::atomic::Ordering::Relaxed);
     W.load(std::sync::atomic::Ordering::Relaxed)
 }
 

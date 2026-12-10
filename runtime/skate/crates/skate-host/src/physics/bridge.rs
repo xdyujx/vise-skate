@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); collision_shapes (debug view); WORLD_COLLISION (diagnostic switches). Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); collision_shapes (debug view); WORLD_COLLISION (diagnostic switches; 2026-12-10 bit 2, body vs moving host bodies only). Apache-2.0, see runtime/NOTICE.
 use super::{GamePhysics, PlayerControls, SkaterRuntime};
 pub use super::skater::SkatevLaunch;
 use crate::{camera::CameraRuntime, graph_runtime::StockGraphs, input::ControllerInput};
@@ -44,7 +44,9 @@ pub struct CollisionShape {
 
 /// SkateV diagnostics (GTA VI port, 2026-12-09, `sv_set_world_collision`):
 /// which volumes meet the world. Bit 0: skater body parts; bit 1: board deck
-/// and trucks (wheels always). 3 = retail; not saved.
+/// and trucks (wheels always). Bit 2 (2026-12-10): with bit 0 off, the skater
+/// body still meets moving host bodies (cars, props), not the static world.
+/// 3 = retail; not saved.
 pub static WORLD_COLLISION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(3);
 
 /// Drops the volumes `WORLD_COLLISION` switches off from a world query
@@ -53,6 +55,16 @@ pub static WORLD_COLLISION: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 pub(super) fn retain_world_collision(volumes: &mut Vec<skate_core::physics::board_world::BoardWorldVolume>) {
     let mask = WORLD_COLLISION.load(std::sync::atomic::Ordering::Relaxed);
     volumes.retain(|v| meets_world(v.body, mask));
+}
+
+/// Keeps the volumes that meet only moving host bodies (bit 2, bit 0 off).
+pub(super) fn retain_dynamic_only(volumes: &mut Vec<skate_core::physics::board_world::BoardWorldVolume>) {
+    let mask = WORLD_COLLISION.load(std::sync::atomic::Ordering::Relaxed);
+    volumes.retain(|v| meets_dynamic_only(v.body, mask));
+}
+
+fn meets_dynamic_only(body: skate_core::physics::board_step::CollisionBody, mask: u32) -> bool {
+    !matches!(body, skate_core::physics::board_step::CollisionBody::Board(_)) && mask & 5 == 4
 }
 
 fn meets_world(body: skate_core::physics::board_step::CollisionBody, mask: u32) -> bool {
@@ -67,11 +79,14 @@ fn meets_world(body: skate_core::physics::board_step::CollisionBody, mask: u32) 
 #[test]
 fn world_collision_switches_keep_the_wheels() {
     use skate_core::physics::{board::BodyId, board_step::CollisionBody};
-    for mask in 0..4 {
+    for mask in 0..8 {
         assert!(meets_world(CollisionBody::Board(BodyId::LeftBackWheel), mask));
         assert_eq!(meets_world(CollisionBody::Board(BodyId::Deck), mask), mask & 2 != 0);
         assert_eq!(meets_world(CollisionBody::Board(BodyId::FrontTruck), mask), mask & 2 != 0);
         assert_eq!(meets_world(CollisionBody::Attached(3), mask), mask & 1 != 0);
+        // bit 2: body parts the static world skips still meet cars; never the board
+        assert_eq!(meets_dynamic_only(CollisionBody::Attached(3), mask), mask & 5 == 4);
+        assert!(!meets_dynamic_only(CollisionBody::Board(BodyId::Deck), mask));
     }
 }
 

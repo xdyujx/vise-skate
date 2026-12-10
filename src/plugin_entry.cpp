@@ -343,6 +343,10 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.stale_output_ms = static_cast<uint32_t>(std::clamp(ini_num(path, "stale_output_ms", 1500), 0.0, 10000.0));
     c.auto_sample = ini_num(path, "auto_sample", 1) != 0;
     autocoll::set(ini_num(path, "auto_collision", 0) != 0);  // 2026-12-09: live ground + walls in the push (user: off)
+    {  // 2026-12-10 (user): skater body world collision auto | on | off (auto_coll.hpp diagcoll::g_body)
+        const std::string bc = ini_str(path, "body_collision", "auto");
+        diagcoll::g_body.store(bc == "on" ? diagcoll::kBodyOn : bc == "off" ? diagcoll::kBodyOff : diagcoll::kBodyAuto);
+    }
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3583,10 +3587,12 @@ void rt_verbose_tick() {
 }
 
 // 2026-12-09 (user): Debug "Skater body collision" / "Board deck collision" -> sv_set_world_collision (optional)
+// 2026-12-10 (user): body Auto = off the static world while riding (diagcoll::riding_state), on otherwise
 void world_coll_tick() {
-    static uint32_t sent = 3;  // the runtime's default (retail): nothing to send until a row changes
+    static uint32_t sent = 3;  // the runtime's default (retail): nothing to send until the mask changes
     Runtime& r = g->run;
-    const uint32_t want = diagcoll::world_mask();
+    const uint32_t state = g->life_have ? g->life.skate_state : 0;
+    const uint32_t want = diagcoll::world_mask(diagcoll::riding_state(state));
     if (!r.live() || want == sent) return;
     sent = want;
     auto fn = reinterpret_cast<SvSetWorldCollisionFn>(GetProcAddress(r.mod, "sv_set_world_collision"));
@@ -3594,8 +3600,11 @@ void world_coll_tick() {
     uint32_t ret = 0;
     auto f = [&] { ret = fn(r.rt, want); };
     if (!guarded(f)) return runtime_fault("sv_set_world_collision");
-    LOGI("Debug: Skate world collision: skater body %s, board deck/trucks %s (sv_set_world_collision(%u) readback %u)",
-         want & 1 ? "on" : "off", want & 2 ? "on" : "off", want, ret);
+    LOGI("Skate world collision: skater body %s (%s, Skate state %s %u), board deck/trucks %s "
+         "(sv_set_world_collision(%u) readback %u%s)",
+         want & 1 ? "on" : want & 4 ? "cars only" : "off", diagcoll::body_mode_name(diagcoll::g_body.load()),
+         skate_state_name(state), state, want & 2 ? "on" : "off", want, ret,
+         ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }
 
 namespace nhv {

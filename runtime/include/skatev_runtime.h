@@ -407,8 +407,11 @@ using SvGetCollisionShapesFn = std::uint32_t(__cdecl*)(const void*, SvCollisionS
 // sv_set_world_collision(rt, mask): optional export (GTA VI port, 2026-12-09,
 // diagnostics; ABI stays 8; not saved). Which volumes meet the world in the
 // solve (and sv_get_collision_shapes): bit 0 skater body parts, bit 1 board
-// deck and trucks (wheels always). 3 = retail (the default). Board-skater
-// contacts keep every volume. Returns the mask now in effect (read back).
+// deck and trucks (wheels always), bit 2 (2026-12-10) with bit 0 off the body
+// still meets moving host bodies (cars, props; not drawn), not the static
+// world. 3 = retail (the default). Board-skater and GTA ped contacts keep every
+// volume. Returns the mask now in effect (read back; a runtime before
+// 2026-12-10 drops bit 2).
 // Export: sv_set_world_collision (resolve by name).
 using SvSetWorldCollisionFn = std::uint32_t(__cdecl*)(void*, std::uint32_t);
 
