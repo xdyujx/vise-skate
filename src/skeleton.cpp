@@ -1439,6 +1439,28 @@ bool apply_frame(uintptr_t S, const PoseFrame& f, const uint8_t* inj_full = null
             std::memcpy(l.q, q, 16);
             L = l;
             compose(P, l, O);
+        } else if (e.mode == kPoseFollowLook) {  // 2026-12-10 gun aim: head / neck look at the aim
+            Rec l = L;
+            compose(P, l, O);
+            float fw[3];
+            q_rot(O.q, e.q, fw);  // the bone's forward, model space
+            const float* d = e.t;
+            const float c = std::clamp(fw[0] * d[0] + fw[1] * d[1] + fw[2] * d[2], -1.0f, 1.0f);
+            float ax[3] = {fw[1] * d[2] - fw[2] * d[1], fw[2] * d[0] - fw[0] * d[2], fw[0] * d[1] - fw[1] * d[0]};
+            const float al = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+            const float ang = std::min(std::acos(c) * e.lt[0], e.lt[1]);
+            if (al > 1e-5f && ang > 1e-4f && std::isfinite(ang)) {
+                const float s = std::sin(ang * 0.5f) / al;
+                const float dq[4] = {ax[0] * s, ax[1] * s, ax[2] * s, std::cos(ang * 0.5f)};
+                float nq[4];
+                q_mul(dq, O.q, nq);
+                q_norm(nq);
+                std::memcpy(O.q, nq, 16);
+                const float pc[4] = {-P.q[0], -P.q[1], -P.q[2], P.q[3]};
+                q_mul(pc, O.q, l.q);
+                q_norm(l.q);
+                L = l;
+            }
         } else {  // follow
             const Rec l = L;
             compose(P, l, O);

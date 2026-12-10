@@ -121,6 +121,8 @@ enum PoseMode : uint8_t {
     kPoseRotateLocal = 2,  // local.q := local.q * q, then object := parent object * local (tests)
     kPoseSetLocal = 3,     // local.q/t := (q, t) (the game's local scale kept), object := parent object * local
     kPoseGameRot = 4,      // 2026-12-10 gun aim: object.q := nlerp(q, the game's object q, lt[0]); object.t := t
+    kPoseFollowLook = 5,   // 2026-12-10 gun aim: follow, then turn the bone so its forward (q[0..2], bone object
+                           // frame) points at t (model-space unit direction): lt[0] share of the angle, at most lt[1] rad
                            // (2026-12-08: ini pose_bind, helpers held at their bind local instead of the game's)
 };
 struct PoseEntry {

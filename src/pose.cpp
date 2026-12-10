@@ -29,6 +29,9 @@
 
 namespace pose {
 std::atomic<bool> g_upper_gta{false};  // 2026-12-10 gun aim: arms, neck, head from GTA (set_upper_gta)
+std::atomic<int> g_spine_full{3};       // 2026-12-10: SKEL_Spine<d> fully GTA's from this d (lower ones blend)
+std::atomic<bool> g_look{false};         // 2026-12-10: neck / head look at g_look_dir (model space) while aiming
+std::atomic<float> g_look_dir[3];
 namespace {
 
 constexpr float kPi = 3.14159265358979f;
@@ -47,7 +50,9 @@ struct State {
     std::vector<int16_t> pslot;      // parent slot per bone (-1 root); -2 = parent not animated (not computable)
     std::vector<uint8_t> posed_name; // SKEL_* / RB_* (driven by the runtime)
     std::vector<uint8_t> upper;      // 2026-12-10 gun aim: under SKEL_Spine0, not spine (neck, head, arms): GTA's locals
-    std::vector<float> spine_w;      // 2026-12-10 gun aim: SKEL_Spine<d> weight toward GTA's object rotation (0 = not spine)
+    std::vector<float> spine_w;      // 2026-12-10 gun aim: SKEL_Spine<d> -> d + 1 (0 = not spine); weight at frame time
+    std::vector<float> look_fwd;     // 2026-12-10 gun aim: 3 per bone, the bone's forward in its object frame (bind: model +Y)
+    int look_neck = -1, look_head = -1;
     // test
     bool test_on = false;
     ULONGLONG test_t0 = 0, test_end = 0;
@@ -442,18 +447,14 @@ bool resolve(const TickIn& in, skel::Pose& p) {
             g_s.bind_follow[i] = 1;  // 2026-12-09 garments: ovr_rel=bind
     }
     // 2026-12-10 gun aim (SK8V gun_pose.h Compose): SKEL_Spine<d> bones blend from Skate's to GTA's object rotation
-    // by (d + 1) / (top + 1); every other bone under SKEL_Spine0 (neck, head, arms) follows with GTA's local.
+    // (weight from d at frame time, g_spine_full); every other bone under SKEL_Spine0 (neck, head, arms) follows with
+    // GTA's local; SKEL_Neck0 / SKEL_Head then turn toward the aim (look_fwd: their forward from the bind pose).
     g_s.upper.assign(n, 0);
     g_s.spine_w.assign(n, 0.0f);
-    int top = -1;
-    for (uint32_t i = 0; i < n; ++i)
-        if (std::strncmp(bones[i].name, "SKEL_Spine", 10) == 0 && bones[i].name[10] >= '0' && bones[i].name[10] <= '9' &&
-            bones[i].name[11] == 0)
-            top = std::max(top, bones[i].name[10] - '0');
     for (uint32_t i = 0; i < n; ++i) {
         const char* nm = bones[i].name;
         if (std::strncmp(nm, "SKEL_Spine", 10) == 0 && nm[10] >= '0' && nm[10] <= '9' && nm[11] == 0) {
-            g_s.spine_w[i] = float(nm[10] - '0' + 1) / float(top + 1);
+            g_s.spine_w[i] = float(nm[10] - '0' + 1);
             continue;
         }
         for (int a = bones[i].parent, guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard)
@@ -461,6 +462,28 @@ bool resolve(const TickIn& in, skel::Pose& p) {
                 g_s.upper[i] = 1;
                 break;
             }
+    }
+    {  // bind object rotation (parents first, by walking up) -> the look bones' forward in their own object frame
+        g_s.look_fwd.assign(size_t(n) * 3, 0.0f);
+        g_s.look_neck = g_s.look_head = -1;
+        for (uint32_t i = 0; i < n; ++i) {
+            const bool neck = std::strcmp(bones[i].name, "SKEL_Neck0") == 0, head = std::strcmp(bones[i].name, "SKEL_Head") == 0;
+            if (!neck && !head) continue;
+            float q[4] = {0, 0, 0, 1};
+            for (int a = static_cast<int>(i), guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard) {
+                float t[4];
+                qmul(bones[a].bq, q, t);  // bind object = ... parent bind local * own bind local
+                std::memcpy(q, t, sizeof(q));
+            }
+            qnorm(q);
+            float c[4], v[4] = {0, 1, 0, 0}, tmp[4], r[4];  // model forward +Y into the bone frame: conj(q) * v * q
+            qconj(q, c);
+            qmul(c, v, tmp);
+            qmul(tmp, q, r);
+            std::memcpy(&g_s.look_fwd[size_t(i) * 3], r, 3 * sizeof(float));
+            (neck ? g_s.look_neck : g_s.look_head) = static_cast<int>(i);
+            PLOG("gun look: %s forward in its frame (%.2f, %.2f, %.2f)", bones[i].name, r[0], r[1], r[2]);
+        }
     }
     g_s.cat_slot.assign(p.slots, 4);
     g_s.bone_of_slot.assign(p.slots, -1);
@@ -1297,7 +1320,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
                 e.mode = skel::kPoseGameRot;  // 2026-12-10 gun aim: rotation toward GTA's, applied after the writer
                 g_s.inject_planned -= e.inject;
                 e.inject = 0;
-                e.lt[0] = g_s.spine_w[i];
+                const int d = static_cast<int>(g_s.spine_w[i]) - 1, full = std::max(0, g_spine_full.load(std::memory_order_relaxed));
+                e.lt[0] = d >= full ? 1.0f : float(d + 1) / float(full + 1);
             }
             done[i] = 1;
             continue;
@@ -1318,6 +1342,15 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
                     e.inject = 1;
                     ++g_s.inject_planned;
                 }
+            } else if (g_upper_gta.load(std::memory_order_relaxed) && g_look.load(std::memory_order_relaxed) &&
+                       (static_cast<int>(i) == g_s.look_neck || static_cast<int>(i) == g_s.look_head)) {
+                // 2026-12-10 gun aim: GTA's local, then turned toward the aim (neck 40 % up to 30 deg, head the rest up to 60)
+                const bool neck = static_cast<int>(i) == g_s.look_neck;
+                e.mode = skel::kPoseFollowLook;
+                std::memcpy(e.q, &g_s.look_fwd[size_t(i) * 3], 3 * sizeof(float));
+                for (int k = 0; k < 3; ++k) e.t[k] = g_look_dir[k].load(std::memory_order_relaxed);
+                e.lt[0] = neck ? 0.4f : 1.0f;
+                e.lt[1] = (neck ? 30.0f : 60.0f) * kPi / 180.0f;
             } else {
                 e.mode = skel::kPoseFollow;
             }
@@ -2013,6 +2046,14 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
 
 void set_enabled(bool on) { g_s.enabled.store(on); }
 void set_upper_gta(bool on) { g_upper_gta.store(on); }
+void set_spine_full(int d) { g_spine_full.store(d); }
+void set_aim_look(bool on, float yaw_rel, float pitch) {
+    // model space: +Y forward, +Z up; yaw like the ped heading (forward = (-sin, cos))
+    g_look_dir[0].store(-std::sin(yaw_rel) * std::cos(pitch));
+    g_look_dir[1].store(std::cos(yaw_rel) * std::cos(pitch));
+    g_look_dir[2].store(std::sin(pitch));
+    g_look.store(on);
+}
 bool enabled() { return g_s.enabled.load(); }
 void request_test() { g_s.test_req.store(true); }
 void request_report() { g_s.report_req.store(true); }

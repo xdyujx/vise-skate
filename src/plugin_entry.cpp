@@ -278,6 +278,8 @@ struct Config {
     bool gun_matrix_place = true;   // 2026-12-10: move the ped by its matrix while aiming (the teleport natives end the gun task)
     float gun_face_max_deg = 110.0f; // 2026-12-10: while aiming the ped root turns toward the aim, at most this far from the board (0 = off)
     float gun_face_rate_dps = 540.0f; // how fast that root turn follows the aim, degrees per second
+    bool gun_head_look = true;      // 2026-12-10: neck and head turn toward the aim while aiming
+    int gun_spine_full = 3;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend)
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -367,6 +369,8 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_matrix_place = ini_num(path, "gun_matrix_place", 1) != 0;
     c.gun_face_max_deg = std::clamp(static_cast<float>(ini_num(path, "gun_face_max_deg", 110)), 0.0f, 170.0f);
     c.gun_face_rate_dps = std::max(30.0f, static_cast<float>(ini_num(path, "gun_face_rate_dps", 540)));
+    c.gun_head_look = ini_num(path, "gun_head_look", 1) != 0;
+    c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 3)), 0, 9);
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3735,6 +3739,7 @@ void set_aim(bool on, const char* why) {
     // 2026-12-10 (user) experiment (SK8V's split): GTA's upper body on Skate's hips and spine, and GTA told to aim
     // with SET_PLAYER_FORCED_AIM(player 0, on, no target, -1, 0, 0), the scripts' own call [scr, 28 calls]
     if (g->cfg.gun_upper_gta) {
+        pose::set_spine_full(g->cfg.gun_spine_full);
         pose::set_upper_gta(on);
         vise::NativeCall c;
         c.push_i32(0);  // GET_PLAYER_INDEX() is the constant 0 in story mode [vrf]
@@ -3755,14 +3760,24 @@ void set_aim(bool on, const char* why) {
 float face_aim(float board_hdg, float dt) {
     static float off = 0.0f;
     const float max = g->cfg.gun_face_max_deg * kDegToRad;
-    if (!aiming || max <= 0.0f || !g->cfg.gun_matrix_place) return off = 0.0f;
+    if (!aiming) {
+        pose::set_aim_look(false, 0.0f, 0.0f);
+        return off = 0.0f;
+    }
     vise::NativeCall cr;
     cr.push_i32(2);
     if (!nat(CAM_ROT, cr, "GET_FINAL_RENDERED_CAM_ROT")) return off;
-    const float rel = wrap_pi(cr.return_vec3(0).z - board_hdg);  // camera yaw and ped heading share the convention
-    const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);
-    const float step = g->cfg.gun_face_rate_dps * kDegToRad * std::clamp(dt, 0.0f, 0.1f);
-    off += std::clamp(target - off, -step, step);
+    const vise::Vec3 rot = cr.return_vec3(0);  // radians: x pitch, z yaw
+    if (max > 0.0f && g->cfg.gun_matrix_place) {
+        const float rel = wrap_pi(rot.z - board_hdg);  // camera yaw and ped heading share the convention
+        const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);
+        const float step = g->cfg.gun_face_rate_dps * kDegToRad * std::clamp(dt, 0.0f, 0.1f);
+        off += std::clamp(target - off, -step, step);
+    } else {
+        off = 0.0f;
+    }
+    // 2026-12-10 (user: the head did not match the aim): neck / head turn toward the camera ray, relative to the root
+    pose::set_aim_look(g->cfg.gun_head_look && g->cfg.gun_upper_gta, wrap_pi(rot.z - (board_hdg + off)), rot.x);
     return off;
 }
 
