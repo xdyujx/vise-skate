@@ -26,6 +26,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $Repo = $PSScriptRoot
 
+# The launchers start this with a hidden console: an unhandled error would close it without a trace. Write it to
+# setup-gui-error.log next to this script and show it in a message box.
+trap {
+    $msg = "vise-skate setup could not start:`r`n`r`n$($_ | Out-String)`r`n$($_.ScriptStackTrace)"
+    try { Set-Content -LiteralPath (Join-Path $PSScriptRoot 'setup-gui-error.log') -Value $msg -Encoding utf8 } catch { }
+    try { Add-Type -AssemblyName PresentationFramework; [void][System.Windows.MessageBox]::Show($msg, 'vise-skate setup', 'OK', 'Error') } catch { }
+    exit 1
+}
+
 # WPF needs a single-threaded apartment: start again with -STA when this host is MTA.
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
     $exe = (Get-Process -Id $PID).Path

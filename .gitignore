@@ -39,3 +39,4 @@ __pycache__/
 # Portable Python downloaded by the player setup (tools/get-python.ps1)
 /python/
 /python.download/
+/setup-gui-error.log
