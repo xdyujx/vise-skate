@@ -1,7 +1,8 @@
 //! board-zdr: vise-skate's board model, the shop rack drawable mint_skateboards_dsp_01a rewritten in place into one deck
 //! + two trucks + four wheels (port of tools/gen/gen_skateboard_zdr.py, byte-identical output; the format notes, the
 //! layout constants and the method are in the Python's docstring). Same checks, same log lines; --render / --analyse
-//! stay Python-only.
+//! stay Python-only. Written as mint_counter_deli_04a.zdr (main.rs): an archetype no map section places, so the
+//! override always lands (2026-12-10 board-archetype; the Python's docstring has the why).
 
 use crate::game::Game;
 use crate::pymath::{py_dist, py_fmt_g, py_max, py_max_of, py_min, py_repr, py_round, py_round_n, NeumaierSum};

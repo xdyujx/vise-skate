@@ -81,10 +81,13 @@ constexpr uint64_t IS_MODEL_A_VEHICLE = 0xD21824F5CAB09D98ull;  // u64 -> b [vis
 constexpr uint64_t GET_MODEL_DIMENSIONS = 0x2FAB58182347222Aull;
 }  // namespace nh
 
-// mint_skateboards_dsp_01a: model key = low 64 bits of MurmurHash3 x64_128 of the name (vicerpf hash); the
-// archetype lives in levels.rpf/.../am_shop_fixings_metadata.rpf (2026-12-08, hash found in the entry).
-constexpr uint64_t kModel = 0x6EFFD188BE34A35Cull;
-constexpr const char* kModelName = "mint_skateboards_dsp_01a";
+// The board's archetype: model key = low 64 bits of MurmurHash3 x64_128 of the name (vicerpf hash). 2026-12-10
+// board-archetype: mint_counter_deli_04a, a deli counter in am_shop_fixings_metadata.rpf that no map section places
+// (vicerpf refs: only its _metadata and an audio table name it [static]), carries the edited rack drawable (vise-vfs
+// file mint_counter_deli_04a.zdr), so nothing streams it before vise-vfs binds. Before: mint_skateboards_dsp_01a
+// (0x6EFFD188BE34A35C), placed by 24 map sections, whose stock rack was sometimes resident first (skipped_loaded).
+constexpr uint64_t kModel = 0x79E50F5E32A4E886ull;
+constexpr const char* kModelName = "mint_counter_deli_04a";
 // Deck centre (mid thickness) in model space, from gen_skateboard_zdr.py's log: the generator keeps the rack's middle
 // deck where it was, so the model origin is not the deck centre.
 constexpr float kDeckCentre[3] = {-0.0222f, -0.0405f, -0.0017f};
@@ -127,7 +130,8 @@ struct ModelDef {
     bool weapon_asset = false;
 };
 constexpr ModelDef kModels[] = {
-    // default: the rack prop rewritten by gen_skateboard_zdr.py (vise-vfs); box of the edited deck + wheels
+    // default: the rack drawable rewritten by gen_skateboard_zdr.py, on the deli counter archetype (vise-vfs); box of
+    // the edited deck + wheels (the archetype's own box is the counter's, 6.0 x 4.8 x 1.3 m)
     {"skateboard", "Skateboard", kModelName, kModel, "+y", "+z", {-0.0222f, -0.0405f, -0.0017f}, kDeckToGround, true,
      {0.260f, 0.092f, 0.820f}, G_boards},
     {"surf_short", "Surfboard (short)", "prop_am_surfboard_03a", 0xB69CB4F526C28337ull, "-y", "+z",
@@ -254,8 +258,8 @@ struct Cfg {
     // limit.
     bool weapon_direct = false;
     // ini board_override_check: on every skateboard spawn, read vise.log for vise-vfs's last [stream:...] line about
-    // mint_skateboards_dsp_01a.zdr and log it (replaced_late / intercepted_at_mount = the edited board; skipped_loaded =
-    // the stock rack was resident when vise-vfs bound the file: the stock drawable shows this session).
+    // mint_counter_deli_04a.zdr and log it (replaced_late / intercepted_at_mount = the edited board; skipped_loaded =
+    // the stock drawable was resident when vise-vfs bound the file: the stock deli counter shows this session).
     bool override_check = true;
     // ini board_override_wait_ms: when that line is skipped_loaded, release the model and wait up to this long for the
     // override to bind (vise-vfs logs replaced_late after a Rescan once the stock drawable is evicted) before creating
@@ -1033,15 +1037,16 @@ void fallback(const char* why) {
 }
 
 // ---- 2026-12-09 boardload: the skateboard's vise-vfs override, read back from vise.log ----------------------------
-// vise-vfs binds bin\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr when its stream hook attaches (after
-// RawStreamer starts, i.e. after the plugins' first ticks). If the stock rack drawable is resident at that moment (a
-// shop near the spawn point places mint_skateboards_dsp_01a: 24 map sections reference it, vicerpf refs [static]) it
-// logs [stream:skipped_loaded] and never retries in that session (stream_hook.cpp sync only revisits Pending /
-// BoundToRaw entries [static]): the stock five-deck rack shows (vise.log 2026-12-09: 4 of 37 sessions [game]). A
-// Rescan (VISE Menu > vise-vfs) re-binds it and logs [stream:replaced_late] once the drawable is not loaded.
-constexpr const char* kVfsFile = "mint_skateboards_dsp_01a.zdr";
+// vise-vfs binds bin\mods\stream\vise_skate\mint_counter_deli_04a.zdr when its stream hook attaches (after
+// RawStreamer starts, i.e. after the plugins' first ticks). If the stock drawable is resident at that moment it logs
+// [stream:skipped_loaded] and never retries in that session (stream_hook.cpp sync only revisits Pending / BoundToRaw
+// entries [static]). Under the old name mint_skateboards_dsp_01a (24 map sections) that happened in 4 of 37 sessions
+// (vise.log 2026-12-09 [game]); mint_counter_deli_04a has no map placement (2026-12-10 board-archetype), so only a
+// script that spawns it could load it first. The check and the refresh wait stay as a guard. A Rescan (VISE Menu >
+// vise-vfs) re-binds it and logs [stream:replaced_late] once the drawable is not loaded.
+constexpr const char* kVfsFile = "mint_counter_deli_04a.zdr";
 
-// Scans vise.log from the last offset for "[vise-vfs] [stream:<kind>] ...mint_skateboards_dsp_01a.zdr" lines; the
+// Scans vise.log from the last offset for "[vise-vfs] [stream:<kind>] ...mint_counter_deli_04a.zdr" lines; the
 // file is rewritten at each game start (smaller than the offset -> from the top). Cheap: only the new bytes are read.
 void vfs_scan() {
     State& s = S();
@@ -1098,11 +1103,11 @@ bool vfs_good(const char* k) {
 
 const char* vfs_meaning(const char* k) {
     return vfs_good(k)                            ? "the edited skateboard (vise-vfs override bound)"
-           : !std::strcmp(k, "skipped_loaded")    ? "the STOCK rack: its drawable was resident when vise-vfs bound the "
-                                                    "file, so the override is not used this session"
+           : !std::strcmp(k, "skipped_loaded")    ? "the STOCK deli counter: its drawable was resident when vise-vfs "
+                                                    "bound the file, so the override is not used this session"
            : !std::strcmp(k, "none")              ? "no vise-vfs line about the file (vise-vfs not loaded, the file "
-                                                    "missing from mods\\stream, or not bound yet): the stock rack"
-                                                  : "vise-vfs reported a failure: the stock rack";
+                                                    "missing from mods\\stream, or not bound yet): the stock deli counter"
+                                                  : "vise-vfs reported a failure: the stock deli counter";
 }
 
 // begin() for the skateboard: log the override state; enter the refresh wait when the stock drawable is resident.
@@ -1128,8 +1133,8 @@ bool vfs_check_on_spawn() {
     s.refresh_loaded = -1;
     model_void(nh::SET_MODEL_AS_NO_LONGER_NEEDED, "SET_MODEL_AS_NO_LONGER_NEEDED");
     BLOGW("skateboard override: waiting up to %d ms (ini board_override_wait_ms) for the edited board: the plugin "
-          "released the model; once HAS_MODEL_LOADED reads 0 (the stock drawable left memory: move away from shops "
-          "with skateboard racks) use VISE Menu > Extensions > vise-vfs > 'Rescan mods/ & mods/stream/' and the board "
+          "released the model; once HAS_MODEL_LOADED reads 0 (the stock drawable left memory: move away "
+          "from where it was spawned) use VISE Menu > Extensions > vise-vfs > 'Rescan mods/ & mods/stream/' and the board "
           "spawns as soon as vise-vfs logs replaced_late",
           s.cfg.override_wait_ms);
     set_label("Board: waiting for the vise-vfs override");
@@ -1168,7 +1173,7 @@ void refresh_tick() {
     }
     if (now - s.refresh_since >= static_cast<ULONGLONG>(s.cfg.override_wait_ms)) {
         s.refresh_gaveup = s.vfs_seq;
-        BLOGW("skateboard override: still %s after %llu ms (HAS_MODEL_LOADED %d) -> the stock rack this time; no new "
+        BLOGW("skateboard override: still %s after %llu ms (HAS_MODEL_LOADED %d) -> the stock deli counter this time; no new "
               "wait until the drawable leaves memory (then a Stop / Start or a model change retries)",
               s.vfs_kind, now - s.refresh_since, s.refresh_loaded);
         s.st = St::model;

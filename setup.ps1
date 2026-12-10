@@ -39,7 +39,7 @@
 #   2d. gen-tool: tools\vise-skate-gen (Rust) built with cargo (Dev; a release ships bin\vise-skate-gen.exe); the steps
 #      marked vise-skate-gen below run it, or their Python generator with -PythonGen or when the exe is missing
 #   3. generators (tools\gen, Python, stdlib only), in this order:
-#        a. gen-zdr       vise-skate-gen board-zdr    -> generated\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr
+#        a. gen-zdr       vise-skate-gen board-zdr    -> generated\mods\stream\vise_skate\mint_counter_deli_04a.zdr
 #                         (-PythonGen: gen_skateboard_zdr.py, same bytes)
 #        b. gen-boards    vise-skate-gen board-models -> generated\data\board_models.json (board picker catalogue;
 #                         -PythonGen: gen_skate_board_models.py, same bytes)
@@ -398,7 +398,7 @@ try {
 
         # ---- 3. generators ----------------------------------------------------------------------------------------
         $inc = Join-Path $Gen 'include'; $data = Join-Path $Gen 'data'
-        Invoke-GenTool 'gen-zdr' @(Join-Path $Gen 'mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr') 'gen_skateboard_zdr.py' @() @('board-zdr')
+        Invoke-GenTool 'gen-zdr' @(Join-Path $Gen 'mods\stream\vise_skate\mint_counter_deli_04a.zdr') 'gen_skateboard_zdr.py' @() @('board-zdr')
         # 2026-12-09 runtime-data: generated\data\*.bin = the files the plugin loads (both modes)
         Invoke-GenTool 'gen-boards' @(Join-Path $data 'board_models.json') 'gen_skate_board_models.py' @() @('board-models')
         Invoke-GenTool 'gen-ramps' @((Join-Path $data 'ramp_models.bin'), (Join-Path $data 'ramp_models.json')) 'gen_skate_ramp_models.py' @('--check') @('ramp-models')

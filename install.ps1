@@ -10,7 +10,8 @@
 # Installs (paths under LarpBin):
 #   plugins\vise-skate.asi, plugins\vise-skate.ini          build\Release (setup.ps1 step 4) + the repo's ini
 #   plugins\skate\SkateVRuntime.dll                        runtime\target\release (setup.ps1 step 2, cargo)
-#   mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr    generated\ (vise-vfs loose file: the board model)
+#   mods\stream\vise_skate\mint_counter_deli_04a.zdr       generated\ (vise-vfs loose file: the board model; an old
+#                                                          mint_skateboards_dsp_01a.zdr there is removed, 2026-12-10)
 #   plugins\skate\data\skate_previews.bin, ramp_models.bin, park_rails.bin   generated\data (setup.ps1 step 3; the
 #                                                          plugin reads them at startup, ini data_dir; 2026-12-09)
 #   plugins\skate\worldcache\..., rails\prebake\..., cache\bounds\...   generated\world (only with setup.ps1 -WorldData)
@@ -57,7 +58,7 @@ $entries = @(
     "$asi|plugins",
     "$ini|plugins",
     "$dll|plugins\skate",
-    "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate",
+    "$gen\mods\stream\vise_skate\mint_counter_deli_04a.zdr|mods\stream\vise_skate",
     # 2026-12-09 runtime-data: the plugin's game-derived tables (card thumbnails, ramp models, park rails)
     "$gen\data\skate_previews.bin|plugins\skate\data",
     "$gen\data\ramp_models.bin|plugins\skate\data",
@@ -159,6 +160,13 @@ foreach ($t in $todo) {
     New-Item -ItemType Directory -Force (Split-Path $t.Dst) | Out-Null
     Copy-Item $t.Src $t.Dst -Force
     $i++
+}
+# 2026-12-10 board-archetype: the board moved to mint_counter_deli_04a.zdr; the old rack override would keep
+# turning the shops' stock racks into one board.
+$old = "$bin\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr"
+if (Test-Path $old) {
+    New-Item -ItemType Directory -Force $backup | Out-Null; Move-Item $old $backup -Force
+    Write-Host "Removed the old board override (moved to $backup): $old"
 }
 $shownTodo = @($todo | Where-Object { $_.Dst -notmatch '\\plugins\\skate\\(worldcache|rails\\prebake|cache\\bounds)\\' })
 if ($shownTodo) {
