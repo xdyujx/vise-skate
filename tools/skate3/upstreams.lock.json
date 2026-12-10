@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "notes": "vise-skate (2026-12-09): the upstreams setup.ps1 -SkateData fetches (never committed; into <GeneratedDir>\\work\\upstream). Entries copied from SK8V's upstreams.lock.json (Apache-2.0); SK8V added for its LGPL skate-xma decoder.",
+  "repositories": [
+    {
+      "name": "skate-3-rust-engine-donor",
+      "directory": "skate-3-rust-engine-donor",
+      "url": "https://github.com/SK8-ENGINE/skate-3-rust-engine.git",
+      "commit": "cb7968930f14dad38457e98720d1a274e469eec2",
+      "role": "Skate 3 data conversion (tools/asset_pipeline exports run in place, read-only)",
+      "license": "HUD modules (apt_*, hud_runtime) and tools/asset_pipeline: Apache-2.0 by chasmlol's grant, 2026-10-07 (runtime/NOTICE); rest reference only (run in place, never copied). Repo GPL-3.0 from 8280fc4"
+    },
+    {
+      "name": "SK8V",
+      "directory": "SK8V",
+      "url": "https://github.com/becaring/SK8V.git",
+      "commit": "6a1a6e2e369d1bc11382636400ed2b9d99a58142",
+      "role": "rust/skate-xma only: the EA-XMA audio decoder (skate-xma.exe), built locally",
+      "license": "skate-xma: LGPL-2.1-or-later (port of FFmpeg 4.4); not vendored in vise-skate"
+    }
+  ]
+}

@@ -1,7 +1,8 @@
-# Offline rail census (2026-12-08): runs the SkateV runtime's own rail finder (SK8V rust/skatev-runtime rails.rs,
+# Offline rail census (2026-12-08): runs the SkateV runtime's own rail finder (runtime/skatev-runtime rails.rs,
 # the code the game runs on our host world) over a triangle file. Used by code/tools/re/gen_skate_park_rails.py
 # (park visual meshes, prop templates) and to replay a host-world dump from vise-skate ("Rails: dump host world").
-# Build: cargo build --release (from this folder; ~1 min). Cargo.lock copied from SK8V/rust.
+# Build: cargo build --release (from this folder; ~1 min; setup.ps1 builds it with --target-dir generated/work).
+# Cargo.lock: runtime/Cargo.lock's versions (2026-12-09: depends on the vendored runtime/, no SK8V checkout).
 [package]
 name = "skate_rail_census"
 version = "0.1.0"
@@ -9,7 +10,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-skatev-runtime = { path = "../../../SK8V/rust/skatev-runtime" }
+skatev-runtime = { path = "../../../runtime/skatev-runtime" }
 bevy_math = "0.19"
 
 [profile.release]

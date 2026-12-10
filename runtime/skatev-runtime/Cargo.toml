@@ -1,0 +1,26 @@
+[package]
+name = "skatev-runtime"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "SkateVRuntime"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pinned mashup Skate host + project patches (vise-skate: vendored, already patched, in ../skate;
+# SK8V materialised it with tools/prepare-skate-overlay.ps1 into build/overlay).
+skate-host = { path = "../skate/crates/skate-host" }
+skate-core = { path = "../skate/crates/skate-core" }
+bevy_math = "0.19"
+svwc = { path = "../svwc" }
+# Original Skate 3 HUD (donor HUD runtime compiled in place; see skate-hud).
+skate-hud = { path = "../skate-hud" }
+serde_json = "1"
+rustc-hash = "1.1"
+# Software fma/fmaf (see lib.rs); already in the graph through bevy_math.
+libm = "0.2.16"
+png = "0.17"
+# Skate 3 AEMS audio port (docs/AEMS.md); the live engine renders dry voices.
+skate-aems = { path = "../skate-aems" }

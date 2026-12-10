@@ -1,0 +1,112 @@
+vise-skate runtime (SkateVRuntime.dll)
+
+This folder (runtime/) and tools/skate3/ are licensed under the Apache License, Version 2.0 (runtime/LICENSE),
+not under vise-skate's MIT licence. They are SK8V's Skate runtime and the Skate engine it builds from, vendored so
+vise-skate builds without an SK8V checkout.
+
+Modified by xdyujx for GTA VI (vise-skate), 2026-12-09:
+  - the GTA VI port (also the fork xdyujx/SK8V, commit ad6924b = SK8V 1.1.10 + these five commits):
+      32502b2  runtime export sv_set_host_world (host-world triangles; ABI stays 8): include/skatev_runtime.h,
+               skatev-runtime/src/lib.rs, worker.rs, world.rs
+      2810485  runtime export sv_add_velocity + Skate engine patch 0050 (velocity boost): skatev-runtime/src/lib.rs,
+               worker.rs, boost_tests.rs (new); skate/crates/skate-host/src/physics/bridge.rs, bridge/boost.rs (new),
+               frame.rs, skater.rs
+      c1c697d  Skate engine patch 0051 (bail reset stands the skater up holding the board): .../physics/respawn.rs
+      f6a62c7  Skate engine patch 0052 (GTA-style vertical look): .../physics/camera_output.rs
+      3dbbc01  Skate engine patch 0053 (SKATEV_HULK host contacts): .../physics/host_bodies.rs, skeleton_feedback.rs
+    Each changed file starts with a "Modified by xdyujx for GTA VI (vise-skate), 2026-12-09" line.
+  - vendoring: skate/ holds the Skate engine already patched (the mashup's skate/ at ab43b8a + patches/skate
+    0001-0053, as SK8V's tools/prepare-skate-overlay.ps1 materialises it into build/overlay/skate; the patches are
+    kept in patches/skate for reference and are NOT to be applied again); Cargo.toml is SK8V's rust/Cargo.toml without
+    the GTA V-only members (world-cache, gta-archives, ped-export); skatev-runtime/Cargo.toml points at ../skate;
+    skate-hud/src/lib.rs + Cargo.toml point at the vendored donor HUD modules in upstream/; xex-image/ is SK8V's
+    rust/ped-export/src/bin/xex_image.rs (unchanged) with its own manifest; tools/skate3/_common.py,
+    convert-skate-data.py and prepare-skate.py (the Skate half of SK8V's tools/prepare.py) are adapted to vise-skate's
+    folders.
+
+The rest of this notice is SK8V's NOTICE, as distributed with SK8V 1.1.10, followed by what applies to the vendored
+copy.
+
+--------------------------------------------------------------------------------------------------------------------
+SK8V
+Copyright 2026 becaring
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+SK8V is an unofficial fan project, unaffiliated with EA, Rockstar Games or
+Take-Two Interactive. It contains no GTA V or Skate 3 code or data; players
+convert their own copies. ScriptHookV is not included: it is fetched from
+Alexander Blade's official distribution (dev-c.com) and the ASI links against
+its SDK import library.
+
+Real-time collision detection: credit to Sol4ra. The live GTA collision reader
+(host/src/physics_level.*, rust/skatev-runtime/src/live.rs) is adapted for
+Legacy from Sol4ra's LS-Skate-LiveCollision (GTA V Enhanced), shared with
+SK8V by its author.
+
+This product builds on the following third-party work.
+
+Skate engine (Apache-2.0)
+  2010 Rust Rewrite Mashup, by chasmlol, a fork of IW4L by vladtrc.
+  https://github.com/chasmlol/2010-rust-rewrite-mashup
+  Copyright 2026 vladtrc; Skate engine by chasmlol.
+  Fetched at the commit pinned in upstreams.lock.json; patches/skate/ holds
+  SK8V's modifications to it. Its Skate 3 engine crates (skate-core,
+  skate-data, skate-host, skate-net) are compiled into SkateVRuntime.dll.
+
+Skate 3 HUD and asset pipeline (Apache-2.0 by grant)
+  skate-3-rust-engine HUD modules (apt_vm, apt_display, apt_movie, apt_text,
+  apt_scene, hud_runtime) and asset-pipeline exports, by chasmlol, used under
+  chasmlol's Apache-2.0 grant of 2026-10-07 at commit cb796893.
+  https://github.com/SK8-ENGINE/skate-3-rust-engine
+  rust/skate-hud compiles the HUD modules in place from the fetched upstream
+  (no donor source is copied into this repository); tools/convert-skate-data.py
+  runs the exports during setup. Later revisions of that repository are
+  GPL-3.0 and are used as reference only.
+
+EA-XMA audio decoder (LGPL-2.1-or-later)
+  rust/skate-xma is a port of FFmpeg 4.4's xmaframes / WMA Pro decoder
+  (libavcodec), Copyright the FFmpeg developers, https://ffmpeg.org. It builds
+  the separate program skate-xma.exe and is licensed under the GNU Lesser
+  General Public License 2.1 or later (rust/skate-xma/COPYING.LGPL), not
+  Apache-2.0.
+
+RAGE formats (Unlicense)
+  rage-formats, rpf-archive-rs, rage-cli and rage-render, by VIRUXE, released
+  into the public domain. https://github.com/VIRUXE
+
+Rust crates
+  Each crate linked into a shipped binary keeps its own license; release
+  packages list them with their license texts in THIRD-PARTY-NOTICES.txt
+  (tools/third-party-notices.py).
+--------------------------------------------------------------------------------------------------------------------
+
+What of the above is in this vendored copy (2026-12-09):
+
+  SK8V 1.1.10 (https://github.com/becaring/SK8V, commit 6a1a6e2e369d1bc11382636400ed2b9d99a58142), Apache-2.0:
+    skatev-runtime/, skate-aems/, skate-hud/ (SK8V's own glue), svwc/ (rust/), include/skatev_runtime.h
+    (host/include/), xex-image/src/bin/xex_image.rs (rust/ped-export/), patches/skate/, Cargo.lock,
+    rust-toolchain.toml, LICENSE; tools/skate3/ xiso.py, prepare-skate-audio.py, prepare-audio-tuning.py,
+    convert-skate-data.py, _common.py (tools/). skatev-runtime/src/live.rs is the GTA V live collision reader credited
+    to Sol4ra above; it is SK8V's file, kept unchanged because skatev-runtime still references it (GTA V only).
+
+  2010 Rust Rewrite Mashup (https://github.com/chasmlol/2010-rust-rewrite-mashup, commit
+  ab43b8a9e923bdc4ad7effb874f6efec155577f1), Apache-2.0 (its LICENSE; its NOTICE: "IW4L is licensed under the Apache
+  License, Version 2.0" and skate/ is "the Skate 3 skating engine", carried in-tree by its author):
+    skate/Cargo.toml and skate/crates/{skate-core,skate-data,skate-host,skate-net}, with SK8V's patches 0001-0049 and
+    the GTA VI port's 0050-0053 applied. Copyright 2026 vladtrc (IW4L); Skate engine by chasmlol.
+
+  skate-3-rust-engine (https://github.com/SK8-ENGINE/skate-3-rust-engine, commit
+  cb7968930f14dad38457e98720d1a274e469eec2), Apache-2.0 by chasmlol's grant of 2026-10-07 for the HUD modules and
+  tools/asset_pipeline:
+    upstream/skate-3-rust-engine-donor/crates/skate-game/src/{apt_vm,apt_display,apt_text,apt_movie,apt_scene,
+    hud_runtime}.rs, unchanged. Nothing else from that repository is in vise-skate: the asset pipeline is fetched at
+    that commit by setup.ps1 -SkateData and run in place, read-only. Later revisions (GPL-3.0 from 8280fc4) are not
+    used.
+
+  Not vendored: SK8V's rust/skate-xma (LGPL-2.1-or-later). setup.ps1 -SkateData builds skate-xma.exe locally from
+  SK8V's upstream at the commit above (or uses SkateXma from setup.config.ps1). SK8V's GTA V crates (world-cache,
+  gta-archives, ped-export except xex_image.rs), host/ (the GTA V ASI) and tools for GTA V are not vendored.
+
+No Skate 3 or GTA code or data is in this folder: players convert their own copy of Skate 3 (setup.ps1 -SkateData).
+When you redistribute SkateVRuntime.dll, include runtime/LICENSE and this NOTICE with it.

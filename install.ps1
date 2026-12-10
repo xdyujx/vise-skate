@@ -9,7 +9,7 @@
 #   .\install.ps1 -Config <file>  another configuration file (default setup.config.ps1)
 # Installs (paths under LarpBin):
 #   plugins\vise-skate.asi, plugins\vise-skate.ini          build\Release (setup.ps1 step 4) + the repo's ini
-#   plugins\skate\SkateVRuntime.dll                        <Sk8vDir>\build\runtime (built in SK8V)
+#   plugins\skate\SkateVRuntime.dll                        runtime\target\release (setup.ps1 step 2, cargo)
 #   mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr    generated\ (vise-vfs loose file: the board model)
 #   plugins\skate\worldcache\..., rails\prebake\..., cache\bounds\...   generated\world (only with setup.ps1 -WorldData)
 # Replaced files are backed up to <BackupDir>\vise-bin-<time>\; the last session's logs to <BackupDir>\logs\<time>\.
@@ -40,7 +40,7 @@ if ($C.SkateDataDir) {
 $entries = @(
     "$Repo\build\Release\vise-skate.asi|plugins",
     "$ini|plugins",
-    "$($C.Sk8vDir)\build\runtime\SkateVRuntime.dll|plugins\skate",
+    "$Repo\runtime\target\release\SkateVRuntime.dll|plugins\skate",
     "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate"
 )
 # Optional whole-map data (setup.ps1 -WorldData): folder trees copied as they are.

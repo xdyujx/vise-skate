@@ -5,14 +5,20 @@
 #   .\setup.ps1 -WorldData          also build the whole-map data: the world collision cache (exact map collision tiles:
 #                                   the world collision source), map rails, vehicle / prop collision templates; tens of
 #                                   minutes, ~2 GB; installed by install.ps1. Without it: live sampling only.
+#   .\setup.ps1 -SkateData          also convert your Skate 3 disc (SkateDisc: ISO or extracted folder) into SkateDataDir
+#                                   (assets\ + audio\; the Skate simulation, sounds, HUD). Minutes; needs git (fetches the
+#                                   pinned donor engine tools), a Python with numpy + Pillow (SkatePython), ~2 GB.
 #   .\setup.ps1 -Install [-ForceClose] [-Restart]   then install into larp's bin folder (install.ps1)
-#   .\setup.ps1 -CheckOnly          only check the dependencies
-#   .\setup.ps1 -SkipGenerate / -SkipBuild
+#   .\setup.ps1 -CheckOnly          only check the dependencies (with -SkateData: also the Skate data ones)
+#   .\setup.ps1 -SkipGenerate / -SkipBuild   (-SkipBuild skips the runtime and the plugin build)
 #
 # Configuration: setup.config.ps1 (copy setup.config.example.ps1), or environment variables VISE_SKATE_<Name>.
 # Steps (each one logs what it does; see README.md "Setup"):
-#   1. dependency checks: game dump (1.0.2.1 exe), vicerpf, Python 3.12+, CMake 3.24+, cargo, VISE SDK, SK8V
-#   2. rail census tool: tools\gen\skate_rail_census copied to generated\work and built against SK8V's runtime crate
+#   1. dependency checks: game dump (1.0.2.1 exe), vicerpf, Python 3.12+, CMake 3.24+, cargo, VISE SDK, runtime\ sources
+#   2. runtime: cargo build --release in runtime\ (SkateVRuntime.dll + xex_image.exe; Apache-2.0, vendored SK8V runtime +
+#      patched Skate engine, toolchain pinned by runtime\rust-toolchain.toml)
+#   2b. -SkateData: tools\skate3\prepare-skate.py (disc, convert, audio, audio-tuning) -> SkateDataDir
+#   2c. rail census tool: tools\gen\skate_rail_census built against runtime\skatev-runtime (target in generated\work)
 #   3. generators (tools\gen, Python, stdlib only), in this order:
 #        a. gen_skateboard_zdr.py       -> generated\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr (board model)
 #        b. gen_skate_board_models.py   -> generated\data\board_models.json (board picker catalogue)
@@ -26,10 +32,10 @@
 #        h. gen_skate_world_cache.py         -> generated\world\worldcache\tiles\*.skwc
 #        i. gen_skate_map_rails.py           -> generated\world\rails_prebake\*.bin
 #        j. gen_skate_entity_bounds.py --vehicles -> generated\world\bounds\*.svwc / *.rails
-#   4. cmake configure + build: build\Release\vise-skate.asi (VISE_SDK_DIR, SK8V_DIR from the configuration)
-#   5. -Install: install.ps1 (copies the .asi, ini, SK8V runtime and generated data into larp's bin folder)
+#   4. cmake configure + build: build\Release\vise-skate.asi (VISE_SDK_DIR from the configuration, runtime\include)
+#   5. -Install: install.ps1 (copies the .asi, ini, runtime\target\release\SkateVRuntime.dll and generated data)
 param(
-    [switch]$Force, [switch]$WorldData, [switch]$Install, [switch]$ForceClose, [switch]$Restart,
+    [switch]$Force, [switch]$WorldData, [switch]$SkateData, [switch]$Install, [switch]$ForceClose, [switch]$Restart,
     [switch]$CheckOnly, [switch]$SkipGenerate, [switch]$SkipBuild, [string]$Config = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -102,14 +108,57 @@ Test-Dep 'VISE SDK' {
     if (-not $C.ViseDir -or -not (Test-Path (Join-Path $inc 'vise.h'))) { throw "vise.h not in '$inc' (ViseDir = your VISE checkout)" }
     $inc
 }
-Test-Dep 'SK8V' {
-    if (-not $C.Sk8vDir) { throw 'Sk8vDir not set (your SK8V checkout on the GTA VI port branch)' }
-    $h = Join-Path $C.Sk8vDir 'host\include\skatev_runtime.h'
-    if (-not (Test-Path $h)) { throw "$h not found" }
-    if (-not (Test-Path (Join-Path $C.Sk8vDir 'rust\skatev-runtime\Cargo.toml'))) { throw "rust\skatev-runtime missing in $($C.Sk8vDir)" }
-    if (-not (Select-String -Path $h -Pattern 'sv_set_host_world' -Quiet)) { throw "$h has no sv_set_host_world: not the GTA VI port branch (README)" }
-    $dll = Join-Path $C.Sk8vDir 'build\runtime\SkateVRuntime.dll'
-    if (Test-Path $dll) { "$($C.Sk8vDir) (runtime DLL built)" } else { "$($C.Sk8vDir) (runtime DLL not built yet: tools\build-rust.ps1 there, needed for -Install)" }
+$Runtime = Join-Path $Repo 'runtime'
+$RuntimeDll = Join-Path $Runtime 'target\release\SkateVRuntime.dll'
+Test-Dep 'runtime' {
+    $h = Join-Path $Runtime 'include\skatev_runtime.h'
+    foreach ($f in @((Join-Path $Runtime 'Cargo.toml'), (Join-Path $Runtime 'skatev-runtime\Cargo.toml'), $h,
+                     (Join-Path $Runtime 'skate\crates\skate-host\Cargo.toml'))) {
+        if (-not (Test-Path $f)) { throw "$f missing (incomplete checkout?)" }
+    }
+    if (-not (Select-String -Path $h -Pattern 'sv_set_host_world' -Quiet)) { throw "$h has no sv_set_host_world" }
+    $tc = (Select-String -Path (Join-Path $Runtime 'rust-toolchain.toml') -Pattern 'channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+    if (Test-Path $RuntimeDll) { "$Runtime (Rust $tc; SkateVRuntime.dll built)" } else { "$Runtime (Rust $tc, installed by rustup on first build; DLL not built yet)" }
+}
+if ($SkateData) {
+    $SkateLock = Get-Content -Raw (Join-Path $Repo 'tools\skate3\upstreams.lock.json') | ConvertFrom-Json
+    $DonorPin = $SkateLock.repositories | Where-Object { $_.name -eq 'skate-3-rust-engine-donor' }
+    $Sk8vPin = $SkateLock.repositories | Where-Object { $_.name -eq 'SK8V' }
+    Test-Dep 'Skate 3' {
+        if (-not $C.SkateDisc) { throw 'SkateDisc not set (setup.config.ps1: your Skate 3 Xbox 360 ISO, or its extracted folder)' }
+        if (-not (Test-Path $C.SkateDisc)) { throw "SkateDisc '$($C.SkateDisc)' not found" }
+        if ((Test-Path $C.SkateDisc -PathType Container) -and -not (Test-Path (Join-Path $C.SkateDisc 'default.xex'))) {
+            throw "$($C.SkateDisc) has no default.xex (point SkateDisc at the ISO or the extracted disc folder)"
+        }
+        if (-not $C.SkateDataDir) { throw 'SkateDataDir not set (where -SkateData writes assets\ and audio\)' }
+        "$($C.SkateDisc) -> $($C.SkateDataDir)"
+    }
+    Test-Dep 'SkatePython' {
+        $p = Resolve-Tool $C.SkatePython; if (-not $p) { throw "Python for the Skate data not found ('$($C.SkatePython)')" }
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $v = & $p -c "import sys, numpy, PIL; print('%d.%d' % sys.version_info[:2], numpy.__version__, PIL.__version__)" 2>$null }
+        finally { $ErrorActionPreference = $old }
+        if (-not $v) { throw "$p lacks numpy / Pillow (the donor tools need them: $p -m pip install numpy==2.2.6 Pillow==11.3.0)" }
+        $C.SkatePython = $p; "$p (Python, numpy, Pillow: $v)"
+    }
+    Test-Dep 'donor' {
+        if ($C.SkateDonorDir) {
+            if (-not (Test-Path (Join-Path $C.SkateDonorDir 'tools\asset_pipeline\asset_exports.py'))) { throw "$($C.SkateDonorDir) is not a skate-3-rust-engine checkout" }
+            "$($C.SkateDonorDir) (yours; must be at $($DonorPin.commit.Substring(0, 9)))"
+        } else {
+            if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git not found (needed to fetch the donor engine tools; or set SkateDonorDir)' }
+            "fetched by -SkateData: $($DonorPin.url) @ $($DonorPin.commit.Substring(0, 9))"
+        }
+    }
+    Test-Dep 'skate-xma' {
+        if ($C.SkateXma) {
+            if (-not (Test-Path $C.SkateXma -PathType Leaf)) { throw "SkateXma '$($C.SkateXma)' not found" }
+            "$($C.SkateXma) (yours)"
+        } else {
+            if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git not found (needed to fetch the skate-xma decoder source; or set SkateXma)' }
+            "built by -SkateData from $($Sk8vPin.url) @ $($Sk8vPin.commit.Substring(0, 9)) (rust/skate-xma, LGPL-2.1+)"
+        }
+    }
 }
 if ($problems) {
     Write-Host "`n$($problems.Count) dependency problem(s):" -ForegroundColor Red
@@ -137,25 +186,94 @@ function Invoke-Gen([string]$label, [string[]]$outputs, [string]$script, [string
     Write-Host ("  done  {0} ({1:n0} s)" -f $label, ((Get-Date) - $t0).TotalSeconds)
 }
 
+# ---- 2. runtime (SkateVRuntime.dll, Rust; runtime\ is Apache-2.0, see runtime\NOTICE) -----------------------------
+if (-not $SkipBuild) {
+    Write-Step '2. runtime (cargo build --release in runtime\)'
+    $t0 = Get-Date
+    # From runtime\: rustup picks the toolchain from the current folder's rust-toolchain.toml (1.98.1, as SK8V pins),
+    # not from --manifest-path.
+    Push-Location $Runtime
+    try { $rc = Invoke-Native $C.Cargo @('build', '--release') } finally { Pop-Location }
+    if ($rc -ne 0) { throw 'runtime build failed' }
+    Get-Item $RuntimeDll | Format-Table Name, Length, LastWriteTime -AutoSize
+    Write-Host ("  done  runtime ({0:n0} s)" -f ((Get-Date) - $t0).TotalSeconds)
+}
+
+# ---- 2b. Skate 3 data (-SkateData) ------------------------------------------------------------------------------------
+if ($SkateData) {
+    Write-Step '2b. Skate 3 data (-SkateData; reads your Skate 3 disc, writes SkateDataDir)'
+    $upstream = Join-Path $Gen 'work\upstream'
+    New-Item -ItemType Directory -Force $upstream | Out-Null
+    function Get-GitHead([string]$dir) {
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { "$(& git -c "safe.directory=$($dir -replace '\\', '/')" -C $dir rev-parse HEAD 2>$null)".Trim() }
+        finally { $ErrorActionPreference = $old }
+    }
+    # git: an exact commit, without history blobs (--filter=blob:none); progress on stderr is not an error.
+    function Get-Pinned([string]$dir, $pin, [string[]]$sparse) {
+        if (-not (Test-Path (Join-Path $dir '.git'))) {
+            if ((Invoke-Native 'git' @('clone', '--filter=blob:none', '--no-checkout', $pin.url, $dir)) -ne 0) { throw "git clone $($pin.url) failed" }
+            if ($sparse -and (Invoke-Native 'git' (@('-C', $dir, 'sparse-checkout', 'set', '--no-cone') + $sparse)) -ne 0) { throw 'git sparse-checkout failed' }
+        }
+        if ((Get-GitHead $dir) -ne $pin.commit) {
+            if ((Invoke-Native 'git' @('-C', $dir, 'checkout', '--detach', $pin.commit)) -ne 0) {
+                if ((Invoke-Native 'git' @('-C', $dir, 'fetch', 'origin', $pin.commit)) -ne 0) { throw "git fetch $($pin.commit) failed" }
+                if ((Invoke-Native 'git' @('-C', $dir, 'checkout', '--detach', $pin.commit)) -ne 0) { throw "git checkout $($pin.commit) failed" }
+            }
+        }
+    }
+    # The donor engine's tools (tools/asset_pipeline, Apache-2.0 by grant; the rest of the tree is only run in place).
+    $donor = $C.SkateDonorDir
+    if (-not $donor) { $donor = Join-Path $upstream $DonorPin.directory; Get-Pinned $donor $DonorPin @() }
+    $donorHead = Get-GitHead $donor
+    if ($donorHead -ne $DonorPin.commit) { throw "donor checkout $donor is at $donorHead, expected $($DonorPin.commit)" }
+    Write-Host "  donor $donor @ $($DonorPin.commit.Substring(0, 9))"
+    # skate-xma.exe (SK8V's LGPL-2.1+ EA-XMA decoder; not vendored): built from SK8V's upstream unless SkateXma is set.
+    $xma = $C.SkateXma
+    if (-not $xma) {
+        $xmaBuild = Join-Path $Gen 'work\skate-xma'
+        $xma = Join-Path $xmaBuild 'target\release\skate-xma.exe'
+        if (-not (Test-Path $xma) -or $Force) {
+            $sk8v = Join-Path $upstream $Sk8vPin.directory
+            Get-Pinned $sk8v $Sk8vPin @('/rust/skate-xma/')
+            # Built outside SK8V's workspace (its other members are not checked out).
+            $crate = Join-Path $xmaBuild 'crate'
+            if (Test-Path $crate) { Remove-Item -Recurse -Force $crate }
+            Copy-Item -Recurse (Join-Path $sk8v 'rust\skate-xma') $crate
+            $rc = Invoke-Native $C.Cargo @('build', '--release', '--manifest-path', (Join-Path $crate 'Cargo.toml'), '--target-dir', (Join-Path $xmaBuild 'target'))
+            if ($rc -ne 0) { throw 'skate-xma build failed' }
+        }
+    }
+    $xex = Join-Path $Runtime 'target\release\xex_image.exe'
+    if (-not (Test-Path $xex)) { throw "$xex missing (the runtime build makes it; run without -SkipBuild)" }
+    $env:VISE_SKATE_DONOR = $donor
+    $old = $env:PYTHONDONTWRITEBYTECODE; $env:PYTHONDONTWRITEBYTECODE = '1'
+    try {
+        # Not -I: the donor's exports start child scripts that find the donor through PYTHONPATH.
+        $prep = @('-B', (Join-Path $Repo 'tools\skate3\prepare-skate.py'), '--skate', $C.SkateDisc, '--out', $C.SkateDataDir,
+                  '--work', (Join-Path $Gen 'work\skate3'), '--decoder', $xma, '--xex-tool', $xex)
+        if ($Force) { $prep += @('--redo', 'disc') }
+        $t0 = Get-Date
+        if ((Invoke-Native $C.SkatePython $prep) -ne 0) { throw 'Skate 3 data preparation failed (log above)' }
+        Write-Host ("  done  Skate 3 data -> {0} ({1:n0} s)" -f $C.SkateDataDir, ((Get-Date) - $t0).TotalSeconds)
+    } finally { $env:PYTHONDONTWRITEBYTECODE = $old }
+}
+
 if (-not $SkipGenerate) {
     New-Item -ItemType Directory -Force $Gen | Out-Null
 
-    # ---- 2. rail census tool (our Rust code, depends on SK8V's runtime crate) -------------------------------------
-    Write-Step '2. rail census tool'
+    # ---- 2c. rail census tool (our Rust code, depends on runtime\skatev-runtime) ----------------------------------
+    Write-Step '2c. rail census tool'
     $census = Join-Path $Gen 'work\skate_rail_census'
     $censusExe = Join-Path $census 'target\release\skate_rail_census.exe'
     if ((Test-Path $censusExe) -and -not $Force) { Write-Host "  skip  $censusExe (exists)" }
     else {
         New-Item -ItemType Directory -Force $census | Out-Null
-        Copy-Item -Recurse -Force (Join-Path $GenDir 'skate_rail_census\src') $census
-        Copy-Item -Force (Join-Path $GenDir 'skate_rail_census\Cargo.lock') $census
-        $rt = (Join-Path $C.Sk8vDir 'rust\skatev-runtime') -replace '\\', '/'
-        $toml = (Get-Content -Raw (Join-Path $GenDir 'skate_rail_census\Cargo.toml')) -replace
-            'skatev-runtime = \{ path = "[^"]*" \}', "skatev-runtime = { path = `"$rt`" }"
-        [IO.File]::WriteAllText((Join-Path $census 'Cargo.toml'), $toml)
-        Push-Location $census
-        try { if ((Invoke-Native $C.Cargo @('build', '--release')) -ne 0) { throw 'cargo build of the census tool failed' } }
+        $manifest = Join-Path $GenDir 'skate_rail_census\Cargo.toml'
+        Push-Location $Runtime  # the runtime's pinned toolchain (rust-toolchain.toml) for the runtime crate it links
+        try { $rc = Invoke-Native $C.Cargo @('build', '--release', '--manifest-path', $manifest, '--target-dir', (Join-Path $census 'target')) }
         finally { Pop-Location }
+        if ($rc -ne 0) { throw 'cargo build of the census tool failed' }
     }
     $env:VISE_SKATE_CENSUS = $censusExe
 
@@ -184,7 +302,7 @@ if (-not $SkipBuild) {
     Write-Step '4. cmake configure + build (Release)'
     $build = Join-Path $Repo 'build'
     $cfgArgs = @('-S', $Repo, '-B', $build, '-G', $C.Generator, '-A', 'x64', "-DVISE_SDK_DIR=$(Join-Path $C.ViseDir 'sdk\include')",
-                 "-DSK8V_DIR=$($C.Sk8vDir)", "-DVISE_SKATE_GENERATED_DIR=$Gen")
+                 "-DSK8V_INCLUDE_DIR=$(Join-Path $Runtime 'include')", "-DVISE_SKATE_GENERATED_DIR=$Gen")
     if ((Invoke-Native $C.CMake $cfgArgs) -ne 0) { throw 'cmake configure failed' }
     if ((Invoke-Native $C.CMake @('--build', $build, '--config', 'Release')) -ne 0) { throw 'build failed' }
     Get-Item (Join-Path $build 'Release\vise-skate.asi') | Format-Table Name, Length, LastWriteTime -AutoSize

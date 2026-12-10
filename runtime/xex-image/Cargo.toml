@@ -1,0 +1,18 @@
+# xex_image (Skate 3 default.xex -> in-memory image) for tools/skate3/prepare-audio-tuning.py --xex. The source is
+# SK8V's rust/ped-export/src/bin/xex_image.rs, unchanged; this manifest replaces ped-export's (whose GTA V parts are
+# not vendored) with only the dependencies xex_image uses, at ped-export's versions.
+[package]
+name = "xex-image"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "xex_image"
+path = "src/bin/xex_image.rs"
+
+[dependencies]
+anyhow = "1"
+aes = "0.8"
+lzxd = "0.2"
+sha1 = "0.10"

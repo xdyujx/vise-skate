@@ -1,7 +1,8 @@
 # vise-skate
 
 Skate 3 skateboarding in **GTA VI** (story mode, offline): a [VISE](https://github.com/letilav0/VISE) plugin
-(`vise-skate.asi`) that runs [SK8V](https://github.com/becaring/SK8V)'s Skate 3 engine runtime inside the game. You
+(`vise-skate.asi`) that runs [SK8V](https://github.com/becaring/SK8V)'s Skate 3 engine runtime (`SkateVRuntime.dll`,
+vendored with our GTA VI changes in [`runtime/`](runtime/) and built by `setup.ps1`) inside the game. You
 ride Skate 3's physics, tricks, grinds, bails and sounds on GTA VI's streets, with the game's own collision (the world cache), cars and
 pedestrians as obstacles.
 
@@ -23,36 +24,32 @@ How it works: [docs/port-overview.md](docs/port-overview.md).
 | GTA VI game dump | Xbox Series **1.0.2.1** (`game_scarlett_master.exe`, image size 0x0B06D000, timestamp 1794606036) + its `.rpf` archives, your own copy | read (never written) by the generators |
 | larp launcher + VISE | VISE installed into larp's `bin` folder (tested with upstream 0f79f01, v0.3.2+) | loads the plugin; `vise-vfs` streams the board model |
 | VISE checkout | [letilav0/VISE](https://github.com/letilav0/VISE) | SDK headers `sdk/include` (`vise.h`, `vise_game.hpp`) |
-| SK8V checkout | SK8V 1.1.10 + the GTA VI port: the fork xdyujx/SK8V (see below) | `host/include/skatev_runtime.h`, the runtime `SkateVRuntime.dll`, the rail census tool |
-| Skate 3 data | converted by SK8V's own setup from your copy of Skate 3 (`skate-data\assets`, `skate-data\audio`) | the simulation, sounds, trick fonts (without it: layer mode) |
+| Skate 3 | your Xbox 360 disc (ISO or extracted folder), converted by `setup.ps1 -SkateData` into `SkateDataDir` (`assets\`, `audio\`; a folder converted earlier by SK8V's own setup works too) | the simulation, sounds, trick fonts (without it: layer mode) |
+| for `-SkateData` | git (fetches the pinned donor engine tools and the skate-xma decoder source), a Python with numpy + Pillow (`SkatePython`) | converting Skate 3 |
 | vicerpf | RPF9 archive tool (`vicerpf.exe`, built with cargo) | reading the game archives |
 | Python | 3.12+ (stdlib only) | the generators in `tools/gen` |
 | CMake + MSVC | CMake 3.24+, Visual Studio 2026 Build Tools (x64, C++20) | building the plugin |
-| Rust | cargo (stable; SK8V pins its own toolchain for the runtime) | the rail census tool, the SK8V runtime |
+| Rust | rustup + cargo; `runtime/rust-toolchain.toml` pins Rust 1.98.1 for the runtime (rustup installs it on first build) | `SkateVRuntime.dll`, the rail census tool |
 
-### SK8V: the GTA VI port fork
+### The Skate runtime (`runtime/`)
 
-vise-skate needs SK8V's runtime with the GTA VI port changes. They are one commit (`ad6924b`) on top of SK8V 1.1.10 in
-the fork [xdyujx/SK8V](https://github.com/xdyujx/SK8V) (branch `main`):
-
-```powershell
-git clone https://github.com/xdyujx/SK8V.git
-```
-
-The commit adds the runtime export `sv_set_host_world` (host-world triangles; ABI stays 8), `sv_add_velocity` and the
-overlay patches `patches/skate/0050`-`0053` (velocity boost, bail reset on foot, GTA-style vertical look, Hulk host
-contacts). These changes are not in SK8V's upstream. Then follow SK8V's own README in that checkout: convert your
-Skate 3 copy with its setup and build the runtime with `tools/build-rust.ps1` (it produces
-`build/runtime/SkateVRuntime.dll`). Point `Sk8vDir` in `setup.config.ps1` at that checkout.
+No SK8V checkout is needed: `runtime/` holds SK8V 1.1.10's Rust runtime (`skatev-runtime`, `skate-aems`, `skate-hud`,
+`svwc`), the Skate engine it builds from (the mashup's `skate/` crates with SK8V's patches already applied, plus the
+six donor HUD modules) and the C header `runtime/include/skatev_runtime.h`, with the GTA VI changes: the runtime
+exports `sv_set_host_world` (host-world triangles; ABI stays 8) and `sv_add_velocity`, and engine patches
+`0050`-`0053` (velocity boost, bail reset on foot, GTA-style vertical look, Hulk host contacts). `setup.ps1` builds it
+with cargo (`runtime/target/release/SkateVRuntime.dll`; same release profile as SK8V). `runtime/` is Apache-2.0
+([runtime/LICENSE](runtime/LICENSE), [runtime/NOTICE](runtime/NOTICE) lists every source and change).
 
 ## Setup
 
 1. Copy `setup.config.example.ps1` to `setup.config.ps1` and set your paths (game dump, vicerpf, Python, CMake, VISE,
-   SK8V, Skate 3 data, larp's bin folder). Every value can also be given as an environment variable
+   Skate 3 disc and data folder, larp's bin folder). Every value can also be given as an environment variable
    `VISE_SKATE_<Name>` (e.g. `VISE_SKATE_GameDir`).
 2. Run `.\setup.ps1` in PowerShell from the repository folder. It:
    1. checks every dependency (paths, versions, the game build) and names each missing one;
-   2. builds the offline rail census tool (`tools/gen/skate_rail_census`, against SK8V's runtime crate);
+   2. builds the runtime (`cargo build --release` in `runtime/`) and the offline rail census tool
+      (`tools/gen/skate_rail_census`, against `runtime/skatev-runtime`);
    3. runs the generators against your game files, in order, into `generated/`:
 
       | Step | Generator | Output |
@@ -78,12 +75,23 @@ vehicle / prop collision templates, into `generated/world/` (tens of minutes, ab
 them. Without it the plugin falls back to live sampling (heightfield, wall rays) around the player. (The older
 skate-park prebake cells are retired: they overrode the world cache; `bake_prebake=0` in the ini.)
 
+**Skate 3 data: `.\setup.ps1 -SkateData`.** Converts your own Skate 3 (Xbox 360) disc (`SkateDisc`: the ISO or its
+extracted folder) into `SkateDataDir` (`assets\`: physics, skater, HUD; `audio\`: sample cache and tuning), with
+`tools/skate3/prepare-skate.py` (the Skate half of SK8V's `prepare.py`, no GTA V needed): disc, convert, audio,
+audio-tuning, each resumable. It fetches the donor engine's conversion tools
+([SK8-ENGINE/skate-3-rust-engine](https://github.com/SK8-ENGINE/skate-3-rust-engine) at the pinned `cb79689`; run in
+place, not copied) and builds the `skate-xma` audio decoder from SK8V's upstream (LGPL-2.1+, not vendored) into
+`generated\work`, unless `SkateDonorDir` / `SkateXma` point at copies you have. Needs git and a Python with numpy and
+Pillow (`SkatePython`). A few minutes and about 1.5 GB. If you already converted Skate 3 with SK8V, just set
+`SkateDataDir` to that folder.
+
 Other switches: `-CheckOnly` (dependency check only), `-SkipGenerate`, `-SkipBuild`, `-Config <file>`.
 
 Building by hand once `generated/` is filled:
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DVISE_SDK_DIR=<VISE>\sdk\include -DSK8V_DIR=<SK8V>
+cd runtime; cargo build --release; cd ..   # from runtime\, so rust-toolchain.toml (1.98.1) applies
+cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DVISE_SDK_DIR=<VISE>\sdk\include
 cmake --build build --config Release
 ```
 
@@ -100,6 +108,8 @@ there; plugins are read at game start). Logs: `bin\vise.log` (lines `[skate]`) a
 | Path | What |
 |---|---|
 | `src/` | the plugin |
+| `runtime/` | the Skate runtime `SkateVRuntime.dll` (Rust workspace; Apache-2.0): SK8V's crates, the patched Skate engine (`skate/`), donor HUD modules (`upstream/`), `include/skatev_runtime.h`, SK8V's engine patches for reference (`patches/skate/`, already applied) |
+| `tools/skate3/` | Skate 3 data conversion (`-SkateData`; SK8V's scripts, Apache-2.0) |
 | `tests/` | standalone tests of the pure parts |
 | `tools/gen/` | generators (Python) + `skate_rail_census` (Rust); `skate_paths.py` resolves the configured paths |
 | `tools/automesh`, `tools/card_render`, `tools/clearance`, `tools/mapapproach` | offline harnesses (not part of the build) |
@@ -115,5 +125,11 @@ ported here as patches of `src/`, `tests/`, `tools/`, `vise-skate.ini` and `CMak
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Third-party work (SK8V, Apache-2.0; VISE, MIT) and what is used from it:
-[NOTICE](NOTICE).
+MIT, see [LICENSE](LICENSE), **except `runtime/` and `tools/skate3/`**: Apache License 2.0
+([runtime/LICENSE](runtime/LICENSE), [runtime/NOTICE](runtime/NOTICE)).
+
+Credits: the Skate runtime is [becaring/SK8V](https://github.com/becaring/SK8V)'s (Apache-2.0); the Skate engine is
+chasmlol's, from the [2010 Rust Rewrite Mashup](https://github.com/chasmlol/2010-rust-rewrite-mashup) (a fork of
+vladtrc's IW4L, Apache-2.0); the HUD modules and the Skate 3 asset pipeline are chasmlol's
+[SK8-ENGINE/skate-3-rust-engine](https://github.com/SK8-ENGINE/skate-3-rust-engine) at `cb79689`, used under his
+Apache-2.0 grant; VISE (MIT) by letilav0. Details: [NOTICE](NOTICE).

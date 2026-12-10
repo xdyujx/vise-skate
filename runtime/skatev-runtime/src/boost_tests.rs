@@ -1,0 +1,121 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: new file, tests of sv_add_velocity (GTA VI port; Apache-2.0, see NOTICE).
+//! Velocity boost (sv_add_velocity, overlay patch 0050; GTA VI port 2026-12-09)
+//! on a live Skate session over flat ground. Needs the converted Skate data:
+//! SKATEV_DATA_ROOT=<dir>\assets cargo test --release -p skatev-runtime
+//! boost -- --ignored --nocapture
+use skate_host::bridge::{Controls, Session};
+
+const A: u16 = 0x1000;
+
+fn data_root() -> Option<std::path::PathBuf> {
+    let root = std::env::var_os("SKATEV_DATA_ROOT")?;
+    Some(root.into())
+}
+
+/// A 400 m square at y = 0, wound counterclockwise seen from +Y.
+fn flat() -> Vec<[[f32; 3]; 3]> {
+    let l = 200.0;
+    vec![
+        [[-l, 0.0, -l], [-l, 0.0, l], [l, 0.0, l]],
+        [[-l, 0.0, -l], [l, 0.0, l], [l, 0.0, -l]],
+    ]
+}
+
+struct Sample {
+    state: String,
+    v: [f32; 3],
+    deck_y: f32,
+}
+fn sample(s: &Session) -> Sample {
+    let p = s.pose();
+    Sample { state: p.state, v: p.velocity.to_array(), deck_y: s.deck().0[1] }
+}
+fn horizontal(v: [f32; 3]) -> f32 {
+    v[0].hypot(v[2])
+}
+
+/// Ride: push with A for `push` ticks, then roll `roll` ticks.
+fn ride(s: &mut Session, push: u32, roll: u32) {
+    for i in 0..push {
+        // tap A: down 6 ticks, up 6 ticks
+        let buttons = if i % 12 < 6 { A } else { 0 };
+        s.tick(Controls { buttons, ..Default::default() }).unwrap();
+    }
+    for _ in 0..roll {
+        s.tick(Controls::default()).unwrap();
+    }
+}
+
+fn session(root: &std::path::Path) -> Session {
+    let mut s = Session::new(root, flat(), Vec::new(), [0.0, 0.0, 0.0], 0.0).unwrap();
+    s.activate([0.0, 0.0, 0.0], 0.0).unwrap();
+    s
+}
+
+#[test]
+#[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
+fn speed_boost_adds_horizontal_speed_on_the_ground() {
+    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let mut s = session(&root);
+    ride(&mut s, 120, 30);
+    let before = sample(&s);
+    eprintln!("before: {} v {:?} horizontal {:.2}", before.state, before.v, horizontal(before.v));
+    assert_eq!(before.state, "PhysicsGround");
+    let h = horizontal(before.v);
+    assert!(h > 1.0, "the push must get the board rolling ({h:.2} m/s)");
+    let dir = [before.v[0] / h, 0.0, before.v[2] / h];
+    assert!(s.queue_velocity_boost([dir[0] * 6.0, 0.0, dir[2] * 6.0], true));
+    s.tick(Controls::default()).unwrap();
+    let report = s.take_velocity_boost_report().expect("report");
+    eprintln!("report: {report:?}");
+    assert!(report.applied, "{}", report.reason);
+    for t in [1u32, 10, 30, 60] {
+        let a = sample(&s);
+        eprintln!("+{t}: {} v {:?} horizontal {:.2}", a.state, a.v, horizontal(a.v));
+        if t == 10 {
+            assert!(horizontal(a.v) > h + 4.0, "speed after 10 ticks {:.2} vs {h:.2} before", horizontal(a.v));
+        }
+        let next = [10u32, 30, 60, 61].iter().find(|n| **n > t).copied().unwrap();
+        for _ in t..next {
+            s.tick(Controls::default()).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
+fn jump_boost_launches_from_the_ground_higher_than_an_ollie() {
+    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let mut s = session(&root);
+    ride(&mut s, 60, 30);
+    let before = sample(&s);
+    eprintln!("before: {} v {:?} deck y {:.3}", before.state, before.v, before.deck_y);
+    assert_eq!(before.state, "PhysicsGround");
+    assert!(s.queue_velocity_boost([0.0, 5.0, 0.0], true));
+    let mut peak = before.deck_y;
+    let mut states = Vec::new();
+    let mut landed_at = None;
+    for t in 1..=180u32 {
+        s.tick(Controls::default()).unwrap();
+        if t == 1 {
+            let report = s.take_velocity_boost_report().expect("report");
+            eprintln!("report: {report:?}");
+            assert!(report.applied, "{}", report.reason);
+        }
+        let a = sample(&s);
+        peak = peak.max(a.deck_y);
+        if states.last() != Some(&a.state) {
+            eprintln!("+{t}: {} v {:?} deck y {:+.3}", a.state, a.v, a.deck_y - before.deck_y);
+            states.push(a.state.clone());
+        }
+        if t > 5 && landed_at.is_none() && a.state == "PhysicsGround" && states.len() > 1 {
+            landed_at = Some(t);
+        }
+    }
+    let rise = peak - before.deck_y;
+    eprintln!("states {states:?}; deck peak {rise:+.3} m; back on the ground at +{landed_at:?} ticks");
+    assert!(states.iter().any(|s| s == "PhysicsAir"), "never left the ground: {states:?}");
+    // 5 m/s up: v^2 / 2g ~ 1.27 m ballistic; an ollie measured +0.57 m in game.
+    assert!(rise > 0.9, "deck rose only {rise:.3} m");
+    assert!(s.pose().state != "WipeoutGround", "bailed: {states:?}");
+}

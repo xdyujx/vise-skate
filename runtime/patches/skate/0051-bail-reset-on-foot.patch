@@ -1,0 +1,28 @@
+diff --git a/crates/skate-host/src/physics/respawn.rs b/crates/skate-host/src/physics/respawn.rs
+index 8286d35..5bf6ab1 100644
+--- a/crates/skate-host/src/physics/respawn.rs
++++ b/crates/skate-host/src/physics/respawn.rs
+@@ -65,7 +65,9 @@ pub(super) fn request(physics: &GamePhysics, skater: &mut SkaterRuntime) -> Resu
+     skater.animation.request_checkpoint_stance(candidate.stance);
+     skater.teleport_state.reply(Checkpoint {
+         transform: candidate.transform,
+-        on_board: !candidate.offboard,
++        // SkateV 2026-12-09: a bail reset stands the skater up holding the board (BipedGround, board held);
++        // SKATEV_BAIL_RESET_ON_BOARD=1 restores retail's reset onto the board.
++        on_board: !candidate.offboard && bail_reset_on_board(),
+     });
+     bevy::log::info!(
+         "BAIL_CHECKPOINT position={:?} heading={:?} stance={} offboard={} score={}",
+@@ -78,6 +80,12 @@ pub(super) fn request(physics: &GamePhysics, skater: &mut SkaterRuntime) -> Resu
+     Ok(())
+ }
+ 
++/// SkateV: retail resets onto the board; the host default stands up holding it.
++fn bail_reset_on_board() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("SKATEV_BAIL_RESET_ON_BOARD").is_ok_and(|v| v == "1"))
++}
++
+ ///One completed physical output, including the empirical conditioner sample.
+ pub(super) fn observe(physics: &GamePhysics, skater: &mut SkaterRuntime) -> Result<(), String> {
+     let physical = &skater.player_input.physical;

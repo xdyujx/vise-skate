@@ -9,7 +9,8 @@ function Get-SkateConfig([string]$Repo, [string]$Path = '') {
     $defaults = @{ CMake = 'cmake'; Generator = 'Visual Studio 18 2026'; Cargo = 'cargo'; Python = 'python';
                    Vicerpf = 'vicerpf.exe'; LarpBin = "$env:LOCALAPPDATA\CNF-Larp-Community\bin";
                    Launcher = "$env:LOCALAPPDATA\CNF-Larp-Community\series-s.cmd"; BackupDir = ''; GeneratedDir = '';
-                   GameDir = ''; ViseDir = ''; Sk8vDir = ''; SkateDataDir = '' }
+                   GameDir = ''; ViseDir = ''; SkateDataDir = '';
+                   SkateDisc = ''; SkatePython = ''; SkateDonorDir = ''; SkateXma = '' }
     foreach ($k in @($defaults.Keys)) {
         $envv = [Environment]::GetEnvironmentVariable("VISE_SKATE_$k")
         if ($envv) { $cfg[$k] = $envv }
@@ -17,5 +18,6 @@ function Get-SkateConfig([string]$Repo, [string]$Path = '') {
     }
     if (-not $cfg.GeneratedDir) { $cfg.GeneratedDir = Join-Path $Repo 'generated' }
     if (-not $cfg.BackupDir) { $cfg.BackupDir = Join-Path $Repo 'backups' }
+    if (-not $cfg.SkatePython) { $cfg.SkatePython = $cfg.Python }
     $cfg
 }

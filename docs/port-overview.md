@@ -10,7 +10,7 @@ page is its condensed overview.
 ## Architecture
 
 ```
-GTA VI script thread (VISE tick, ~41 Hz)                    SkateVRuntime.dll (SK8V, GTA VI port branch)
+GTA VI script thread (VISE tick, ~41 Hz)                    SkateVRuntime.dll (SK8V + GTA VI port, runtime/)
 vise-skate.asi tick                                         worker thread, fixed 60 Hz
   host world: heightfield / walls / rails / world cache --->  sv_set_host_world(triangles)
   cars, peds, props as dynamic bodies                  --->  sv_set_dynamic_bodies / sv_set_ped_parts

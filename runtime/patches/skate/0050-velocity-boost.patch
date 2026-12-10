@@ -1,0 +1,190 @@
+diff --git a/crates/skate-host/src/physics/bridge.rs b/crates/skate-host/src/physics/bridge.rs
+index 113508c..3f31cc1 100644
+--- a/crates/skate-host/src/physics/bridge.rs
++++ b/crates/skate-host/src/physics/bridge.rs
+@@ -14,6 +14,7 @@ pub mod difficulty;
+ pub mod camera_type;
+ pub mod gestures;
+ pub mod preferences;
++pub mod boost;
+ pub use super::host_bodies::{CHARACTER_GROUP, HostBody, HostImpactLog, HostImpulse, VEHICLE_GROUP};
+ 
+ /// Synthetic HOST regression for the shared moving-entity query boundary.
+diff --git a/crates/skate-host/src/physics/bridge/boost.rs b/crates/skate-host/src/physics/bridge/boost.rs
+new file mode 100644
+index 0000000..6b2cbd8
+--- /dev/null
++++ b/crates/skate-host/src/physics/bridge/boost.rs
+@@ -0,0 +1,133 @@
++//! SkateV velocity boost (overlay patch 0050; GTA VI port, 2026-12-09).
++//!
++//! A host-requested one-shot velocity change (Skate world, m/s). `frame`
++//! applies it after every state's own velocity writes and forces and right
++//! before the shared solve, to the board's seven bodies and the skater's
++//! skeleton parts alike (the skater stays on the deck). The solver, the
++//! contacts and the state selector then see ordinary motion: an upward change
++//! on the ground lifts the wheels off, and the selector's own
++//! `!colliding && off_ground` rule enters PhysicsAir the way a ramp lip does,
++//! launching the trajectory from the boosted board velocity.
++//!
++//! The board's retained post-physics velocities get the same change, so the
++//! next acceleration sample does not read the boost as an impact.
++use super::Session;
++use super::super::{GamePhysics, SkaterRuntime};
++use skate_core::player::state::PhysicalStateId;
++
++/// A request older than this many ticks when it could first apply is dropped
++/// (a state without the shared solve, e.g. climbing, ran meanwhile).
++const MAX_AGE_TICKS: u64 = 30;
++
++#[derive(Clone, Copy, Debug)]
++pub struct VelocityBoost {
++    /// Skate world (Y up), m/s.
++    pub delta: [f32; 3],
++    /// Apply only while at least one wheel touches the ground.
++    pub wheel_contact_only: bool,
++    pub queued_tick: u64,
++}
++
++#[derive(Clone, Debug, Default)]
++pub struct VelocityBoostReport {
++    pub tick: u64,
++    pub applied: bool,
++    /// Why it was not applied (empty when applied).
++    pub reason: &'static str,
++    pub state: String,
++    pub delta: [f32; 3],
++    /// Deck linear velocity before / after the change (Skate world).
++    pub deck_before: [f32; 3],
++    pub deck_after: [f32; 3],
++    pub wheel_contacts: u8,
++    /// The air state's centre-of-mass trajectory got the change too.
++    pub com_trajectory: bool,
++}
++
++impl Session {
++    /// Queue `delta` (Skate world, m/s) for the next tick; replaces a pending
++    /// request. False (nothing queued) for a non-finite delta.
++    pub fn queue_velocity_boost(&mut self, delta: [f32; 3], wheel_contact_only: bool) -> bool {
++        if !delta.iter().all(|v| v.is_finite()) {
++            return false;
++        }
++        self.skater.skatev_boost = Some(VelocityBoost {
++            delta,
++            wheel_contact_only,
++            queued_tick: self.physics.ticks,
++        });
++        true
++    }
++    /// What the last request did, once it was applied or dropped.
++    pub fn take_velocity_boost_report(&mut self) -> Option<VelocityBoostReport> {
++        self.skater.skatev_boost_report.take()
++    }
++}
++
++/// States where the board rolls or flies freely (no rail, bail, off-board
++/// or scripted motion that would overwrite or fight the change).
++fn free_riding(state: PhysicalStateId) -> bool {
++    matches!(
++        state,
++        PhysicalStateId::PhysicsGround
++            | PhysicalStateId::SlideGround
++            | PhysicalStateId::RevertGround
++            | PhysicalStateId::PhysicsAir
++    )
++}
++
++pub(crate) fn apply(physics: &mut GamePhysics, skater: &mut SkaterRuntime) {
++    let Some(boost) = skater.skatev_boost.take() else { return };
++    let state = skater.player_state.current();
++    let deck = skate_core::physics::board::BodyId::Deck.index();
++    let v = physics.board.bodies()[deck].rates.linear_velocity;
++    let wheels = physics.riding.ground.wheel_contact_count;
++    let mut report = VelocityBoostReport {
++        tick: physics.ticks,
++        state: format!("{state:?}"),
++        delta: boost.delta,
++        deck_before: [v.x, v.y, v.z],
++        deck_after: [v.x, v.y, v.z],
++        wheel_contacts: wheels,
++        ..Default::default()
++    };
++    report.reason = if physics.ticks.saturating_sub(boost.queued_tick) > MAX_AGE_TICKS {
++        "expired (no solve tick since the request)"
++    } else if !free_riding(state) {
++        "state is not free riding (grind, bail, off board, animated or scripted)"
++    } else if boost.wheel_contact_only && wheels == 0 {
++        "no wheel contact"
++    } else {
++        ""
++    };
++    if report.reason.is_empty() {
++        let [dx, dy, dz] = boost.delta;
++        for body in physics.board.bodies_mut() {
++            body.rates.linear_velocity.x += dx;
++            body.rates.linear_velocity.y += dy;
++            body.rates.linear_velocity.z += dz;
++        }
++        for previous in &mut physics.riding.ground.previous_velocities {
++            previous.x += dx;
++            previous.y += dy;
++            previous.z += dz;
++        }
++        skate_core::player::wipeout_state::body::add_velocity(&mut skater.skeleton, [dx, dy, dz, 0.0]);
++        if state == PhysicalStateId::PhysicsAir {
++            let air = &mut skater.air_state;
++            if air.use_centre_of_mass_velocity {
++                let t = &mut air.centre_of_mass_trajectory.velocity;
++                t[0] += dx;
++                t[1] += dy;
++                t[2] += dz;
++                report.com_trajectory = true;
++            }
++            // Re-predict the landing from the new velocity on the next tick.
++            air.trajectory_query_countdown = 0;
++        }
++        let v = physics.board.bodies()[deck].rates.linear_velocity;
++        report.deck_after = [v.x, v.y, v.z];
++        report.applied = true;
++    }
++    skater.skatev_boost_report = Some(report);
++}
+diff --git a/crates/skate-host/src/physics/frame.rs b/crates/skate-host/src/physics/frame.rs
+index c650334..5296bb6 100644
+--- a/crates/skate-host/src/physics/frame.rs
++++ b/crates/skate-host/src/physics/frame.rs
+@@ -241,6 +241,9 @@ pub(super) fn advance(
+     //World8275ECA4 ends skeleton tests after state/forces and before solving.
+     //Teleport resets previous observations, but preserves this pending batch.
+     skeleton_queries.publish(&mut skater.player_input.player);
++    // SkateV velocity boost (patch 0050): after every state's own velocity
++    // writes and forces, before the shared solve integrates them.
++    super::bridge::boost::apply(physics, skater);
+     bevy::log::info_span!("fixed_collision_and_solve").in_scope(|| solve::advance(physics, skater, skater.ground.steering.targets))?;
+     super::offboard_audit_trace::stage(tick, "solve", physics, skater, controls);
+     #[cfg(test)]
+diff --git a/crates/skate-host/src/physics/skater.rs b/crates/skate-host/src/physics/skater.rs
+index 7e99827..86ad358 100644
+--- a/crates/skate-host/src/physics/skater.rs
++++ b/crates/skate-host/src/physics/skater.rs
+@@ -128,6 +128,11 @@ pub(crate) struct SkaterRuntime {
+     /// SkateV: one-shot start velocity (Skate world) for the next off-board
+     /// (centre-of-mass branch) launch; armed by RetailQuirk::BackwardsMan.
+     pub skatev_launch_override: Option<[f32; 3]>,
++    /// SkateV velocity boost (overlay patch 0050): a host-requested velocity
++    /// change, applied once before the next shared solve (`bridge::boost`).
++    pub skatev_boost: Option<super::bridge::boost::VelocityBoost>,
++    /// SkateV velocity boost: what the last request did (taken by the host).
++    pub skatev_boost_report: Option<super::bridge::boost::VelocityBoostReport>,
+     pub board_possession_live: super::offboard::board_manager::runtime::LiveState,
+ }
+ 
+@@ -345,6 +350,8 @@ impl SkaterRuntime {
+             skatev_broken_bone_duration: 0.0,
+             skatev_bail_maximum_time: None,
+             skatev_launch_override: None,
++            skatev_boost: None,
++            skatev_boost_report: None,
+             board_possession_live: super::offboard::board_manager::runtime::LiveState::load(
+                 &data, physics,
+             )?,

@@ -1,0 +1,25 @@
+# vise-skate runtime workspace: SkateVRuntime.dll (SK8V's skatev-runtime + the patched Skate engine), vendored from
+# SK8V 1.1.10 (becaring/SK8V 6a1a6e2) + the GTA VI port commits (xdyujx/SK8V ad6924b). Apache-2.0: LICENSE, NOTICE.
+# Was SK8V's rust/Cargo.toml (same release profile); the GTA V-only members (world-cache, gta-archives, ped-export)
+# are dropped, xex-image is ped-export's xex_image tool alone (Skate 3 audio tuning), skate-xma is not vendored
+# (LGPL-2.1+; tools/skate3 builds it from SK8V's upstream when needed).
+#
+#   cargo build --release            -> target/release/SkateVRuntime.dll (+ xex_image.exe)
+[workspace]
+resolver = "3"
+members = ["svwc", "skatev-runtime", "skate-aems", "skate-hud", "xex-image"]
+# skate/ is the patched Skate engine workspace (mashup skate/ + patches/skate, already applied); skate-host is its
+# own workspace there, as upstream. upstream/ holds the donor HUD modules skate-hud compiles in place.
+exclude = ["skate", "upstream"]
+
+# The runtime runs inside GTA: unwind so panics can be caught at the C ABI
+# and on the Skate worker instead of taking the game process down.
+[profile.release]
+lto = "thin"
+codegen-units = 8
+panic = "unwind"
+debug = "line-tables-only"
+
+# Skate simulation is too slow unoptimised to be useful even in debug runs.
+[profile.dev.package."*"]
+opt-level = 2

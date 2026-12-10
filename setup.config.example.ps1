@@ -16,21 +16,28 @@
     CMake        = 'cmake'
     Generator    = 'Visual Studio 18 2026'
 
-    # Cargo (Rust; builds the offline rail census tool from SK8V's runtime crate).
+    # Cargo (Rust via rustup; builds the runtime in runtime\ - its rust-toolchain.toml pins Rust 1.98.1, which rustup
+    # installs on first use - the offline rail census tool and, with -SkateData, the skate-xma decoder).
     Cargo        = 'cargo'
 
     # VISE checkout: its sdk\include holds vise.h / vise_game.hpp.
     ViseDir      = 'D:\src\VISE'
 
-    # SK8V checkout on the GTA VI port branch (the fork xdyujx/SK8V; see README):
-    # host\include\skatev_runtime.h for the build, rust\skatev-runtime for the rail census tool, and
-    # build\runtime\SkateVRuntime.dll (built there with tools\build-rust.ps1) for the install.
-    Sk8vDir      = 'D:\src\SK8V'
-
-    # SK8V's converted Skate 3 data (made by SK8V's own setup from your copy of Skate 3): the folder holding assets\
-    # and audio\. install.ps1 writes it into the installed vise-skate.ini (data_root, audio_cache). Empty = the plugin
-    # runs in layer mode (no Skate simulation, no sounds).
+    # Converted Skate 3 data: the folder holding assets\ and audio\. setup.ps1 -SkateData writes it from SkateDisc;
+    # a folder you already converted with SK8V's own setup works as it is. install.ps1 writes it into the installed
+    # vise-skate.ini (data_root, audio_cache). Empty = the plugin runs in layer mode (no Skate simulation, no sounds).
     SkateDataDir = 'D:\Skate 3\skate-data'
+
+    # Only for setup.ps1 -SkateData:
+    # your Skate 3 (Xbox 360) disc: the ISO, or a folder holding its extracted files (default.xex, data\...).
+    SkateDisc    = 'D:\Skate 3\Skate3.iso'
+    # A Python with numpy and Pillow (the donor conversion tools need them; empty = Python above):
+    #   <python> -m pip install numpy==2.2.6 Pillow==11.3.0
+    SkatePython  = ''
+    # Optional: an existing skate-3-rust-engine checkout at cb79689 (empty = -SkateData fetches it with git into
+    # generated\work\upstream), and an existing skate-xma.exe (empty = built from SK8V's upstream, LGPL-2.1+).
+    SkateDonorDir = ''
+    SkateXma     = ''
 
     # larp's bin folder (install target) and the launcher used by install.ps1 -Restart.
     LarpBin      = "$env:LOCALAPPDATA\CNF-Larp-Community\bin"

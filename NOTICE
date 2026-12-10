@@ -1,21 +1,39 @@
 vise-skate
 Copyright (c) 2026 xdyujx
-Licensed under the MIT License (LICENSE).
+Licensed under the MIT License (LICENSE), except runtime/ and tools/skate3/, which are licensed under the Apache
+License, Version 2.0 (runtime/LICENSE; their sources, attributions and our changes: runtime/NOTICE).
 
 vise-skate is an unofficial fan project, unaffiliated with Rockstar Games, Take-Two Interactive or Electronic Arts.
 It contains no game code, binaries, assets or dumps. Every file built from game data (board model, collision, rail
-and ramp tables, card thumbnails) is generated locally by setup.ps1 from the user's own copy of GTA VI into the
-ignored generated/ folder and is never part of this repository.
+and ramp tables, card thumbnails, converted Skate 3 data) is generated locally by setup.ps1 from the user's own copies
+of GTA VI and Skate 3, outside the repository or in the ignored generated/ folder, and is never part of this
+repository.
 
-Third-party work this project uses (not included in this repository unless stated):
+Third-party work in or used by this project:
 
-SK8V (Apache License 2.0)
+SK8V (Apache License 2.0) - included in runtime/ and tools/skate3/
   https://github.com/becaring/SK8V - Copyright 2026 becaring, and the third parties listed in SK8V's own NOTICE
-  (the Skate engine rewrite by chasmlol / vladtrc, and others).
-  vise-skate compiles against SK8V's C ABI header host/include/skatev_runtime.h and loads its runtime
-  SkateVRuntime.dll at run time; tools/gen/skate_rail_census links SK8V's skatev-runtime crate. Both come from the
-  user's own SK8V checkout (the GTA VI port fork xdyujx/SK8V, see README.md); they are not copied here. When you redistribute a
-  build that includes SkateVRuntime.dll, include SK8V's LICENSE and NOTICE with it.
+  (reproduced in runtime/NOTICE). runtime/ vendors SK8V 1.1.10's Rust runtime (skatev-runtime, skate-aems, skate-hud,
+  svwc, the xex_image tool) and its C ABI header (runtime/include/skatev_runtime.h), modified by xdyujx for GTA VI
+  (sv_set_host_world, sv_add_velocity, Skate engine patches 0050-0053; listed in runtime/NOTICE). tools/skate3/ holds
+  SK8V's Skate 3 conversion scripts, adapted. The plugin compiles against the header and loads the runtime
+  SkateVRuntime.dll (built from runtime/) at run time; tools/gen/skate_rail_census links runtime/skatev-runtime.
+  When you redistribute a build that includes SkateVRuntime.dll, include runtime/LICENSE and runtime/NOTICE with it.
+
+Skate engine: 2010 Rust Rewrite Mashup (Apache License 2.0) - included in runtime/skate/
+  https://github.com/chasmlol/2010-rust-rewrite-mashup (commit ab43b8a) - Skate engine by chasmlol, in a fork of
+  IW4L, Copyright 2026 vladtrc. The crates skate-core, skate-data, skate-host and skate-net, with SK8V's patches and
+  ours applied.
+
+skate-3-rust-engine HUD modules and asset pipeline (Apache License 2.0 by grant) - HUD modules in runtime/upstream/
+  https://github.com/SK8-ENGINE/skate-3-rust-engine (commit cb79689), by chasmlol, used under his Apache-2.0 grant of
+  2026-10-07 for the HUD modules (apt_vm, apt_display, apt_movie, apt_text, apt_scene, hud_runtime; vendored
+  unchanged) and tools/asset_pipeline (not copied: setup.ps1 -SkateData fetches that commit and runs it in place).
+  Later revisions of that repository (GPL-3.0) are not used.
+
+skate-xma (GNU LGPL 2.1 or later) - not included
+  SK8V's EA-XMA decoder (a port of FFmpeg 4.4's decoder). setup.ps1 -SkateData builds skate-xma.exe locally from
+  SK8V's upstream source to convert the user's Skate 3 audio; it is not part of this repository or the plugin.
 
 VISE - VI Script Extender (MIT License)
   https://github.com/letilav0/VISE - Copyright (c) 2026 letilav0
@@ -25,5 +43,6 @@ VISE - VI Script Extender (MIT License)
   repository's LICENSE, with the copyright line "Copyright (c) 2026 letilav0".
 
 Skate 3 data
-  The Skate simulation, sounds and HUD fonts need Skate 3 data converted by SK8V's own tools from the user's copy of
-  Skate 3 (setup.config.ps1 SkateDataDir). None of it is in this repository.
+  The Skate simulation, sounds and HUD fonts need Skate 3 data converted from the user's own copy of Skate 3
+  (setup.ps1 -SkateData, or an existing SK8V conversion; setup.config.ps1 SkateDataDir). None of it is in this
+  repository.

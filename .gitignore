@@ -17,6 +17,10 @@
 /build*/
 /backups/
 /tools/gen/skate_rail_census/target/
+/runtime/target/
+/runtime/skate/**/target/
+/runtime/skate/**/Cargo.lock
+/tools/skate3/upstream/
 __pycache__/
 *.pyc
 *.log

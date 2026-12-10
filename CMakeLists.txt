@@ -1,10 +1,10 @@
 # vise-skate.asi: EXPERIMENTAL GTA VI host layer for the SK8V skate runtime (docs/port-overview.md).
 #
 # Normally built by setup.ps1 (generators first, then this). By hand, after the generators have filled generated/:
-#   cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DVISE_SDK_DIR=<VISE>/sdk/include -DSK8V_DIR=<SK8V checkout>
+#   cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DVISE_SDK_DIR=<VISE>/sdk/include
 #   cmake --build build --config Release
 # Output: build\Release\vise-skate.asi (+ vise-skate.ini beside it).
-# The runtime (SkateVRuntime.dll) is built from SK8V (tools/build-rust.ps1); this plugin loads it at run time.
+# The runtime (SkateVRuntime.dll) is built from runtime/ with cargo (setup.ps1 step 2); this plugin loads it at run time.
 
 cmake_minimum_required(VERSION 3.24)
 
@@ -20,14 +20,13 @@ endif()
 
 # VISE SDK headers (vise.h, vise_game.hpp): <VISE checkout>/sdk/include. Default: a VISE checkout beside this repo.
 set(VISE_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../VISE/sdk/include" CACHE PATH "VISE sdk/include folder")
-# SK8V checkout (gta6-port / boost branch): the C ABI header host/include/skatev_runtime.h (Apache-2.0).
-set(SK8V_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../SK8V" CACHE PATH "SK8V checkout (host/include/skatev_runtime.h)")
-set(SK8V_INCLUDE_DIR "${SK8V_DIR}/host/include" CACHE PATH "SK8V host/include (default: SK8V_DIR/host/include)")
+# The runtime's C ABI header skatev_runtime.h (SK8V's, with the GTA VI port exports; Apache-2.0): vendored in runtime/include.
+set(SK8V_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" CACHE PATH "folder holding skatev_runtime.h (default: runtime/include)")
 if(NOT TARGET vise::sdk AND NOT EXISTS "${VISE_SDK_DIR}/vise.h")
     message(FATAL_ERROR "vise.h not found in VISE_SDK_DIR='${VISE_SDK_DIR}' (set -DVISE_SDK_DIR=<VISE>/sdk/include)")
 endif()
 if(NOT EXISTS "${SK8V_INCLUDE_DIR}/skatev_runtime.h")
-    message(FATAL_ERROR "skatev_runtime.h not found in ${SK8V_INCLUDE_DIR} (set -DSK8V_DIR=<SK8V checkout>)")
+    message(FATAL_ERROR "skatev_runtime.h not found in ${SK8V_INCLUDE_DIR} (runtime/include of this repository)")
 endif()
 
 # Game-derived headers are not in the repo: setup.ps1 generates them from your own game files into generated/include.

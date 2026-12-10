@@ -1,0 +1,25 @@
+diff --git a/crates/skate-host/src/physics/camera_output.rs b/crates/skate-host/src/physics/camera_output.rs
+index 54be5cf..df08adb 100644
+--- a/crates/skate-host/src/physics/camera_output.rs
++++ b/crates/skate-host/src/physics/camera_output.rs
+@@ -49,7 +49,9 @@ pub(crate) fn advance(
+         skater.centre_of_mass_output,
+         CameraPreferences {
+             // User preferences are owned here: ordinary uninverted controls.
+-            invert_look: [false; 2],
++            // SkateV 2026-12-09: GTA-style vertical look (stick down = camera down) by default;
++            // SKATEV_LOOK_Y_RETAIL=1 keeps Skate's own direction.
++            invert_look: [false, look_y_gta()],
+             // Native preferences constructor82DF6294/629C initializes both
+             // fields to zero.82DF8E80 only updates its air-side bytes37..39.
+             shake_variant: 0,
+@@ -220,3 +222,9 @@ fn offboard_output(
+ #[cfg(test)]
+ #[path = "camera_output_tests.rs"]
+ mod tests;
++
++/// SkateV: invert the look stick's vertical axis unless SKATEV_LOOK_Y_RETAIL=1.
++fn look_y_gta() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| !std::env::var("SKATEV_LOOK_Y_RETAIL").is_ok_and(|v| v == "1"))
++}
