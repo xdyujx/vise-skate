@@ -103,6 +103,8 @@ $xmaSrc = $null
 foreach ($p in $lock.PSObject.Properties) { if ("$($p.Value | ConvertTo-Json -Depth 5)" -match 'skate-xma') { $xmaSrc = $p.Value } }
 $lgpl = @('COPYING.LESSER', 'COPYING', 'LICENSE', 'LICENSE.md') | ForEach-Object { Join-Path $Repo "generated\work\skate-xma\$_" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $lgpl) { $lgpl = Get-ChildItem -LiteralPath (Split-Path (Split-Path (Split-Path $bins['skate-xma.exe']))) -Filter 'COPYING*' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
+# since the downloads change setup builds skate-xma from the SK8V source zip unpacked in <work>\upstream\SK8V
+if (-not $lgpl) { $lgpl = Join-Path (Split-Path (Split-Path (Split-Path (Split-Path $bins['skate-xma.exe'])))) 'upstream\SK8V\rust\skate-xma\COPYING.LGPL'; if (-not (Test-Path -LiteralPath $lgpl)) { $lgpl = $null } }
 if (-not $lgpl) { Stop-Package 'the LGPL licence text of skate-xma was not found next to its source (COPYING.LESSER / COPYING / LICENSE): it must ship with skate-xma.exe' }
 
 if (-not $Version) { $Version = (Get-Date -Format 'yyyy.MM.dd') }

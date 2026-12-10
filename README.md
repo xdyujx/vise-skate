@@ -27,7 +27,7 @@ How it works: [docs/port-overview.md](docs/port-overview.md).
 | Skate 3 | your Xbox 360 disc (ISO or extracted folder), converted by `setup.ps1 -SkateData` into `SkateDataDir` (`assets\`, `audio\`; a folder converted earlier by SK8V's own setup works too) | the simulation, sounds, trick fonts (without it: layer mode) |
 | for `-SkateData` | the pinned donor engine tools and the skate-xma decoder source in `downloads\` (see "What gets downloaded"), a Python with numpy + Pillow (`SkatePython`) | converting Skate 3 |
 | vicerpf | RPF9 archive tool (`vicerpf.exe`, built with cargo) | reading the game archives |
-| Python | 3.12+ (stdlib only) | the generators in `tools/gen` |
+| Python | 3.12+ (stdlib only) | only `-PythonGen` / `-PythonWorldData` (the generators run in Rust, `tools/vise-skate-gen`, by default) |
 | CMake + MSVC | CMake 3.24+, Visual Studio 2026 Build Tools (x64, C++20) | building the plugin |
 | Rust | rustup + cargo; `runtime/rust-toolchain.toml` pins Rust 1.98.1 for the runtime (rustup installs it on first build) | `SkateVRuntime.dll`, the rail census tool |
 
@@ -75,6 +75,7 @@ Listed in [`downloads.json`](downloads.json) (the wizard reads it). Bundled = th
 | [Python 3.13.15 embeddable](https://www.python.org/downloads/release/python-31315/) | runs the generators and the conversion when no Python 3.12+ with numpy + Pillow is found | PSF-2.0 | Player | yes |
 | [numpy 2.2.6](https://pypi.org/project/numpy/2.2.6/) wheel | the conversion tools (with the portable Python) | BSD-3-Clause + bundled-library notices | Player | yes |
 | [Pillow 11.3.0](https://pypi.org/project/pillow/11.3.0/) wheel | the conversion tools (with the portable Python) | MIT-CMU (HPND) | Player | yes |
+| [ViceViewerVI](https://github.com/rpfexplorer/ViceViewerVI) name list @ [`17fe800`](https://github.com/rpfexplorer/ViceViewerVI/tree/17fe80068866f52c231811d343f04b64ed1c5d6b) (`names.txt.gz`) | the archive file names setup's `names` step builds vicerpf's list from (once, into `generated\work\names.txt`) | MIT | Player, Dev | no |
 | [vicerpf-core](https://github.com/0x000NULL/vicerpf) @ `582b5ab`, crates.io crates, Rust 1.98.1 (rustup) | the developer build; fetched by cargo / rustup, not staged (shown for information) | MIT / per crate / MIT + Apache-2.0 | Dev | n/a |
 
 The wizard writes `setup.config.ps1` (and reads it next time), runs `setup.ps1` in the background with a progress
@@ -176,7 +177,8 @@ tools\vise-skate-gen\target\release\vise-skate-gen.exe compare-tiles <folder a> 
 
 Options: `--help` (`--jobs`, `--only`, `--region`, `--compress lzms|xpress|none`, `--no-simplify`, `--zcut`, `--no-props`,
 and the verification switches `--compare-parts` / `--compare-props` / `--python-parts`). It needs vicerpf's names list
-(`%LOCALAPPDATA%\vicerpf\names.txt`, as the Python generators do) and the prop placement index for the prop footprints.
+(`VICERPF_NAMES`; setup's `names` step builds `generated\work\names.txt` and sets it for every tool) and the prop
+placement index for the prop footprints.
 
 Other switches: `-CheckOnly` (dependency check only), `-SkipGenerate`, `-SkipBuild`, `-Config <file>`.
 
@@ -196,7 +198,9 @@ with the generators' reference headers.
 ## Use
 
 In game: VISE Menu > Skate, or hold LB for the skate card. Settings are in `vise-skate.ini` (every key is documented
-there; plugins are read at game start). Logs: `bin\vise.log` (lines `[skate]`) and `bin\plugins\skate\skatev-runtime.log`.
+there; plugins are read at game start). Collision: `body_collision=auto` (default) lets the skater's body hit the
+map on foot and in bails but only cars while riding (fixes catching in bowls and floor clipping at speed); the card's
+Debug page cycles Auto / On / Off and can draw the skater and board collision shapes. Logs: `bin\vise.log` (lines `[skate]`) and `bin\plugins\skate\skatev-runtime.log`.
 
 ## Repository layout
 
@@ -206,17 +210,13 @@ there; plugins are read at game start). Logs: `bin\vise.log` (lines `[skate]`) a
 | `runtime/` | the Skate runtime `SkateVRuntime.dll` (Rust workspace; Apache-2.0): SK8V's crates, the patched Skate engine (`skate/`), donor HUD modules (`upstream/`), `include/skatev_runtime.h`, SK8V's engine patches for reference (`patches/skate/`, already applied) |
 | `tools/skate3/` | Skate 3 data conversion (`-SkateData`; SK8V's scripts, Apache-2.0) |
 | `tests/` | standalone tests of the pure parts |
-| `tools/gen/` | generators (Python) + `skate_rail_census` (Rust); `skate_paths.py` resolves the configured paths |
+| `tools/vise-skate-gen/` | the generators in Rust (`vise-skate-gen.exe`, the default) |
+| `tools/gen/` | generators (Python reference) + `skate_rail_census` (Rust); `skate_paths.py` resolves the configured paths |
+| `Setup - Player.cmd`, `Setup - Developer.cmd`, `setup-gui.ps1` | the setup wizard |
+| `downloads.json`, `downloads/` | pinned external files (`downloads/` not committed; the release pre-fills it) |
 | `tools/automesh`, `tools/card_render`, `tools/clearance`, `tools/mapapproach` | offline harnesses (not part of the build) |
 | `setup.ps1`, `install.ps1`, `setup.config.example.ps1`, `tools/skate-config.ps1` | setup, install, configuration |
 | `generated/` | **not committed**: everything built from your game files |
-
-## Origin
-
-Imported from the author's private development repository, main branch at commit `088f7a4` ("Debug: Use auto
-collision switch ..."; `src/` and `tests/` identical), with the game-derived files moved out to `generated/`, the
-ini keys of `909f6ff` / `088f7a4` (`bake_prebake=0`, `auto_collision=1`) and local paths blanked in `vise-skate.ini`. Later changes there can be
-ported here as patches of `src/`, `tests/`, `tools/`, `vise-skate.ini` and `CMakeLists.txt`.
 
 ## Licence
 
