@@ -45,6 +45,9 @@ struct TickIn {
 void tick(const TickIn& in);
 
 void set_enabled(bool on);  // menu toggle (atomic only)
+// 2026-12-10 gun aim (any thread, atomic only): on = the bones below SKEL_Spine3 (arms, neck, head) keep GTA's local
+// pose on top of Skate's hips and spine (kPoseFollow) instead of Skate's.
+void set_upper_gta(bool on);
 bool enabled();
 void request_test();        // menu action (atomic only)
 void request_report();      // 0.7.1 menu action (atomic only)

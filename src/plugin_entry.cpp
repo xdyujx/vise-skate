@@ -271,6 +271,7 @@ struct Config {
     std::wstring runtime_dll, data_root, world_cache, runtime_log;
     uint32_t presentation_flags = 1;
     int gun_damage = 40, gun_interval_ms = 160, gun_reload_ms = 1500;  // 2026-12-10 (user): gun mode script shots
+    bool gun_upper_gta = true;  // 2026-12-10 experiment: GTA arms / head + forced aim while aiming
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -353,6 +354,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_damage = std::clamp(static_cast<int>(ini_num(path, "gun_damage", 40)), 1, 1000);
     c.gun_interval_ms = std::clamp(static_cast<int>(ini_num(path, "gun_interval_ms", 160)), 30, 2000);
     c.gun_reload_ms = std::clamp(static_cast<int>(ini_num(path, "gun_reload_ms", 1500)), 0, 10000);
+    c.gun_upper_gta = ini_num(path, "gun_upper_gta", 1) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3659,6 +3661,9 @@ constexpr uint32_t kUnarmed = 0x5595784Fu;  // the scripts' unarmed literal
 constexpr uint64_t BONE_INDEX = 0x41A551CEC0BD72F7ull;       // GET_PED_BONE_INDEX h, i32 id16 -> i32 (board.cpp)
 constexpr uint64_t LAST_DRAWN_BONE = 0x7F9A6E15A1DEBEEDull;  // _GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE h, i32 -> v3 [guess: drawn pose]
 constexpr int kRightHand = 22798;                             // SKEL_R_Hand id16 (board.cpp)
+constexpr uint64_t FORCED_AIM = 0x514D02F02A033E99ull;  // PLAYER::SET_PLAYER_FORCED_AIM i32, b, h, i32, b, b [corroborated]
+constexpr uint64_t IS_PED_AIMING = 0x4A3021953243129Dull;     // PED::_IS_PED_AIMING h -> b [scr]
+constexpr uint64_t IS_FREE_AIMING = 0xB41E31626C906982ull;    // PLAYER::IS_PLAYER_FREE_AIMING i32 -> b [name]
 bool aiming = false;
 uint32_t weapon = 0;
 ULONGLONG next_shot = 0;
@@ -3690,6 +3695,19 @@ void set_aim(bool on, const char* why) {
     aim_started = on;
     camera::g_yield.store(on);
     controls::set_look_passthrough(on);
+    // 2026-12-10 (user) experiment (SK8V's split): GTA's upper body on Skate's hips and spine, and GTA told to aim
+    // with SET_PLAYER_FORCED_AIM(player 0, on, no target, -1, 0, 0), the scripts' own call [scr, 28 calls]
+    if (g->cfg.gun_upper_gta) {
+        pose::set_upper_gta(on);
+        vise::NativeCall c;
+        c.push_i32(0);  // GET_PLAYER_INDEX() is the constant 0 in story mode [vrf]
+        c.push_bool(on);
+        c.push_handle(vise::NativeHandle{});
+        c.push_i32(-1);
+        c.push_bool(false);
+        c.push_bool(false);
+        nat(FORCED_AIM, c, "SET_PLAYER_FORCED_AIM");
+    }
     LOGI("gun: aim %s (%s, weapon 0x%08X, %u shots so far)", on ? "ON" : "off", why, weapon, shots);
 }
 
@@ -3821,7 +3839,13 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
         if (nat(GAMEPLAY_CAM_COORD, c, "GET_GAMEPLAY_CAM_COORD")) {
             const vise::Vec3 cp = c.return_vec3(0), pp = coords(player_ped());
             const float d = std::sqrt((cp.x - pp.x) * (cp.x - pp.x) + (cp.y - pp.y) * (cp.y - pp.y) + (cp.z - pp.z) * (cp.z - pp.z));
-            LOGI("gun: GTA camera %.1f m from the rider%s", d, no_force ? " (forced aim off)" : "");
+            vise::NativeCall pa, fa;
+            pa.push_handle(player_ped());
+            fa.push_i32(0);
+            const int ped_aim = nat(IS_PED_AIMING, pa, "_IS_PED_AIMING") ? pa.return_bool(0) : -1;
+            const int free_aim = nat(IS_FREE_AIMING, fa, "IS_PLAYER_FREE_AIMING") ? fa.return_bool(0) : -1;
+            LOGI("gun: GTA camera %.1f m from the rider%s; GTA aiming: ped %d, free aim %d (upper body from GTA: %d)", d,
+                 no_force ? " (forced aim off)" : "", ped_aim, free_aim, g->cfg.gun_upper_gta ? 1 : 0);
             if (d > 12.0f && !no_force) {
                 no_force = true;
                 LOGW("gun: GTA camera left behind (%.1f m): forced aim (reticle) off for this aim", d);

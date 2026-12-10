@@ -28,6 +28,7 @@
 #include "transition.hpp"  // 2026-12-09 transition timing
 
 namespace pose {
+std::atomic<bool> g_upper_gta{false};  // 2026-12-10 gun aim: arms, neck, head from GTA (set_upper_gta)
 namespace {
 
 constexpr float kPi = 3.14159265358979f;
@@ -45,6 +46,7 @@ struct State {
     std::vector<int> order;          // bone indices, parents first (by depth)
     std::vector<int16_t> pslot;      // parent slot per bone (-1 root); -2 = parent not animated (not computable)
     std::vector<uint8_t> posed_name; // SKEL_* / RB_* (driven by the runtime)
+    std::vector<uint8_t> upper;      // 2026-12-10 gun aim: below SKEL_Spine3 (arms, neck, head): GTA's locals while aiming
     // test
     bool test_on = false;
     ULONGLONG test_t0 = 0, test_end = 0;
@@ -438,6 +440,13 @@ bool resolve(const TickIn& in, skel::Pose& p) {
         if (g_s.ovr_rel == 1 && !g_s.posed_name[i] && !named && !has_prefix(bones[i].name, g_s.ovr_keep))
             g_s.bind_follow[i] = 1;  // 2026-12-09 garments: ovr_rel=bind
     }
+    g_s.upper.assign(n, 0);
+    for (uint32_t i = 0; i < n; ++i)  // 2026-12-10 gun aim: strict descendants of SKEL_Spine3
+        for (int a = bones[i].parent, guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard)
+            if (std::strcmp(bones[a].name, "SKEL_Spine3") == 0) {
+                g_s.upper[i] = 1;
+                break;
+            }
     g_s.cat_slot.assign(p.slots, 4);
     g_s.bone_of_slot.assign(p.slots, -1);
     for (uint32_t i = 0; i < n; ++i) {
@@ -1233,7 +1242,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         const skel::Bone& b = g_s.bones[i];
         if (b.slot < 0 || g_s.pslot[i] < -1) continue;
         const bool parent_ok = b.parent < 0 || done[b.parent] || !g_s.posed_name[b.parent];
-        if (g_s.posed_name[i] && parent_ok && g_s.rok[i]) {
+        const bool gta_upper = g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.upper.size()) && g_s.upper[i];
+        if (g_s.posed_name[i] && !gta_upper && parent_ok && g_s.rok[i]) {
             skel::PoseEntry& e = f.e[f.n++];
             e = skel::PoseEntry{};
             e.slot = b.slot;
@@ -1981,6 +1991,7 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
 }
 
 void set_enabled(bool on) { g_s.enabled.store(on); }
+void set_upper_gta(bool on) { g_upper_gta.store(on); }
 bool enabled() { return g_s.enabled.load(); }
 void request_test() { g_s.test_req.store(true); }
 void request_report() { g_s.report_req.store(true); }
