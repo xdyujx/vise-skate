@@ -319,9 +319,12 @@ def measure(verts, up_s, nose_s):
 def main():
     rows = []
     for cid, disp, name, up, nose, carry, group, why in CURATED:
-        e = find_entry(name)
-        meta, bmin, bmax, bsc, bsr = archetype(e, name) if e else (None, None, None, None, None)
-        m = measure(glb_vertices(e), up, nose) if e else {}
+        e = find_entry(name) or find_entry(name)  # one retry: a vicerpf find came back empty once (2026-12-09)
+        if not e:
+            sys.exit('%s: not found in the game archives (vicerpf find returned nothing): check VISE_SKATE_GAME / '
+                     'VISE_SKATE_VICERPF and rerun' % name)
+        meta, bmin, bmax, bsc, bsr = archetype(e, name)
+        m = measure(glb_vertices(e), up, nose)
         rows.append(dict(id=cid, display=disp, name=name, name64='0x%016X' % name64(name), joaat='0x%08X' % joaat(name),
                          entry=e, metadata=meta, bb_min=bmin, bb_max=bmax, bs_centre=bsc, bs_radius=bsr,
                          size=[bmax[k] - bmin[k] for k in range(3)] if bmin else None, up=up, nose=nose, carry=carry,
