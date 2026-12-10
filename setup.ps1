@@ -15,8 +15,8 @@
 #   .\setup.ps1 -Install [-ForceClose] [-Restart]   then install into larp's bin folder (install.ps1)
 #   .\setup.ps1 -CheckOnly          only check the dependencies (with -SkateData: also the Skate data ones)
 #   .\setup.ps1 -SkipGenerate / -SkipBuild   (-SkipBuild skips the runtime and the plugin build)
-#   .\setup.ps1 -From <step>        skip the steps before <step> (ids: python, runtime, skatedata, census, gen-zdr, gen-boards,
-#                                   gen-ramps, gen-previews, gen-parkrails, gen-tool, world-index, world-cache, world-rails,
+#   .\setup.ps1 -From <step>        skip the steps before <step> (ids: python, runtime, skatedata, census, gen-tool, gen-zdr,
+#                                   gen-boards, gen-ramps, gen-previews, gen-parkrails, world-index, world-cache, world-rails,
 #                                   world-bounds, plugin, install); the dependency check always runs. The wizard's Retry.
 #   .\setup.ps1 -Mode Player|Dev    Player (default in a release folder, whose bin\ holds the prebuilt plugin, runtime,
 #                                   xex_image and skate-xma): no compilers; Python (the portable one from downloads\ when
@@ -36,9 +36,13 @@
 #   2b. skatedata (-SkateData): donor tools + skate-xma (source zips from downloads\, unpacked into work\upstream), then tools\skate3\prepare-skate.py (disc, convert, audio,
 #      audio-tuning) -> SkateDataDir
 #   2c. census: rail census tool tools\gen\skate_rail_census built against runtime\skatev-runtime (target in generated\work)
+#   2d. gen-tool: tools\vise-skate-gen (Rust) built with cargo (Dev; a release ships bin\vise-skate-gen.exe); the steps
+#      marked vise-skate-gen below run it, or their Python generator with -PythonGen or when the exe is missing
 #   3. generators (tools\gen, Python, stdlib only), in this order:
-#        a. gen-zdr       gen_skateboard_zdr.py       -> generated\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr
-#        b. gen-boards    gen_skate_board_models.py   -> generated\data\board_models.json (board picker catalogue)
+#        a. gen-zdr       vise-skate-gen board-zdr    -> generated\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr
+#                         (-PythonGen: gen_skateboard_zdr.py, same bytes)
+#        b. gen-boards    vise-skate-gen board-models -> generated\data\board_models.json (board picker catalogue;
+#                         -PythonGen: gen_skate_board_models.py, same bytes)
 #        c. gen-ramps     gen_skate_ramp_models.py    -> generated\data\ramp_models.bin (+ ramp_models.json)
 #        d. gen-previews  gen_skate_previews.py       -> generated\data\skate_previews.bin (needs b + c)
 #        e. gen-parkrails gen_skate_park_rails.py     -> generated\data\park_rails.bin (+ park_assets.json; needs the
@@ -68,8 +72,11 @@ param(
     # -PythonWorldData: the world-data steps ported to tools\vise-skate-gen (Rust, same output, minutes instead of tens
     # of minutes) run their Python reference generators in tools\gen instead; kept until two releases pass.
     # -Fetch: download the missing downloads.json items this run needs (the wizard's Download buttons do the same).
-    [switch]$PythonWorldData, [switch]$Fetch
+    # -PythonGen: every step ported to vise-skate-gen (board model, board catalogue and the world data) runs its Python
+    # reference instead (implies -PythonWorldData).
+    [switch]$PythonWorldData, [switch]$Fetch, [switch]$PythonGen
 )
+if ($PythonGen) { $PythonWorldData = [switch]$true }
 $ErrorActionPreference = 'Stop'
 $Repo = $PSScriptRoot
 if ($Protocol) { $env:VISE_SKATE_PROTOCOL = '1' }
@@ -121,14 +128,15 @@ if (-not $CheckOnly -and $Player) {
     if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 900 } }
     if (-not $SkipGenerate) {
         $plan += @(
-            @{ Id = 'census'; Title = 'Build the rail census tool'; Est = 120 },
+            @{ Id = 'census'; Title = 'Build the rail census tool'; Est = 120 })
+        if (-not $PythonGen) { $plan += @{ Id = 'gen-tool'; Title = 'Build vise-skate-gen (cargo)'; Est = 90 } }
+        $plan += @(
             @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 40 },
             @{ Id = 'gen-boards'; Title = 'Board catalogue'; Est = 60 },
             @{ Id = 'gen-ramps'; Title = 'Ramp models'; Est = 60 },
             @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 60 },
             @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 120 })
         if ($WorldData) {
-            if (-not $PythonWorldData) { $plan += @{ Id = 'gen-tool'; Title = 'Build vise-skate-gen (cargo)'; Est = 90 } }
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = $WorldIndexEst },
                 @{ Id = 'world-cache'; Title = 'World collision cache'; Est = $WorldCacheEst },
@@ -339,11 +347,39 @@ try {
             }
         }
 
+        # ---- vise-skate-gen.exe (tools\vise-skate-gen, Rust): the generators ported from tools\gen (same bytes);
+        # -PythonGen / -PythonWorldData = their Python references instead. Dev: built here by cargo; Player: prebuilt in
+        # bin\ (package-release.ps1).
+        $GenTool = if ($Player) { Join-Path $Bin 'vise-skate-gen.exe' } else { Join-Path $Repo 'tools\vise-skate-gen\target\release\vise-skate-gen.exe' }
+        if (-not $PythonGen -and -not $Player -and (Enter-Step 'gen-tool')) {
+            $crate = Join-Path $Repo 'tools\vise-skate-gen'
+            Set-CargoCounter (Join-Path $crate 'Cargo.lock')
+            Push-Location $crate  # its own workspace and the default toolchain (not runtime\'s pin)
+            try { $rc = Invoke-Native $C.Cargo @('build', '--release', '--locked') } finally { Pop-Location }
+            if ($rc -ne 0) { throw 'cargo build of vise-skate-gen failed (log above)' }
+            End-VsStep done $GenTool
+        }
+        function Invoke-GenTool([string]$id, [string[]]$outputs, [string]$pyScript, [string[]]$pyArgs, [string[]]$genArgs) {
+            $py = $PythonGen -or ($PythonWorldData -and $id -like 'world-*')
+            if ($py -or -not (Test-Path $GenTool)) {
+                if (-not $py) { Write-Host "    $GenTool not found: the Python generator $pyScript instead" }
+                Invoke-Gen $id $outputs $pyScript $pyArgs; return
+            }
+            if (-not (Enter-Step $id)) { return }
+            $have = $outputs -and -not ($outputs | Where-Object { -not (Test-Path $_) })
+            if ($have -and -not $Force) { End-VsStep skip 'exists; -Force regenerates'; return }
+            Write-Host "  run   vise-skate-gen $($genArgs -join ' ')"
+            $rc = Invoke-Native $GenTool $genArgs
+            if ($rc -ne 0) { throw "vise-skate-gen $($genArgs[0]) failed (exit $rc)" }
+            foreach ($o in $outputs) { if (-not (Test-Path $o)) { throw "vise-skate-gen finished but $o is missing" } }
+            End-VsStep done
+        }
+
         # ---- 3. generators ----------------------------------------------------------------------------------------
         $inc = Join-Path $Gen 'include'; $data = Join-Path $Gen 'data'
-        Invoke-Gen 'gen-zdr' @(Join-Path $Gen 'mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr') 'gen_skateboard_zdr.py' @()
+        Invoke-GenTool 'gen-zdr' @(Join-Path $Gen 'mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr') 'gen_skateboard_zdr.py' @() @('board-zdr')
         # 2026-12-09 runtime-data: generated\data\*.bin = the files the plugin loads (both modes)
-        Invoke-Gen 'gen-boards' @(Join-Path $data 'board_models.json') 'gen_skate_board_models.py' @()
+        Invoke-GenTool 'gen-boards' @(Join-Path $data 'board_models.json') 'gen_skate_board_models.py' @() @('board-models')
         Invoke-Gen 'gen-ramps' @((Join-Path $data 'ramp_models.bin'), (Join-Path $data 'ramp_models.json')) 'gen_skate_ramp_models.py' @('--check')
         Invoke-Gen 'gen-previews' @(Join-Path $data 'skate_previews.bin') 'gen_skate_previews.py' @()
         if (Test-Path $censusExe) {
@@ -355,31 +391,6 @@ try {
         if ($WorldData) {
             $world = Join-Path $Gen 'world'
             $jobs = [Math]::Max(1, [Environment]::ProcessorCount - 1)
-            # ---- vise-skate-gen.exe (tools\vise-skate-gen, Rust): the world collision cache; -PythonWorldData = the
-            # Python reference generator instead. Dev: built here by cargo; Player: prebuilt in bin\ (package-release.ps1).
-            $GenTool = if ($Player) { Join-Path $Bin 'vise-skate-gen.exe' } else { Join-Path $Repo 'tools\vise-skate-gen\target\release\vise-skate-gen.exe' }
-            if (-not $PythonWorldData -and -not $Player -and (Enter-Step 'gen-tool')) {
-                $crate = Join-Path $Repo 'tools\vise-skate-gen'
-                Set-CargoCounter (Join-Path $crate 'Cargo.lock')
-                Push-Location $crate  # its own workspace and the default toolchain (not runtime\'s pin)
-                try { $rc = Invoke-Native $C.Cargo @('build', '--release', '--locked') } finally { Pop-Location }
-                if ($rc -ne 0) { throw 'cargo build of vise-skate-gen failed (log above)' }
-                End-VsStep done $GenTool
-            }
-            function Invoke-GenTool([string]$id, [string[]]$outputs, [string]$pyScript, [string[]]$pyArgs, [string[]]$genArgs) {
-                if ($PythonWorldData -or -not (Test-Path $GenTool)) {
-                    if (-not $PythonWorldData) { Write-Host "    $GenTool not found: the Python generator $pyScript instead" }
-                    Invoke-Gen $id $outputs $pyScript $pyArgs; return
-                }
-                if (-not (Enter-Step $id)) { return }
-                $have = $outputs -and -not ($outputs | Where-Object { -not (Test-Path $_) })
-                if ($have -and -not $Force) { End-VsStep skip 'exists; -Force regenerates'; return }
-                Write-Host "  run   vise-skate-gen $($genArgs -join ' ')"
-                $rc = Invoke-Native $GenTool $genArgs
-                if ($rc -ne 0) { throw "vise-skate-gen $($genArgs[0]) failed (exit $rc)" }
-                foreach ($o in $outputs) { if (-not (Test-Path $o)) { throw "vise-skate-gen finished but $o is missing" } }
-                End-VsStep done
-            }
             Invoke-GenTool 'world-index' @(Join-Path $Gen 'work\extracted\_analysis\objrails\placements.sqlite') 'gen_skate_object_rails.py' @('index', '--jobs', "$jobs") @('placement-index', '--jobs', "$jobs")
             Invoke-GenTool 'world-cache' @(Join-Path $world 'worldcache\index.tsv') 'gen_skate_world_cache.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'worldcache')) @('world-cache', '--jobs', "$jobs", '--out', (Join-Path $world 'worldcache'))
             Invoke-GenTool 'world-rails' @(Join-Path $world 'rails_prebake') 'gen_skate_map_rails.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'rails_prebake')) @('map-rails', '--jobs', "$jobs", '--out', (Join-Path $world 'rails_prebake'))

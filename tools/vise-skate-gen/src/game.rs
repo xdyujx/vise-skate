@@ -83,6 +83,36 @@ impl Game {
         Ok(all)
     }
 
+    /// The decoded bytes of one entry by its vicerpf path (`levels.rpf/levels/.../x.rpf/name.zdr`), opening only the
+    /// archives on the way; None when no entry has that name (e.g. a names list without it).
+    pub fn read_path(&self, path: &str) -> Result<Option<(Vec<u8>, Entry)>> {
+        let Some(i) = path.find(".rpf/") else { bail!("{path}: not an archive path") };
+        let top = &path[..i + 4];
+        let f = self.dir.join(top);
+        if !f.is_file() {
+            return Ok(None);
+        }
+        let mut a = Archive::open(&self.exe, &f)?;
+        a.label = top.to_string();
+        let mut rest = &path[i + 5..];
+        loop {
+            let mut next = None;
+            for e in &a.entries {
+                let n = self.name(e);
+                if n == rest {
+                    return Ok(Some((a.read(&self.exe, e)?, e.clone())));
+                }
+                if rest.len() > n.len() && rest.starts_with(&n) && rest.as_bytes()[n.len()] == b'/' && a.is_archive(e) {
+                    next = Some((e.clone(), n.len()));
+                    break;
+                }
+            }
+            let Some((e, len)) = next else { return Ok(None) };
+            a = a.nested(&self.exe, &e, &rest[..len])?;
+            rest = &rest[len + 1..];
+        }
+    }
+
     fn nested_all(&self, a: Archive, all: &mut Vec<Archive>) {
         let inner: Vec<Archive> = a
             .entries
