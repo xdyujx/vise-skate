@@ -15,13 +15,13 @@ publish = false
 vicerpf-core = { git = "https://github.com/0x000NULL/vicerpf", rev = "582b5abee574c5a748728199322627dd7914d8ef" }
 anyhow = "1"
 rayon = "1"
-flate2 = "1"
+flate2 = { version = "1", features = ["zlib"] }
 regex = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_Compression"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_Compression", "Win32_System_SystemInformation"] }
 
 [profile.release]
 opt-level = 3

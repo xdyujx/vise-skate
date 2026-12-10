@@ -109,7 +109,7 @@ fn frexp_exp(x: f64) -> i32 {
     e - 1022
 }
 
-fn vector_norm(vec: &mut [f64], max: f64, found_nan: bool) -> f64 {
+pub fn vector_norm(vec: &mut [f64], max: f64, found_nan: bool) -> f64 {
     if max.is_infinite() {
         return max;
     }

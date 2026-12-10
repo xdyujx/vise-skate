@@ -8,6 +8,7 @@ game files at run time.
 | vicerpf-core 0.2.1 (rev 582b5abee574c5a748728199322627dd7914d8ef) | MIT (text below) | https://github.com/0x000NULL/vicerpf |
 | rayon, flate2 (miniz_oxide), regex, serde_json, anyhow, memmap2, sha2, num-bigint, windows-sys | MIT or Apache-2.0 | crates.io |
 | rusqlite (bundled SQLite) | MIT; SQLite is public domain | crates.io, https://sqlite.org |
+| libz-sys (bundled zlib, built from source: flate2's `zlib` feature, so the previews' PNGs deflate byte-identically to CPython's zlib) | libz-sys MIT or Apache-2.0; zlib: zlib licence (Jean-loup Gailly, Mark Adler) | crates.io, https://zlib.net |
 
 Before a release, `cargo about` (or `cargo license`) over tools/vise-skate-gen gives the full list of transitive crates
 and their licence texts; add them here.
