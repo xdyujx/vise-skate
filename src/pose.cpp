@@ -1332,7 +1332,24 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
                 e.inject = fin ? 1 : 0;
                 g_s.inject_planned += e.inject;
             }
-            if (g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.spine_w.size()) && g_s.spine_w[i] > 0.0f) {
+            if (one_arm && b.parent >= 0 && g_s.rok[b.parent]) {
+                // 2026-12-10 (user): the one-arm left arm hangs off GTA's torso (above the waist transition) with Skate's
+                // arm shape: Skate's local against Skate's parent, set as the local under the parent as it is now
+                const float* sq = &g_s.rq[size_t(b.parent) * 4];
+                const float* st = &g_s.rtr[size_t(b.parent) * 3];
+                float pc[4], lq[4], tmp[4], r[4];
+                qconj(sq, pc);
+                qmul(pc, e.q, lq);
+                qnorm(lq);
+                const float dv[4] = {e.t[0] - st[0], e.t[1] - st[1], e.t[2] - st[2], 0.0f};
+                qmul(pc, dv, tmp);
+                qmul(tmp, sq, r);
+                e.mode = skel::kPoseSetLocal;
+                std::memcpy(e.q, lq, sizeof(e.q));
+                for (int k = 0; k < 3; ++k) e.t[k] = r[k];
+                g_s.inject_planned -= e.inject;
+                e.inject = 0;
+            } else if (g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.spine_w.size()) && g_s.spine_w[i] > 0.0f) {
                 e.mode = skel::kPoseGameRot;  // 2026-12-10 gun aim: rotation toward GTA's, applied after the writer
                 g_s.inject_planned -= e.inject;
                 e.inject = 0;
