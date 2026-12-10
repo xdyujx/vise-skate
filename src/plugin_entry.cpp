@@ -1168,8 +1168,12 @@ bool life_read(SvLifecycleState& st) {
 // Off the board as Skate sees it (the bail detector and the fall guard must not act on these).
 bool life_off_board() {
     if (!g->life_have) return false;
-    const uint32_t ph = g->life.phase;
-    return ph == SV_LIFECYCLE_MOUNTING || ph == SV_LIFECYCLE_DISMOUNTING || ph == SV_LIFECYCLE_RELEASED ||
+    const uint32_t ph = g->life.phase, ss = g->life.skate_state;
+    // 2026-12-10 (user): Y with the card open left the phase at DISMOUNTING while Skate kept riding (PhysicsGround), so
+    // boost / jump refused "not on the board". Mount / dismount phases count only when Skate is not in physics riding.
+    const bool physics_riding = ss == 100 || ss == 200 || ss == 201;  // PhysicsGround, PhysicsAir, KnownAir
+    return ((ph == SV_LIFECYCLE_MOUNTING || ph == SV_LIFECYCLE_DISMOUNTING) && !physics_riding) ||
+           ph == SV_LIFECYCLE_RELEASED ||
            g->life.board_possession == 1u || (g->life.skate_state >= 500 && g->life.skate_state <= 503) ||
            g->life.skate_state == 702;
 }
