@@ -273,6 +273,8 @@ struct Config {
     int gun_damage = 40, gun_interval_ms = 160, gun_reload_ms = 1500;  // 2026-12-10 (user): gun mode script shots
     bool gun_upper_gta = true;  // 2026-12-10 experiment: GTA arms / head + forced aim while aiming
     bool gun_native_fire = true;  // 2026-12-10: _SHOOT_TRIGGER_AT_COORDS (the gun's own fire) instead of script bullets
+    bool gun_force_aim = true;      // 2026-12-10 experiment: _SET_PED_FORCE_AIM(ped, 1) every tick while aiming
+    int gun_free_controls = 2;      // 2026-12-10 experiment: GTA actions while aiming: 0 disabled, 1 all enabled, 2 alternate per aim
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -357,6 +359,8 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_reload_ms = std::clamp(static_cast<int>(ini_num(path, "gun_reload_ms", 1500)), 0, 10000);
     c.gun_upper_gta = ini_num(path, "gun_upper_gta", 1) != 0;
     c.gun_native_fire = ini_num(path, "gun_native_fire", 1) != 0;
+    c.gun_force_aim = ini_num(path, "gun_force_aim", 1) != 0;
+    c.gun_free_controls = std::clamp(static_cast<int>(ini_num(path, "gun_free_controls", 2)), 0, 2);
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -1367,6 +1371,7 @@ ULONGLONG g_push_last_ms = 0;
 uint64_t g_push_hash = 0;
 int g_push_min_ms = 500;
 std::atomic<bool> g_view_on{false};  // "Show Skate collision" (0.8.5: the triangles live in collision_view.cpp)
+std::atomic<bool> g_gun_free{false};  // 2026-12-10 experiment: this aim leaves GTA's actions enabled (gun::set_aim)
 bool g_aim_only = false;  // 2026-12-09 dynobj: the view is up only for the Review page aim cursor (no triangles)
 
 uint64_t hash_tris(const std::vector<SvHostTri>& v) {
@@ -1881,6 +1886,8 @@ void hold_tick() {
 // controls.cpp; the camera (Skate 3's runtime camera, else a host chase camera, on by default) in camera.cpp.
 void suppress_controls(bool with_look) {
     (void)with_look;  // look (right stick) is always in the set now
+    // 2026-12-10 experiment (RE note 3c, #2): ini gun_free_controls=1 leaves every GTA action enabled while aiming
+    if (camera::g_yield.load() && g_gun_free.load()) return;
     controls::suppress();
 }
 
@@ -3665,6 +3672,7 @@ constexpr uint64_t SHOOT_TRIGGER = 0xEAAB194FB3A80D82ull;  // PED::_SHOOT_TRIGGE
 constexpr uint64_t FORCED_AIM = 0x514D02F02A033E99ull;  // PLAYER::SET_PLAYER_FORCED_AIM i32, b, h, i32, b, b [corroborated]
 constexpr uint64_t IS_PED_AIMING = 0x4A3021953243129Dull;     // PED::_IS_PED_AIMING h -> b [scr]
 constexpr uint64_t IS_FREE_AIMING = 0xB41E31626C906982ull;    // PLAYER::IS_PLAYER_FREE_AIMING i32 -> b [name]
+constexpr uint64_t PED_FORCE_AIM = 0x5B0D5C1759968CEC;  // PED::_SET_PED_FORCE_AIM h, b (RE note 3c: bit 9 at +0x174)
 bool aiming = false;
 uint32_t weapon = 0;
 ULONGLONG next_shot = 0;
@@ -3696,6 +3704,19 @@ void set_aim(bool on, const char* why) {
     aiming = on;
     aim_started = on;
     aim_diag_reset = on;
+    {  // 2026-12-10 experiments (RE note 3c): GTA actions enabled this aim? (gun_free_controls 2 = every other aim)
+        static uint32_t aims = 0;
+        const int m = g->cfg.gun_free_controls;
+        g_gun_free.store(on && (m == 1 || (m == 2 && (aims++ & 1))));
+        if (on) LOGI("gun: this aim: GTA actions %s, _SET_PED_FORCE_AIM %s", g_gun_free.load() ? "ALL ENABLED" : "disabled (skate set)",
+                     g->cfg.gun_force_aim ? "every tick" : "off");
+        if (!on && g->cfg.gun_force_aim) {
+            vise::NativeCall c;
+            c.push_handle(player_ped());
+            c.push_bool(false);
+            nat(PED_FORCE_AIM, c, "_SET_PED_FORCE_AIM");
+        }
+    }
     camera::g_yield.store(on);
     controls::set_look_passthrough(on);
     // 2026-12-10 (user) experiment (SK8V's split): GTA's upper body on Skate's hips and spine, and GTA told to aim
@@ -3879,33 +3900,33 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
             }
         }
     }
-    // 2026-12-10 RE note section 3b: does GTA's in-air / fall logic end the aim? Per tick while aiming, logged on change:
-    // ped aiming, IS_PED_FALLING, IS_ENTITY_IN_AIR, IS_PED_RAGDOLL, IS_PED_ON_FOOT, GET_IS_TASK_ACTIVE for 5 task types.
+    // 2026-12-10 experiments (RE note 3c): #1 _SET_PED_FORCE_AIM(ped, 1) every tick (its bit is copied into the parent
+    // task when the gun task 0x152 is made, then cleared); #3 game frames between our ticks; #5 only 2 state reads.
+    // Logged on change: aiming, task 0x152 active, frames since the last tick.
     {
-        static const struct { uint64_t h; const char* n; } kQ[] = {
-            {IS_PED_AIMING, "aiming"}, {0x0E3B205C046D5EFDull, "falling"}, {0xB68DFF497791C813ull, "in air"},
-            {0xA7E3A4AAB81B1688ull, "ragdoll"}, {0x4C80A64DFE011982ull, "on foot"}};
-        static const int kTasks[] = {0x13F, 0x152, 0x150, 0x151, 0x1BD};
-        static uint32_t prev = 0xFFFFFFFFu;
-        uint32_t bits = 0;
         const vise::NativeHandle pp = player_ped();
-        for (int k = 0; k < 5; ++k) {
-            vise::NativeCall q;
-            q.push_handle(pp);
-            if (nat(kQ[k].h, q, kQ[k].n) && q.return_bool(0)) bits |= 1u << k;
+        if (g->cfg.gun_force_aim) {
+            vise::NativeCall c;
+            c.push_handle(pp);
+            c.push_bool(true);
+            nat(PED_FORCE_AIM, c, "_SET_PED_FORCE_AIM");
         }
-        for (int k = 0; k < 5; ++k) {
-            vise::NativeCall q;
-            q.push_handle(pp);
-            q.push_i32(kTasks[k]);
-            if (nat(0x3855BEAA4F89FCCEull, q, "GET_IS_TASK_ACTIVE") && q.return_bool(0)) bits |= 1u << (5 + k);
-        }
+        static uint32_t prev = 0xFFFFFFFFu;
+        static int32_t last_frame = 0;
+        vise::NativeCall a, tk, fc;
+        a.push_handle(pp);
+        tk.push_handle(pp);
+        tk.push_i32(0x152);
+        const uint32_t aim = nat(IS_PED_AIMING, a, "_IS_PED_AIMING") && a.return_bool(0) ? 1u : 0u;
+        const uint32_t task = nat(0x3855BEAA4F89FCCEull, tk, "GET_IS_TASK_ACTIVE") && tk.return_bool(0) ? 1u : 0u;
+        const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
+        const int32_t gap = last_frame ? frame - last_frame : 0;
+        last_frame = frame;
+        const uint32_t bits = aim | task << 1 | static_cast<uint32_t>(std::min(gap, 9)) << 2;
         if (aim_diag_reset) prev = 0xFFFFFFFFu, aim_diag_reset = false;
         if (bits != prev) {
             prev = bits;
-            LOGI("gun state: aiming %u, falling %u, in air %u, ragdoll %u, on foot %u | tasks 0x13F %u 0x152 %u 0x150 %u "
-                 "0x151 %u 0x1BD %u", bits & 1, bits >> 1 & 1, bits >> 2 & 1, bits >> 3 & 1, bits >> 4 & 1, bits >> 5 & 1,
-                 bits >> 6 & 1, bits >> 7 & 1, bits >> 8 & 1, bits >> 9 & 1);
+            LOGI("gun state: aiming %u, gun task 0x152 %u, game frames since last tick %d (frame %d)", aim, task, gap, frame);
         }
     }
     if (!no_force) force_aim();  // GTA's reticle
