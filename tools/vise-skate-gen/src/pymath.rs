@@ -161,9 +161,115 @@ pub fn py_hypot(a: f64, b: f64) -> f64 {
     vector_norm(&mut v, max, nan)
 }
 
+/// `math.dist(p, q)` of CPython 3.12 (vector_norm of |p - q|).
+pub fn py_dist(p: &[f64; 3], q: &[f64; 3]) -> f64 {
+    let mut v = [0.0; 3];
+    let (mut max, mut nan) = (0.0f64, false);
+    for k in 0..3 {
+        v[k] = (p[k] - q[k]).abs();
+        nan |= v[k].is_nan();
+        if v[k] > max {
+            max = v[k];
+        }
+    }
+    vector_norm(&mut v, max, nan)
+}
+
+/// `min(xs)` of Python: the first of equal values (-0.0 vs 0.0) wins.
+pub fn py_min(xs: impl IntoIterator<Item = f64>) -> Option<f64> {
+    xs.into_iter().fold(None, |m, x| match m {
+        Some(m) if !(x < m) => Some(m),
+        _ => Some(x),
+    })
+}
+
+/// `max(xs)` of Python: the first of equal values wins.
+pub fn py_max_of(xs: impl IntoIterator<Item = f64>) -> Option<f64> {
+    xs.into_iter().fold(None, |m, x| match m {
+        Some(m) if !(x > m) => Some(m),
+        _ => Some(x),
+    })
+}
+
+/// `repr(x)` of a Python float (shortest round-trip digits; fixed for 1e-4 <= |x| < 1e16, else d.ddde+XX).
+pub fn py_repr(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    if x == 0.0 {
+        return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
+    }
+    let s = format!("{x:e}");
+    let (m, e) = s.split_once('e').unwrap();
+    let e: i32 = e.parse().unwrap();
+    let digits = m.trim_start_matches('-').replace('.', "");
+    let mut out = String::from(if x < 0.0 { "-" } else { "" });
+    if (-4..16).contains(&e) {
+        if e < 0 {
+            out += "0.";
+            out += &"0".repeat((-e - 1) as usize);
+            out += &digits;
+        } else {
+            let e = e as usize;
+            if digits.len() > e + 1 {
+                out += &digits[..e + 1];
+                out.push('.');
+                out += &digits[e + 1..];
+            } else {
+                out += &digits;
+                out += &"0".repeat(e + 1 - digits.len());
+                out += ".0";
+            }
+        }
+    } else {
+        out += &digits[..1];
+        if digits.len() > 1 {
+            out.push('.');
+            out += &digits[1..];
+        }
+        out += &format!("e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
+    }
+    out
+}
+
+/// `format(x, '.{p}g')` of Python (finite x, p >= 1).
+pub fn py_fmt_g(x: f64, p: usize) -> String {
+    if x == 0.0 {
+        return if x.is_sign_negative() { "-0" } else { "0" }.into();
+    }
+    let s = format!("{:.*e}", p - 1, x);
+    let (m, e) = s.split_once('e').unwrap();
+    let e: i32 = e.parse().unwrap();
+    let strip = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() };
+    if e >= -4 && e < p as i32 {
+        strip(&format!("{:.*}", (p as i32 - 1 - e) as usize, x))
+    } else {
+        format!("{}e{}{:02}", strip(m), if e < 0 { '-' } else { '+' }, e.abs())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repr_and_g() {
+        // values from CPython 3.12
+        assert_eq!(py_repr(0.1), "0.1");
+        assert_eq!(py_repr(1e-05), "1e-05");
+        assert_eq!(py_repr(0.0001), "0.0001");
+        assert_eq!(py_repr(1e16), "1e+16");
+        assert_eq!(py_repr(123.0), "123.0");
+        assert_eq!(py_repr(-0.2573240101337433), "-0.2573240101337433");
+        assert_eq!(py_repr(1.5e-7), "1.5e-07");
+        assert_eq!(py_fmt_g(5.3227e-08, 4), "5.323e-08");
+        assert_eq!(py_fmt_g(0.5, 4), "0.5");
+        assert_eq!(py_fmt_g(1234.5, 4), "1234");
+        assert_eq!(py_fmt_g(12345.0, 4), "1.234e+04");
+        assert_eq!(py_dist(&[0.0, 3.0, 0.0], &[4.0, 0.0, 0.0]), 5.0);
+    }
     #[test]
     fn rounding() {
         assert_eq!(py_round(0.5), Some(0));
