@@ -933,6 +933,9 @@ function Add-SettingRow($def) {
         default     { '' }
     }
     $auto = if ($def.Key -in $Findable) { '<Button x:Name="BA" Style="{DynamicResource MiniBtn}" Content="Auto" ToolTip="Look for it in the usual places"/>' } else { '' }
+    # SkatePython: a one-click pip install of the donor tools' packages, shown only while the check reports them missing
+    $pip = if ($def.Key -eq 'SkatePython') { '<Button x:Name="BP" Grid.Row="1" Grid.Column="3" Style="{DynamicResource MiniBtn}" Margin="0,5,0,0" HorizontalAlignment="Right" Visibility="Collapsed" Content="Install numpy + Pillow" ToolTip="Runs: python -m pip install numpy==2.2.6 Pillow==11.3.0 (into the Python shown here)"/>' } else { '' }
+    $span = if ($pip) { 1 } else { 2 }
     $x = @"
 <Border $XmlNs Background="#171B25" BorderBrush="#262C3A" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,8">
   <Grid>
@@ -945,13 +948,15 @@ function Add-SettingRow($def) {
     </StackPanel>
     <TextBox x:Name="Box" Grid.Column="2" Style="{DynamicResource PathBox}"/>
     <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">$buttons$auto</StackPanel>
-    <TextBlock x:Name="Status" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="2" FontSize="11.5" Margin="2,5,0,0" Foreground="#8C93A8" TextTrimming="CharacterEllipsis"/>
+    <TextBlock x:Name="Status" Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="$span" FontSize="11.5" Margin="2,5,0,0" Foreground="#8C93A8" TextTrimming="CharacterEllipsis"/>
+    $pip
   </Grid>
 </Border>
 "@
     $b = [Windows.Markup.XamlReader]::Parse($x)
     $row = [pscustomobject]@{ Key = $def.Key; Def = $def; Root = $b; Icon = $b.FindName('Icon'); Box = $b.FindName('Box'); Status = $b.FindName('Status')
-                              State = 'pending'; Checked = $null; DirtyAt = $null; Value = $null; Finding = $false }
+                              State = 'pending'; Checked = $null; DirtyAt = $null; Value = $null; Finding = $false; Pip = $b.FindName('BP') }
+    if ($row.Pip) { $row.Pip.Add_Click({ Start-PipInstall }) }
     $b.FindName('Lbl').Text = $def.Label
     $b.FindName('KeyName').Text = $def.Key
     $row.Box.Tag = $def.Key
@@ -1042,6 +1047,18 @@ function Start-Find([string]$key, [bool]$explicit) {
     $all = @{}; $vals = Get-Values; foreach ($k in $vals.Keys) { $all[$k] = $vals[$k] }
     Start-Job2 ($(if ($explicit) { 'find!' } else { 'find' })) $key '' $FindBody @($ChecksPath, $key, $all, $Repo)
 }
+# The SkatePython row's "Install numpy + Pillow" button: pip into that Python (or the Python row's when it is empty),
+# in the background; the row is checked again when pip ends.
+$PipBody = { param($py)
+    $out = & $py -m pip install --disable-pip-version-check numpy==2.2.6 Pillow==11.3.0 2>&1 | Out-String
+    [pscustomobject]@{ Code = $LASTEXITCODE; Text = $out } }
+function Start-PipInstall {
+    $row = $S.Rows['SkatePython']
+    $py = $row.Box.Text.Trim(); if (-not $py) { $py = $S.Rows['Python'].Box.Text.Trim() }; if (-not $py) { $py = 'python' }
+    $row.Pip.IsEnabled = $false; $row.Pip.Content = 'Installing ...'
+    Set-Icon $row.Icon 'checking'; $row.Status.Text = "pip install numpy Pillow into $py ..."; $row.Status.Foreground = $Brush.Muted
+    Start-Job2 'pip' 'SkatePython' $py $PipBody @($py)
+}
 $Dependents = @{ Generator = @('CMake'); CMake = @('Generator'); Python = @('SkatePython'); SkateDisc = @('SkateDataDir') }
 function Receive-Jobs {
     for ($i = $S.Pending.Count - 1; $i -ge 0; $i--) {
@@ -1052,6 +1069,16 @@ function Receive-Jobs {
         try { $res = @($j.Ps.EndInvoke($j.Handle)) | Select-Object -Last 1 } catch { $res = $null }
         $j.Ps.Dispose()
         $row = $S.Rows[$j.Key]
+        if ($j.Kind -eq 'pip') {
+            $row.Pip.IsEnabled = $true; $row.Pip.Content = 'Install numpy + Pillow'
+            if ($res -and $res.Code -eq 0) { Start-Check $j.Key }   # the check hides the button once they import
+            else {
+                $last = if ($res) { (($res.Text -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1) } else { 'pip did not run' }
+                Set-Icon $row.Icon 'fail'; $row.Status.Foreground = $Brush.Fail
+                $row.Status.Text = "pip failed: $last"; $row.Status.ToolTip = if ($res) { $res.Text } else { $null }
+            }
+            continue
+        }
         if ($j.Kind -eq 'check') {
             if ($row.Box.Text.Trim() -ne $j.Value -or $row.DirtyAt) { continue }   # stale: the text changed meanwhile
             if (-not $res) { $res = [pscustomobject]@{ State = 'fail'; Text = 'check failed to run' } }
@@ -1059,6 +1086,7 @@ function Receive-Jobs {
             Set-Icon $row.Icon $res.State
             $row.Status.Text = $res.Text
             $row.Status.ToolTip = $res.Text
+            if ($row.Pip) { $row.Pip.Visibility = if ($res.Text -match 'lacks numpy') { 'Visible' } else { 'Collapsed' } }
             $row.Status.Foreground = switch ($res.State) { 'ok' { $Brush.Ok } 'warn' { $Brush.Warn } 'fail' { $Brush.Fail } default { $Brush.Muted } }
             if ($S.Mode -eq 'Player') {
                 # larp found: tuck its row under Advanced and say so; not found: show it with the other two
@@ -1651,6 +1679,7 @@ if ($NoShow) {
     [Console]::Out.WriteLine("named controls: $($Names.Count) found")
     [Console]::Out.WriteLine("setting rows: $($S.Rows.Count); on the page: $($U.PathRows.Children.Count), under Advanced: $($U.AdvRows.Children.Count)")
     foreach ($r in $S.Rows.Values) { [Console]::Out.WriteLine(('  {0,-6} {1,-13} {2}' -f $r.State, $r.Key, $r.Status.Text)) }
+    [Console]::Out.WriteLine("pip button: $($S.Rows['SkatePython'].Pip.Visibility)")
     [Console]::Out.WriteLine("player note: $($U.PlayerNote.Text)")
     [Console]::Out.WriteLine("start: can=$($S.CanStart) $($S.StartProblem) | footer: $($U.FooterInfo.Text) | next: $($U.BtnNext.Content)")
     [Console]::Out.WriteLine("options: $($U.OptSummary.Text) $($U.OptProblems.Text -replace "`n", ' ')")
