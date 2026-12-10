@@ -282,7 +282,7 @@ struct Config {
     int gun_spine_full = 1;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend; 1 = waist)
     float gun_one_arm_deg = 120.0f; // 2026-12-10: aiming further than this from the board: one-arm aim (0 = always two)
     bool gun_drop_board = true;     // 2026-12-10: aiming while standing (board in hand) drops the board (Skate 3 drop)
-    bool ped_heading_from_body = true;  // 2026-12-10: ped root faces the board nose (riding) / Skate's pelvis (walking)
+    bool ped_heading_from_body = false;  // 2026-12-10: ped root faces the board nose (riding) / Skate's pelvis (walking); off: the first aim turned away from the camera
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -376,7 +376,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 1)), 0, 9);
     c.gun_one_arm_deg = std::clamp(static_cast<float>(ini_num(path, "gun_one_arm_deg", 120)), 0.0f, 180.0f);
     c.gun_drop_board = ini_num(path, "gun_drop_board", 1) != 0;
-    c.ped_heading_from_body = ini_num(path, "ped_heading_body", 1) != 0;
+    c.ped_heading_from_body = ini_num(path, "ped_heading_body", 0) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
