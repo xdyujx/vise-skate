@@ -235,9 +235,11 @@ fn shape_ok(a: V3, b: V3) -> bool {
 // =====================================================================================================================
 // ground index
 // =====================================================================================================================
+/// Cells hold indices into `tris` (Python shares one tuple per triangle; copying it per 0.5 m cell paged at 40+ GB).
 #[derive(Default)]
 struct Ground {
-    cells: HashMap<(i64, i64), Vec<[f64; 9]>>,
+    tris: Vec<[f64; 9]>,
+    cells: HashMap<(i64, i64), Vec<u32>>,
 }
 
 impl Ground {
@@ -260,16 +262,19 @@ impl Ground {
         let p1 = ((b[1] - c[1]) * inv, (c[0] - b[0]) * inv);
         let p2 = ((c[1] - a[1]) * inv, (a[0] - c[0]) * inv);
         let t = [p1.0, p1.1, -(p1.0 * c[0] + p1.1 * c[1]), p2.0, p2.1, -(p2.0 * c[0] + p2.1 * c[1]), a[2] - c[2], b[2] - c[2], c[2]];
+        let ti = self.tris.len() as u32;
+        self.tris.push(t);
         for x in x0..=x1 {
             for y in y0..=y1 {
-                self.cells.entry((x, y)).or_default().push(t);
+                self.cells.entry((x, y)).or_default().push(ti);
             }
         }
     }
     fn zs(&self, x: f64, y: f64, out: &mut Vec<f64>) {
         out.clear();
         let Some(lst) = self.cells.get(&(floor_i(x / 0.5), floor_i(y / 0.5))) else { return };
-        for &[ax, ay, ac, bx, by, bc, za, zb, zc] in lst {
+        for &i in lst {
+            let [ax, ay, ac, bx, by, bc, za, zb, zc] = self.tris[i as usize];
             let l1 = ax * x + ay * y + ac;
             if l1 < -1e-6 {
                 continue;
@@ -1159,12 +1164,11 @@ pub fn run(game: &Game, opts: &Opts, log: &Log, prog: &Progress) -> Result<()> {
         .collect();
     todo.sort_by(|a, b| a.label.cmp(&b.label));
     log.line(&format!("geom stage: {} containers, {} threads", todo.len(), rayon::current_num_threads()));
-    let mut order: Vec<usize> = (0..todo.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(todo[i].len)); // big first (scheduling only)
+    // label order (as the Python pool): big-first put the largest containers in memory together and paged (36 GB)
     let done = AtomicUsize::new(0);
-    let mut res: Vec<(usize, GeomOut)> = order
-        .par_iter()
-        .map(|&i| {
+    let mut res: Vec<(usize, GeomOut)> = (0..todo.len())
+        .into_par_iter()
+        .map(|i| {
             let r = do_container(game, todo[i]);
             let d = done.fetch_add(1, Ordering::Relaxed) + 1;
             prog.report_n(d, todo.len(), 0.0, 80.0, &format!("geometry: containers {d} / {}", todo.len()));
