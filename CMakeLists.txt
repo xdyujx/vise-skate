@@ -81,6 +81,7 @@ add_library(vise_skate_asi SHARED
     src/ramps.cpp           # 2026-12-09 ramps: placeable ramps / ledges / rails (static host-world triangles)
     src/forge.cpp           # 2026-12-09 forge: controller park editor (free camera, palette, grab / place)
     src/skate_data.cpp      # 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir at startup
+    src/test_bridge.cpp     # 2026-12-10 test bridge: local pipe for test tools (ini test_bridge=1, default off)
 )
 
 if(TARGET vise::sdk)
@@ -161,6 +162,14 @@ if(VISE_SKATE_TESTS)
     if(MSVC)
         target_compile_options(auto_coll_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
     endif()
+    # 2026-12-10 test bridge: pad names, pad / native argument parsing, pad merge (test_bridge_core.hpp)
+    add_executable(test_bridge_test tests/test_bridge_test.cpp)
+    target_compile_features(test_bridge_test PRIVATE cxx_std_20)
+    target_include_directories(test_bridge_test PRIVATE "${SK8V_INCLUDE_DIR}")
+    if(MSVC)
+        target_compile_options(test_bridge_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    endif()
+    add_test(NAME test_bridge_test COMMAND test_bridge_test)
 endif()
 
 add_custom_command(TARGET vise_skate_asi POST_BUILD

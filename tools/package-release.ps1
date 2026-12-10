@@ -160,6 +160,7 @@ $genTool = Join-Path $Repo 'tools\vise-skate-gen\target\release\vise-skate-gen.e
 if (-not (Test-Path -LiteralPath $genTool)) { Stop-Package "$genTool not built (cargo build --release --locked in tools\vise-skate-gen)" }
 Copy-In $genTool 'bin\vise-skate-gen.exe'
 Copy-In (Join-Path $Repo 'tools\vise-skate-gen\THIRD_PARTY_NOTICES.md') 'licenses\vise-skate-gen\THIRD_PARTY_NOTICES.md'
+if (Select-String -LiteralPath (Join-Path $Repo 'vise-skate.ini') -Pattern '^\s*test_bridge\s*=\s*1' -Quiet) { Stop-Package 'vise-skate.ini has test_bridge=1: the test bridge never ships enabled' }
 foreach ($f in 'vise-skate.ini', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'downloads.json', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
     Copy-In (Join-Path $Repo $f) $f
 }

@@ -103,6 +103,8 @@
 #include "forge.hpp"          // 2026-12-09 forge: the park editor (notes/2026-12-09-park-editor.md)
 #include "ramps.hpp"          // 2026-12-09 ramps: placeable ramps / ledges / rails (notes/2026-12-09-ramps.md)
 #include "skate_data.hpp"     // 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir
+#include "test_bridge.hpp"    // 2026-12-10 test bridge: local pipe for test tools (ini test_bridge=1, default off)
+#include "test_bridge_core.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -641,6 +643,7 @@ struct PadReader {
         } else {
             source = "none";
         }
+        testbridge::apply_pad(p);  // 2026-12-10 test bridge: `pad` override (no-op unless enabled and active)
         SvPad cmp = p;
         cmp.packet = last.packet;
         if (std::memcmp(&cmp, &last, sizeof(SvPad)) != 0) ++packet;
@@ -4728,12 +4731,109 @@ void detach_menu() noexcept {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// 2026-12-10 test bridge commands (test_bridge.cpp queues them; run here, in the tick). docs/test-bridge.md.
+// ---------------------------------------------------------------------------------------------------------------
+
+std::string test_command(const mini_json::Value& c) {
+    using testbridge::escape;
+    const std::string cmd = c.str_or("cmd", "");
+    auto err = [](const std::string& e) { return "{\"ok\":false,\"error\":\"" + escape(e) + "\"}"; };
+    char b[2048];
+    if (cmd == "ping") return std::string("{\"ok\":true,\"version\":\"") + kVersion + "\"}";
+    if (cmd == "mark") {
+        LOGI("TEST MARK: %s", c.str_or("text", "").c_str());
+        return "{\"ok\":true}";
+    }
+    if (cmd == "skate") {
+        const std::string to = c.str_or("to", "");
+        if (to != "on" && to != "off") return err("skate needs \"to\": \"on\" | \"off\"");
+        g->reqs.fetch_or(to == "on" ? kRStart : kRStop);  // the chord / menu path, later this tick
+        return "{\"ok\":true,\"requested\":\"" + to + "\"}";
+    }
+    if (cmd == "teleport") {
+        const vise::Vec3 to{static_cast<float>(c.num_or("x", NAN)), static_cast<float>(c.num_or("y", NAN)),
+                            static_cast<float>(c.num_or("z", NAN))};
+        if (!std::isfinite(to.x + to.y + to.z)) return err("teleport needs x, y, z");
+        if (g->skate != SkateState::off) stop_skating("test bridge teleport");
+        const vise::NativeHandle ped = player_ped();
+        place_ped(ped, to);
+        if (const double h = c.num_or("heading", NAN); std::isfinite(h)) set_heading(ped, static_cast<float>(h));
+        const vise::Vec3 at = coords(ped);
+        std::snprintf(b, sizeof(b), "{\"ok\":true,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.4f}", at.x, at.y, at.z,
+                      heading_rad(ped));
+        return b;
+    }
+    if (cmd == "give_weapon")  // GIVE_WEAPON_TO_PED is async in 1.0.2.1 (task-token pattern, CLAUDE.md rule 5)
+        return err("give_weapon is not implemented (async native, needs the task-token pattern): equip a weapon by hand");
+    if (cmd == "native") {
+        uint64_t hash = 0;
+        const mini_json::Value* hv = c.get("hash");
+        if (!hv || !testbridge::parse_u64(*hv, hash)) return err("native needs \"hash\": \"0x...\"");
+        if (testbridge::refused(hash)) return err("refused: this native crashes or is async (CLAUDE.md rules 5, 6)");
+        std::vector<testbridge::Arg> args;
+        std::string e;
+        if (!testbridge::parse_args(c.get("args"), args, e)) return err(e);
+        if (testbridge::cell_count(args) > VISE_NATIVE_MAX_ARGS) return err("too many argument cells");
+        vise::NativeCall call;
+        for (const auto& a : args) {
+            if (a.kind == testbridge::Arg::Cell) call.push_u64(a.lo);
+            else if (a.kind == testbridge::Arg::PlayerPed) call.push_handle(player_ped());
+            else if (a.kind == testbridge::Arg::Handle) call.push_handle({a.lo, a.hi});
+            else call.push_vec3({a.v[0], a.v[1], a.v[2]});
+        }
+        const vise_status_t st = vise::Host(g->host).invoke_native(hash, call);
+        std::string r = std::string("{\"ok\":") + (st == VISE_OK ? "true" : "false") + ",\"status\":\"" +
+                        vise_status_name(st) + "\",\"cells\":[";
+        std::string f = "],\"f32\":[", i = "],\"i32\":[";
+        const uint32_t n = std::min<uint32_t>(call.ctx.return_count, VISE_NATIVE_MAX_RETURNS);
+        for (uint32_t k = 0; k < n; ++k) {
+            const char* sep = k ? "," : "";
+            std::snprintf(b, sizeof(b), "%s\"0x%016llX\"", sep, static_cast<unsigned long long>(call.return_u64(k)));
+            r += b;
+            const float fv = call.return_f32(k);
+            std::snprintf(b, sizeof(b), std::isfinite(fv) ? "%s%.6g" : "%snull", sep, fv);
+            f += b;
+            i += sep + std::to_string(call.return_i32(k));
+        }
+        return r + f + i + "]}";
+    }
+    if (cmd == "state") {
+        const vise::NativeHandle ped = player_ped();
+        const vise::Vec3 at = coords(ped);
+        vise::NativeCall a, tk, fc;
+        a.push_handle(ped);
+        tk.push_handle(ped);
+        tk.push_i32(0x152);
+        const int ped_aim = nat(gun::IS_PED_AIMING, a, "_IS_PED_AIMING") ? a.return_bool(0) : -1;
+        const int task = nat(0x3855BEAA4F89FCCEull, tk, "GET_IS_TASK_ACTIVE") ? tk.return_bool(0) : -1;
+        const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : -1;
+        const char* sk = g->skate == SkateState::active ? "active" : g->skate == SkateState::activating ? "activating" : "off";
+        std::snprintf(
+            b, sizeof(b),
+            "{\"ok\":true,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.4f,\"skate\":\"%s\",\"runtime_live\":%s,"
+            "\"out_state\":\"%s\",\"skate_state\":\"%s\",\"speed\":%.3f,\"gun_mode\":%s,\"aiming\":%s,\"weapon\":\"0x%08X\","
+            "\"clip\":%d,\"clip_max\":%d,\"shots\":%u,\"reloading\":%s,\"camera_yield\":%s,\"quick_page\":%d,"
+            "\"card_page\":%d,\"ped_aiming\":%d,\"gun_task_0x152\":%d,\"frame\":%d,\"ticks\":%llu,\"pad_ms_left\":%d}",
+            at.x, at.y, at.z, heading_rad(ped), sk, g->run.live() ? "true" : "false", escape(g->out.state_utf8).c_str(),
+            g->life_have ? skate_state_name(g->life.skate_state) : "",
+            std::sqrt(g->out.velocity.x * g->out.velocity.x + g->out.velocity.y * g->out.velocity.y),
+            camera::g_gun.load() ? "true" : "false", gun::aiming ? "true" : "false", gun::weapon, gun::clip,
+            gun::clip_max, gun::shots, gun::reloading() ? "true" : "false", camera::g_yield.load() ? "true" : "false",
+            quickmenu::page(), pad_menu::page(), ped_aim, task, frame, static_cast<unsigned long long>(g->ticks),
+            testbridge::pad_ms_left());
+        return b;
+    }
+    return err("unknown cmd '" + cmd + "' (ping, mark, pad, pad_clear, state, native, teleport, skate)");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // tick
 // ---------------------------------------------------------------------------------------------------------------
 
 void tick_body() {
     Plugin& p = *g;
     ++p.ticks;
+    testbridge::tick(&test_command);  // 2026-12-10: before the pad read, so a `pad` command counts this tick
     skel::timing_note_tick();
     const int64_t tm0 = perf::now();
     try_attach_menu();
@@ -5219,6 +5319,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return VISE_OK;
         }
         p->pad.init(p->cfg.pad_source);
+        testbridge::init(host, p->ini_path);  // 2026-12-10: off unless ini test_bridge=1 (pipe worker, no natives)
         // 2026-12-09 runtime-data: the game-derived tables (card thumbnails, ramp models, park rails) are files the
         // user's setup generates (plugins\skate\data\, ini data_dir), not compiled in. Read here, on the init thread,
         // before any module or the overlay thread reads them (a few MB: tens of ms); missing / invalid = empty tables.
@@ -5285,6 +5386,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         camera::shutdown();
         skate_ui::shutdown();    // logs a list menu / hint left up (no natives at unload)
         hud_overlay::shutdown();  // 0.7.0: join the legend window thread
+        testbridge::shutdown();   // 2026-12-10: join the pipe worker
         quickmenu::shutdown();    // 2026-12-09 quickmenu
         pad_menu::shutdown();     // 2026-12-09 padmenu
         bake_clean::shutdown();   // 0.8.5: join the cleanup worker (file IO only)

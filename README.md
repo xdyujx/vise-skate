@@ -243,7 +243,8 @@ Debug page cycles Auto / On / Off and can draw the skater and board collision sh
 | `src/` | the plugin |
 | `runtime/` | the Skate runtime `SkateVRuntime.dll` (Rust workspace; Apache-2.0): SK8V's crates, the patched Skate engine (`skate/`), donor HUD modules (`upstream/`), `include/skatev_runtime.h`, SK8V's engine patches for reference (`patches/skate/`, already applied) |
 | `tools/skate3/` | Skate 3 data conversion (`-SkateData`; SK8V's scripts, Apache-2.0) |
-| `tests/` | standalone tests of the pure parts |
+| `tests/` | standalone tests of the pure parts; `tests/scenarios/` live game scenarios ([docs/test-bridge.md](docs/test-bridge.md)) |
+| `tools/test/` | `vise-test-bridge.ps1`: drives the running game through the test bridge (ini `test_bridge=1`, developers only) |
 | `tools/vise-skate-gen/` | the generators in Rust (`vise-skate-gen.exe`, the default) |
 | `tools/gen/` | generators (Python reference) + `skate_rail_census` (Rust); `skate_paths.py` resolves the configured paths |
 | `Setup - Player.cmd`, `Setup - Developer.cmd`, `setup-gui.ps1` | the setup wizard |
