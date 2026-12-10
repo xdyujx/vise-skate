@@ -272,6 +272,7 @@ struct Config {
     uint32_t presentation_flags = 1;
     int gun_damage = 40, gun_interval_ms = 160, gun_reload_ms = 1500;  // 2026-12-10 (user): gun mode script shots
     bool gun_upper_gta = true;  // 2026-12-10 experiment: GTA arms / head + forced aim while aiming
+    bool gun_native_fire = true;  // 2026-12-10: _SHOOT_TRIGGER_AT_COORDS (the gun's own fire) instead of script bullets
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -355,6 +356,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_interval_ms = std::clamp(static_cast<int>(ini_num(path, "gun_interval_ms", 160)), 30, 2000);
     c.gun_reload_ms = std::clamp(static_cast<int>(ini_num(path, "gun_reload_ms", 1500)), 0, 10000);
     c.gun_upper_gta = ini_num(path, "gun_upper_gta", 1) != 0;
+    c.gun_native_fire = ini_num(path, "gun_native_fire", 1) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3659,6 +3661,7 @@ constexpr uint64_t CAM_COORD = 0x13D4BE90ACAD1FDAull, CAM_ROT = 0x7A22D9359FD97A
 constexpr uint64_t MAX_AMMO_IN_CLIP = 0x15769D055C723003ull;  // GET_MAX_AMMO_IN_CLIP h, u32 -> i32 [vrf]
 constexpr uint32_t kUnarmed = 0x5595784Fu;  // the scripts' unarmed literal
 constexpr int kRightHand = 22798;                             // SKEL_R_Hand id16 (board.cpp)
+constexpr uint64_t SHOOT_TRIGGER = 0xEAAB194FB3A80D82ull;  // PED::_SHOOT_TRIGGER_AT_COORDS h, v3, b, f32, i32, f32 -> h [dis, scr]
 constexpr uint64_t FORCED_AIM = 0x514D02F02A033E99ull;  // PLAYER::SET_PLAYER_FORCED_AIM i32, b, h, i32, b, b [corroborated]
 constexpr uint64_t IS_PED_AIMING = 0x4A3021953243129Dull;     // PED::_IS_PED_AIMING h -> b [scr]
 constexpr uint64_t IS_FREE_AIMING = 0xB41E31626C906982ull;    // PLAYER::IS_PLAYER_FREE_AIMING i32 -> b [name]
@@ -3752,6 +3755,26 @@ void fire(const vise::NativeHandle& ped) {
         const float ux = to.x - from.x, uy = to.y - from.y, uz = to.z - from.z;
         const float len = std::sqrt(ux * ux + uy * uy + uz * uz);
         if (len > 0.5f) from = {from.x + ux / len * 0.3f, from.y + uy / len * 0.3f, from.z + uz / len * 0.3f};
+    }
+    // 2026-12-10 RE (brain world/skate/notes/2026-12-10-native-shooting-re.md): _SHOOT_TRIGGER_AT_COORDS fires the gun
+    // in the ped's hand from its muzzle through CWeapon::Fire (ammo, flash, sound); only the direction comes from `to`.
+    // Layout as the scripts call it: (ped, coord, 1, -1.0f, attach point 0 = primary hand, -1.0f). ini gun_native_fire=0:
+    // the script bullet below instead.
+    if (g->cfg.gun_native_fire) {
+        vise::NativeCall t;
+        t.push_handle(ped);
+        t.push_vec3(to);
+        t.push_bool(true);
+        t.push_f32(-1.0f);
+        t.push_i32(0);
+        t.push_f32(-1.0f);
+        if (nat(SHOOT_TRIGGER, t, "_SHOOT_TRIGGER_AT_COORDS")) {
+            src = "the gun's muzzle (_SHOOT_TRIGGER_AT_COORDS)";
+            if (++shots <= 3 || shots % 50 == 0)
+                LOGI("gun: shot #%u: %s to %s (%.1f, %.1f, %.1f), weapon 0x%08X", shots, src,
+                     hit ? "the crosshair hit" : "300 m out", to.x, to.y, to.z, weapon);
+            return;
+        }
     }
     vise::NativeCall c;
     c.push_vec3(from);
