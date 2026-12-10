@@ -1,0 +1,30 @@
+# Game-derived files: rebuilt locally by setup.ps1 from your own game files, never committed.
+/generated/
+*.zdr
+*.zft
+*.ydr
+*.rpf
+*.zbn
+*.skwc
+*.svwc
+/data/prebake/*.bin
+*.glb
+
+# Local configuration (your paths)
+/setup.config.ps1
+
+# Build trees, caches, logs, backups
+/build*/
+/backups/
+/tools/gen/skate_rail_census/target/
+__pycache__/
+*.pyc
+*.log
+*.dmp
+*.tris
+*.skcl
+*.obj
+*.pdb
+*.ilk
+.vs/
+.vscode/

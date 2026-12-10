@@ -1,0 +1,29 @@
+vise-skate
+Copyright (c) 2026 xdyujx
+Licensed under the MIT License (LICENSE).
+
+vise-skate is an unofficial fan project, unaffiliated with Rockstar Games, Take-Two Interactive or Electronic Arts.
+It contains no game code, binaries, assets or dumps. Every file built from game data (board model, collision, rail
+and ramp tables, card thumbnails) is generated locally by setup.ps1 from the user's own copy of GTA VI into the
+ignored generated/ folder and is never part of this repository.
+
+Third-party work this project uses (not included in this repository unless stated):
+
+SK8V (Apache License 2.0)
+  https://github.com/becaring/SK8V - Copyright 2026 becaring, and the third parties listed in SK8V's own NOTICE
+  (the Skate engine rewrite by chasmlol / vladtrc, and others).
+  vise-skate compiles against SK8V's C ABI header host/include/skatev_runtime.h and loads its runtime
+  SkateVRuntime.dll at run time; tools/gen/skate_rail_census links SK8V's skatev-runtime crate. Both come from the
+  user's own SK8V checkout (the GTA VI port fork xdyujx/SK8V, see README.md); they are not copied here. When you redistribute a
+  build that includes SkateVRuntime.dll, include SK8V's LICENSE and NOTICE with it.
+
+VISE - VI Script Extender (MIT License)
+  https://github.com/letilav0/VISE - Copyright (c) 2026 letilav0
+  vise-skate is a VISE plugin: it compiles against VISE's SDK headers (sdk/include: vise.h, vise_game.hpp) from the
+  user's VISE checkout, and parts of src/board.cpp (the task-token spawner) are adapted from VISE's
+  plugins/vise-menu/src/scarlett_runtime.cpp. Those parts stay under VISE's MIT licence: the same text as this
+  repository's LICENSE, with the copyright line "Copyright (c) 2026 letilav0".
+
+Skate 3 data
+  The Skate simulation, sounds and HUD fonts need Skate 3 data converted by SK8V's own tools from the user's copy of
+  Skate 3 (setup.config.ps1 SkateDataDir). None of it is in this repository.

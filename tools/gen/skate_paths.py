@@ -1,0 +1,59 @@
+"""Paths shared by vise-skate's generators (tools/gen/*.py).
+
+The generators read the user's own GTA VI game dump and write game-derived files into the repo's ignored
+`generated/` folder. setup.ps1 sets the environment from setup.config.ps1; the generators can also be run by hand
+with the same variables set:
+
+  VISE_SKATE_GAME       game dump folder: game_scarlett_master.exe (1.0.2.1) + the .rpf archives (required)
+  VISE_SKATE_VICERPF    vicerpf.exe (RPF9 tool; default: vicerpf.exe on PATH)
+  VISE_SKATE_GENERATED  output folder (default: <repo>/generated)
+  VISE_SKATE_CENSUS     skate_rail_census.exe (default: built by setup.ps1 under generated/work/skate_rail_census)
+  VISE_SKATE_BIN        larp's bin folder, for the optional install-only data (default:
+                        %LOCALAPPDATA%/CNF-Larp-Community/bin)
+
+Layout under generated/ (nothing here is committed):
+  include/                 generated C++ headers (ramp_models_data.hpp, skate_previews_data.hpp, park_rails_data.hpp)
+  mods/stream/vise_skate/  the edited board model (vise-vfs loose file)
+  prebake/                 (retired 2026-12-09) old park prebake cells: no longer generated or installed
+  world/                   setup.ps1 -WorldData: worldcache/ (world collision tiles), rails_prebake/, bounds/
+  data/                    intermediate catalogues (board_models.json, ramp_models.json, park_assets.json, previews)
+  work/                    extraction / conversion caches (work/extracted/... mirrors the archive paths)
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
+
+
+def _env(name, default=None):
+    v = os.environ.get(name, '').strip()
+    return os.path.normpath(v) if v else default
+
+
+GEN = _env('VISE_SKATE_GENERATED', os.path.join(REPO, 'generated'))
+WORKROOT = os.path.join(GEN, 'work')            # stands in for the old workspace root (extracted/... below it)
+DATA = os.path.join(GEN, 'data')                # catalogues (was code/data/skate in the modding workspace)
+INCLUDE = os.path.join(GEN, 'include')
+PREBAKE = os.path.join(GEN, 'prebake')
+ZDR = os.path.join(GEN, 'mods', 'stream', 'vise_skate', 'mint_skateboards_dsp_01a.zdr')
+VICERPF = _env('VISE_SKATE_VICERPF', 'vicerpf.exe')
+CENSUS = _env('VISE_SKATE_CENSUS', os.path.join(WORKROOT, 'skate_rail_census', 'target', 'release',
+                                                  'skate_rail_census.exe'))
+BIN = _env('VISE_SKATE_BIN', os.path.join(os.environ.get('LOCALAPPDATA', ''), 'CNF-Larp-Community', 'bin'))
+
+_game = _env('VISE_SKATE_GAME')
+if not _game or not os.path.isfile(os.path.join(_game, 'game_scarlett_master.exe')):
+    sys.exit('VISE_SKATE_GAME must point at your GTA VI 1.0.2.1 game dump (the folder holding '
+             'game_scarlett_master.exe and the .rpf archives); got: %r. Run setup.ps1 or set it.' % _game)
+# Forward slashes: archive paths below it are joined with '/' (vicerpf reads nested archives that way).
+GAME = _game.replace('\\', '/')
+GAME_EXE = os.path.join(_game, 'game_scarlett_master.exe')
+
+for _d in (GEN, WORKROOT, DATA, INCLUDE):
+    os.makedirs(_d, exist_ok=True)
+
+
+def game(rel):
+    """Absolute path of an archive path relative to the game dump (e.g. 'levels.rpf/levels/...')."""
+    return GAME + '/' + rel

@@ -1,0 +1,683 @@
+// vise-skate: the gamepad card menu (2026-12-09 padmenu). See pad_menu.hpp and notes/2026-12-09-pad-menu.md.
+
+#include "pad_menu.hpp"
+
+#include "aim_mark.hpp"  // 2026-12-09 dynobj: Review page cursor rows + mark as solid
+#include "board.hpp"
+#include "auto_coll.hpp"
+#include "collision_view.hpp"
+#include "bonewatch.hpp"
+#include "garments.hpp"
+#include "forge.hpp"  // 2026-12-09 forge: Ramps page "Edit park"
+#include "object_rails.hpp"
+#include "ramps.hpp"
+#include "reactions.hpp"  // 2026-12-09 nativebump: Hulk row
+#include "skate_ui.hpp"
+#include "world_cache.hpp"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#  define NOMINMAX
+#endif
+#include <Windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <iterator>
+
+namespace pad_menu {
+namespace {
+
+constexpr uint16_t kXDpadUp = 0x0001, kXDpadDown = 0x0002, kXLShoulder = 0x0100, kXA = 0x1000, kXB = 0x2000,
+                   kXX = 0x4000, kXY = 0x8000;
+constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // list pages: hidden from Skate / quick menu
+
+// 2026-12-09 (user): Review merged into Debug ("Mark aimed object" is Debug's last row)
+enum Page : int { kMarker = 0, kBoards, kTeleport, kRamps, kDebug, kPageCount };
+constexpr const char* kPageName[kPageCount] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
+
+constexpr int kMaxItems = 16;  // board groups / models and ramp models are at most 12 (static_asserts there)
+constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the selection)
+constexpr ULONGLONG kRepeatDelayMs = 400, kRepeatMs = 110, kFlashMs = 1800;
+
+enum class Kind : uint8_t {
+    none,
+    board_group,    // arg = group
+    board_model,    // arg = model
+    board_drop,     // 2026-12-09 boardhand: toggle board::drop_stays
+    park,
+    ramp_models,    // opens the ramp model list
+    ramp_op,        // arg = ramps::Op
+    ramp_model,     // arg = model
+    ramp_cat,       // 2026-12-09 forge: next palette category in the model list
+    forge_open,     // 2026-12-09 forge: open the park editor
+    mark_review,
+    dbg_view,
+    dbg_layer,      // 2026-12-09: arg = cview::Layer (rails, cars / peds; debuglegend: static / dynamic objects)
+    dbg_world,      // 2026-12-09 debuglegend: world = the baked + auto-generated layers together
+    dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
+    dbg_auto,       // 2026-12-09 (user): auto collision switch (auto_coll.hpp)
+    dbg_wcache,
+    dbg_bw_skel,
+    dbg_bw_frame,
+    dbg_cap_inject,
+    dbg_frag_reapply,
+    dbg_ovr_rel,
+    dbg_clone,         // 2026-12-09 garments2: render copy fix
+    dbg_probe_part,    // A/B probe: cycle the lifted kit part
+    dbg_probe_target,  // A/B probe: S / render copy
+    // 2026-12-09 cardstyle2: Debug > Card position (the card anchors; hud_overlay pos_*)
+    pos_open,
+    pos_mode,          // edit the wheel slot / the skate card anchor
+    pos_step,          // fine 1 px / coarse 10 px
+    pos_move,          // arg: 0 left, 1 right, 2 up, 3 down (A held repeats)
+    pos_reset,
+    pos_save,
+};
+
+struct Item {
+    char text[48] = {};
+    int8_t check = -1;
+    bool dim = false;
+    bool cur = false;  // 2026-12-09: the current pick (green on the card)
+    int8_t swatch = -1;  // 2026-12-09 debuglegend: check box drawn as a legend swatch (collision view colour)
+    Kind kind = Kind::none;
+    int arg = 0;
+};
+
+struct List {
+    char title[48] = {};
+    char hint[48] = {};
+    Item items[kMaxItems]{};
+    int n = 0;
+};
+
+struct State {
+    const vise_host_api_v1* host = nullptr;
+    bool on = true, gate_on_foot = true, page_reset = false, vise_pages = true;
+    bool start_left = true;  // 2026-12-09 cardstyle2: ini pad_menu_start_dpad=left (default) | right (old map)
+    ULONGLONG a_rep_next = 0;  // 2026-12-09 cardstyle2: A held on a Card position move row repeats
+    // input
+    uint16_t prev = 0, masked = 0;
+    uint16_t rep_bit = 0;
+    ULONGLONG rep_next = 0;
+    bool next_req = false;
+    // pages: level 0 = the page's list, 1 = its sub-list (Boards: a group's models; Ramps: the models)
+    int page = kMarker;
+    int level[kPageCount] = {};
+    int sel[kPageCount][2] = {};
+    int board_group = 0;
+    int ramp_cat = 0;  // 2026-12-09 forge: the category the Ramps > Model list shows
+    // output for legend()
+    bool active = false, last_riding = false;
+    List list;
+    char flash[48] = {};
+    ULONGLONG flash_until = 0;
+    uint32_t shows = 0, picks = 0;
+};
+
+State& S() {
+    static State s;
+    return s;
+}
+
+void logf(vise_log_level_t lvl, const char* fmt, ...) {
+    State& s = S();
+    if (!s.host) return;
+    char buf[512];
+    std::va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    vise::Host(s.host).log(lvl, std::string("[skate] padmenu: ") + buf);
+}
+
+double ini_num(const std::wstring& ini, const wchar_t* key, double def) {
+    wchar_t buf[64] = {};
+    GetPrivateProfileStringW(L"skate", key, L"", buf, static_cast<DWORD>(std::size(buf)), ini.c_str());
+    if (!buf[0]) return def;
+    wchar_t* end = nullptr;
+    const double v = std::wcstod(buf, &end);
+    return end == buf || !std::isfinite(v) ? def : v;
+}
+
+std::string ini_str(const std::wstring& ini, const wchar_t* key, const wchar_t* def) {
+    wchar_t buf[64] = {};
+    GetPrivateProfileStringW(L"skate", key, def, buf, static_cast<DWORD>(std::size(buf)), ini.c_str());
+    std::string out;
+    for (const wchar_t* p = buf; *p; ++p) out.push_back(*p < 128 ? static_cast<char>(*p) : '?');
+    while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+    return out;
+}
+
+bool overlay_ok() { return hud_overlay::view_available() && hud_overlay::window_allowed(); }
+
+void flash(const char* fmt, ...) {
+    State& s = S();
+    std::va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(s.flash, sizeof(s.flash), fmt, ap);
+    va_end(ap);
+    s.flash_until = GetTickCount64() + kFlashMs;
+}
+
+Item* add(List& l, Kind k, int arg, int8_t check, const char* fmt, ...) {
+    if (l.n >= kMaxItems) return nullptr;
+    Item& it = l.items[l.n++];
+    it = Item{};
+    it.kind = k;
+    it.arg = arg;
+    it.check = check;
+    std::va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(it.text, sizeof(it.text), fmt, ap);
+    va_end(ap);
+    return &it;
+}
+
+const char* op_name(int op) {
+    switch (static_cast<ramps::Op>(op)) {
+        case ramps::Op::place: return "Place in front of me";
+        case ramps::Op::rotate: return "Rotate nearest";
+        case ramps::Op::remove: return "Remove nearest";
+        case ramps::Op::clear: return "Clear all";
+    }
+    return "?";
+}
+
+// The current page's rows (rebuilt every tick from the live state: current board, placed ramps, toggle states).
+void build(List& l, int page, int level, bool view_on) {
+    State& s = S();
+    l = List{};
+    switch (page) {
+        case kBoards:
+            if (level == 0) {
+                const int cur = board::model_selected();
+                std::snprintf(l.title, sizeof(l.title), "Board: %s", board::model_display(cur));
+                std::snprintf(l.hint, sizeof(l.hint), "A open / toggle");
+                for (int g = 0; g < board::group_count(); ++g)
+                    if (Item* it = add(l, Kind::board_group, g, -1, "%s  >", board::group_name(g)))
+                        it->cur = g == board::model_group(cur);
+                // 2026-12-09 (user): the "Dropped board stays" row was removed: always on (ini board_in_hand_rule=1)
+            } else {
+                std::snprintf(l.title, sizeof(l.title), "Boards > %s", board::group_name(s.board_group));
+                std::snprintf(l.hint, sizeof(l.hint), "A pick   B back");
+                for (int i = 0; i < board::model_count(); ++i)
+                    if (board::model_group(i) == s.board_group)
+                        if (Item* it = add(l, Kind::board_model, i, -1, "%s", board::model_display(i)))
+                            it->cur = i == board::model_selected();
+            }
+            break;
+        case kTeleport:
+            std::snprintf(l.title, sizeof(l.title), "Teleport");
+            std::snprintf(l.hint, sizeof(l.hint), "A go (stops skating first)");
+            add(l, Kind::park, 0, -1, "Skate park");
+            break;
+        case kRamps:
+            if (!ramps::enabled()) {
+                std::snprintf(l.title, sizeof(l.title), "Ramps");
+                if (Item* it = add(l, Kind::none, 0, -1, "Ramps are off (ini ramps=0)")) it->dim = true;
+            } else if (level == 0) {
+                std::snprintf(l.title, sizeof(l.title), "Ramps (%d placed)", ramps::placed_count());
+                std::snprintf(l.hint, sizeof(l.hint), "A do");
+                if (forge::enabled()) add(l, Kind::forge_open, 0, -1, "Edit park (free camera)  >");  // 2026-12-09 forge
+                add(l, Kind::ramp_models, 0, -1, "Model: %s  >", ramps::model_display(ramps::model_selected()));
+                for (ramps::Op op : {ramps::Op::place, ramps::Op::rotate, ramps::Op::remove})
+                    add(l, Kind::ramp_op, static_cast<int>(op), -1, "%s", op_name(static_cast<int>(op)));
+                add(l, Kind::ramp_op, static_cast<int>(ramps::Op::clear), -1, "Clear all (%d placed)", ramps::placed_count());
+            } else {
+                std::snprintf(l.title, sizeof(l.title), "Ramps > Model");
+                std::snprintf(l.hint, sizeof(l.hint), "A pick   B back");
+                // 2026-12-09 forge: one palette category at a time (37 models; at most 12 per category)
+                add(l, Kind::ramp_cat, 0, -1, "Category: %s  (A: next)", ramps::category_name(s.ramp_cat));
+                for (int i = 0; i < ramps::model_count(); ++i)
+                    if (ramps::model_category(i) == s.ramp_cat)
+                        if (Item* it = add(l, Kind::ramp_model, i, -1, "%s", ramps::model_display(i)))
+                            it->cur = i == ramps::model_selected();
+            }
+            break;
+        case kDebug: {
+            if (level == 1) {  // 2026-12-09 cardstyle2: Card position sub-page
+                char pt[64];
+                hud_overlay::pos_format(pt, sizeof(pt));
+                std::snprintf(l.title, sizeof(l.title), "Card position: %.34s", pt);
+                std::snprintf(l.hint, sizeof(l.hint), "A do (hold A on a move to repeat)  B back");
+                const bool sk = hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate;
+                add(l, Kind::pos_mode, 0, -1, "Edit: %s", sk ? "Skate card (board out)" : "Wheel slot (on foot)");
+                add(l, Kind::pos_step, 0, -1, "Step: %s", hud_overlay::pos_coarse() ? "coarse (10 px)" : "fine (1 px)");
+                add(l, Kind::pos_move, 0, -1, "Move left");
+                add(l, Kind::pos_move, 1, -1, "Move right");
+                add(l, Kind::pos_move, 2, -1, "Move up");
+                add(l, Kind::pos_move, 3, -1, "Move down");
+                add(l, Kind::pos_reset, 0, -1, "Reset to default");
+                add(l, Kind::pos_save, 0, -1, "Save to ini");
+                break;
+            }
+            std::snprintf(l.title, sizeof(l.title), "Debug");
+            std::snprintf(l.hint, sizeof(l.hint), "A: toggle / mark aimed");
+            // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
+            // (their code and the VISE Menu pages stay)
+            add(l, Kind::dbg_view, 0, view_on ? 1 : 0, "Show Skate collision");
+            {  // 2026-12-09 debuglegend: one row per view layer; its check box is the layer's colour (legend)
+                // 2026-12-09 (user): world split into pre-generated (light blue) and auto-generated (deep orange)
+                const struct {
+                    int layer;
+                    const char* text;
+                } rows[] = {{cview::kBaked, "Show world (pre-generated)"},
+                            {cview::kAuto, "Show auto-generated"},
+                            {cview::kStatic, "Show static objects"},
+                            {cview::kDynObj, "Show dynamic objects"},
+                            {cview::kRails, "Show rails"},
+                            {cview::kDyn, "Show cars and NPCs"}};
+                for (const auto& r : rows)
+                    if (Item* it = add(l, Kind::dbg_layer, r.layer, cview::layer_on(r.layer) ? 1 : 0, "%s", r.text))
+                        it->swatch = static_cast<int8_t>(cview::legend_colour(r.layer));
+            }
+            add(l, Kind::dbg_auto, 0, autocoll::on() ? 1 : 0, "Use auto collision");  // 2026-12-09 (user)
+            add(l, Kind::dbg_hulk, 0, react::hulk_on() ? 1 : 0, "Hulk");  // 2026-12-09 nativebump
+            // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
+            // aim cursor shows while this page is open, its info rows under the action
+            add(l, Kind::mark_review, 0, -1, "Mark aimed object");
+            char info[3][48] = {};
+            const int ni = aimmark::card_rows(info, 3);
+            for (int i = 0; i < ni; ++i)
+                if (Item* it = add(l, Kind::none, 0, -1, "%s", info[i])) it->dim = true;
+            break;
+        }
+        default: break;
+    }
+}
+
+int& cur_sel() {
+    State& s = S();
+    return s.sel[s.page][s.level[s.page] ? 1 : 0];
+}
+
+// A on a row. Returns the plugin-local action (if any).
+Host activate(const Item& it, bool view_on) {
+    State& s = S();
+    ++s.picks;
+    switch (it.kind) {
+        case Kind::board_group: {
+            s.board_group = it.arg;
+            s.level[kBoards] = 1;
+            int r = 0, hl = 0;
+            for (int i = 0; i < board::model_count(); ++i) {
+                if (board::model_group(i) != it.arg) continue;
+                if (i == board::model_selected()) hl = r;
+                ++r;
+            }
+            s.sel[kBoards][1] = hl;
+            logf(VISE_LOG_INFO, "Boards: open group %d '%s' (%d models)", it.arg, board::group_name(it.arg), r);
+            return Host::none;
+        }
+        case Kind::board_model:
+            logf(VISE_LOG_INFO, "Boards: pick model %d '%s'", it.arg, board::model_id(it.arg));
+            board::select_model(it.arg, "pad menu");  // tick: saved, applied live
+            flash("Board: %s", board::model_display(it.arg));
+            return Host::none;
+        case Kind::board_drop: {
+            const bool on = !board::drop_stays();
+            board::set_drop_stays(on);
+            logf(VISE_LOG_INFO, "Boards: dropped board stays -> %s", on ? "on" : "off (0.9.1: back into the hand)");
+            flash("Dropped board stays %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::park:
+            logf(VISE_LOG_INFO, "Teleport: skate park");
+            flash("Teleport: skate park");
+            return Host::park;
+        case Kind::ramp_models: {
+            s.level[kRamps] = 1;
+            const int cur = ramps::model_selected();  // 2026-12-09 forge: open on its category, its row
+            s.ramp_cat = std::max(ramps::model_category(cur), 0);
+            int r = 1;
+            for (int i = 0; i < ramps::model_count() && i != cur; ++i) r += ramps::model_category(i) == s.ramp_cat;
+            s.sel[kRamps][1] = r;
+            return Host::none;
+        }
+        case Kind::ramp_cat:  // 2026-12-09 forge
+            s.ramp_cat = (s.ramp_cat + 1) % std::max(ramps::category_count(), 1);
+            logf(VISE_LOG_INFO, "Ramps: category %d '%s'", s.ramp_cat, ramps::category_name(s.ramp_cat));
+            return Host::none;
+        case Kind::forge_open:  // 2026-12-09 forge: the editor's tick opens it (it ignores the A / LB still held)
+            logf(VISE_LOG_INFO, "Ramps: Edit park");
+            forge::request_enter("pad card Ramps > Edit park");
+            flash("Park editor");
+            return Host::none;
+        case Kind::ramp_op:
+            logf(VISE_LOG_INFO, "Ramps: %s", op_name(it.arg));
+            ramps::request(static_cast<ramps::Op>(it.arg));
+            flash("Ramps: %s", op_name(it.arg));
+            return Host::none;
+        case Kind::ramp_model:
+            logf(VISE_LOG_INFO, "Ramps: model %d '%s'", it.arg, ramps::model_id(it.arg));
+            ramps::select_model(it.arg);  // saved in ramps.json
+            flash("Ramp model: %s", ramps::model_display(it.arg));
+            s.level[kRamps] = 0;
+            s.sel[kRamps][0] = 0;
+            return Host::none;
+        case Kind::mark_review:
+            logf(VISE_LOG_INFO, "Review: mark aimed object (rails\\review.json + solid: cache\\bounds\\marked.tsv)");
+            orails::request_mark();   // atomic; object_rails tick captures the camera ray hit
+            aimmark::request_mark();  // 2026-12-09 dynobj: atomic; aim_mark tick marks the model as solid
+            flash("Marked: rail review + solid (see the log)");
+            return Host::none;
+        case Kind::dbg_view:
+            logf(VISE_LOG_INFO, "Debug: Show Skate collision -> %s", view_on ? "off" : "on");
+            flash("Skate collision view %s", view_on ? "off" : "on");
+            return Host::view_toggle;
+        case Kind::dbg_layer: {
+            const bool on = !cview::layer_on(it.arg);
+            cview::menu_layer_toggle(reinterpret_cast<void*>(static_cast<uintptr_t>(it.arg)), on ? 1 : 0);
+            logf(VISE_LOG_INFO, "Debug: view layer %s -> %s", cview::layer_label(it.arg), on ? "on" : "off");
+            flash("%s %s",
+                  it.arg == cview::kRails    ? "Rails"
+                  : it.arg == cview::kStatic ? "Static objects"
+                  : it.arg == cview::kDynObj ? "Dynamic objects"
+                                             : "Cars and NPCs",
+                  on ? "shown" : "hidden");
+            // the layers draw inside the collision view: showing one with the view off turns the view on
+            return on && !view_on ? Host::view_toggle : Host::none;
+        }
+        case Kind::dbg_world: {  // 2026-12-09 debuglegend: baked + auto-generated together
+            const bool on = !(cview::layer_on(cview::kBaked) || cview::layer_on(cview::kAuto));
+            for (int L : {static_cast<int>(cview::kBaked), static_cast<int>(cview::kAuto)})
+                cview::menu_layer_toggle(reinterpret_cast<void*>(static_cast<uintptr_t>(L)), on ? 1 : 0);
+            logf(VISE_LOG_INFO, "Debug: view layers baked + auto-generated (world) -> %s", on ? "on" : "off");
+            flash("World %s", on ? "shown" : "hidden");
+            return on && !view_on ? Host::view_toggle : Host::none;
+        }
+        case Kind::dbg_auto: {  // 2026-12-09 (user): atomic only; the next host-world push leaves the live parts out
+            const bool on = !autocoll::on();
+            autocoll::set(on);
+            logf(VISE_LOG_INFO, "Debug: auto collision (live ground + walls) -> %s", on ? "on" : "off");
+            flash("Auto collision %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_hulk: {  // 2026-12-09 nativebump: atomic + env var only; reactions' tick acts
+            const bool on = !react::hulk_on();
+            react::set_hulk(on);
+            logf(VISE_LOG_INFO, "Debug: Hulk -> %s", on ? "on" : "off");
+            flash("Hulk %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_wcache: {
+            const bool on = !wcache::enabled();
+            wcache::set_enabled(on);
+            logf(VISE_LOG_INFO, "Debug: World cache exact map collision -> %s", on ? "on" : "off");
+            flash("World cache %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_bw_skel:
+        case Kind::dbg_bw_frame: {
+            const bool frame = it.kind == Kind::dbg_bw_frame;
+            if (bonewatch::armed_or_pending()) {
+                flash("Bone watch already running");
+                return Host::none;
+            }
+            if (frame) bonewatch::menu_toggle_frame(nullptr, 1);
+            else bonewatch::menu_toggle(nullptr, 1);
+            logf(VISE_LOG_INFO, "Debug: bone watch (%s) requested", frame ? "anim frame" : "skeleton");
+            flash("Bone watch (%s): runs while skating", frame ? "frame" : "skeleton");
+            return Host::none;
+        }
+        case Kind::dbg_cap_inject: {
+            const bool on = !garments::cap_inject_on();
+            garments::menu_cap_inject_toggle(nullptr, on ? 1 : 0);
+            logf(VISE_LOG_INFO, "Debug: Clothes fix (garm_cap_inject) -> %s", on ? "on" : "off");
+            flash("Clothes fix %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_frag_reapply: {
+            const bool on = !garments::frag_reapply_on();
+            garments::menu_frag_reapply_toggle(nullptr, on ? 1 : 0);
+            logf(VISE_LOG_INFO, "Debug: garments frag re-apply -> %s", on ? "on" : "off");
+            flash("Frag re-apply %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_ovr_rel: {
+            const bool on = !garments::ovr_bind_on();
+            garments::menu_ovr_bind_toggle(nullptr, on ? 1 : 0);
+            logf(VISE_LOG_INFO, "Debug: garments bind-relative (ovr_rel) -> %s", on ? "on" : "off");
+            flash("ovr_rel %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_clone: {
+            const bool on = !garments::clone_fix_on();
+            garments::menu_clone_toggle(nullptr, on ? 1 : 0);
+            logf(VISE_LOG_INFO, "Debug: clothes fix render copy (garm_clone) -> %s", on ? "on" : "off");
+            flash("Render copy fix %s", on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_probe_part: {
+            const int pp = garments::probe_cycle();
+            if (pp < 0) flash("Probe off");
+            else if (pp == 99) flash("Probe: all bones lifted");
+            else flash("Probe: part %d lifted", pp);
+            return Host::none;
+        }
+        case Kind::dbg_probe_target: {
+            garments::probe_target_toggle();
+            flash("Probe target: %s", garments::probe_target_copy() ? "render copy" : "S");
+            return Host::none;
+        }
+        case Kind::pos_open:
+            s.level[kDebug] = 1;
+            s.sel[kDebug][1] = 2;  // "Move left"
+            logf(VISE_LOG_INFO, "Debug: Card position opened");
+            return Host::none;
+        case Kind::pos_mode:
+            hud_overlay::pos_set_edit_mode(hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate ? hud_overlay::kModeWheel
+                                                                                                   : hud_overlay::kModeSkate);
+            flash("Editing the %s", hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate ? "skate card" : "wheel slot");
+            return Host::none;
+        case Kind::pos_step:
+            hud_overlay::pos_set_coarse(!hud_overlay::pos_coarse());
+            return Host::none;
+        case Kind::pos_move: {
+            static const int kDx[4] = {-1, 1, 0, 0}, kDy[4] = {0, 0, -1, 1};
+            hud_overlay::pos_nudge(kDx[it.arg & 3], kDy[it.arg & 3]);
+            return Host::none;
+        }
+        case Kind::pos_reset: {
+            hud_overlay::pos_reset();
+            char pt[64];
+            hud_overlay::pos_format(pt, sizeof(pt));
+            logf(VISE_LOG_INFO, "Card position: reset -> %s", pt);
+            flash("Reset (not saved yet)");
+            return Host::none;
+        }
+        case Kind::pos_save: {
+            const bool ok = hud_overlay::pos_save();
+            flash(ok ? "Saved to vise-skate.ini" : "Save FAILED (see the log)");
+            return Host::none;
+        }
+        case Kind::none: break;
+    }
+    return Host::none;
+}
+
+void reset_pages() {
+    State& s = S();
+    s.page = kMarker;
+    for (int& l : s.level) l = 0;
+}
+
+}  // namespace
+
+void init(const vise_host_api_v1* host, const std::wstring& ini) {
+    State& s = S();
+    s.host = host;
+    s.on = ini_num(ini, L"pad_menu", 1) != 0;
+    const std::string gate = ini_str(ini, L"pad_menu_gate", L"lb");
+    s.gate_on_foot = gate != "lb_riding";
+    s.page_reset = ini_num(ini, L"pad_menu_page_reset", 0) != 0;
+    s.vise_pages = ini_num(ini, L"pad_menu_vise_pages", 1) != 0;
+    s.start_left = ini_str(ini, L"pad_menu_start_dpad", L"left") != "right";
+    logf(VISE_LOG_INFO, "settings: pad_menu_start_dpad=%s: LB + d-pad %s = start / stop skating, LB + d-pad %s = next "
+                        "card page (or the skate list menu without the card)",
+         s.start_left ? "left" : "right", s.start_left ? "left" : "right", s.start_left ? "right" : "left");
+    logf(VISE_LOG_INFO, "settings: pad_menu=%d pad_menu_gate=%s (%s) pad_menu_page_reset=%d pad_menu_vise_pages=%d; %d "
+                        "pages; needs legend=overlay (borderless / windowed)",
+         s.on ? 1 : 0, s.gate_on_foot ? "lb" : "lb_riding",
+         s.gate_on_foot ? "LB held: riding or on foot" : "LB held while riding only", s.page_reset ? 1 : 0,
+         s.vise_pages ? 1 : 0, static_cast<int>(kPageCount));
+}
+
+bool configured() { return S().on; }
+bool vise_pages() { return S().vise_pages; }
+
+bool start_left() { return S().start_left; }
+
+bool takes_next() {
+    const State& s = S();
+    return s.on && overlay_ok() && !skate_ui::menu_open() && (s.gate_on_foot || s.last_riding);
+}
+
+void request_next_page() { S().next_req = true; }
+
+bool review_open() { return S().active && S().page == kDebug && S().level[kDebug] == 0; }  // aim cursor (Debug)
+
+TickOut tick(const TickIn& in) {
+    State& s = S();
+    TickOut out;
+    const ULONGLONG now = GetTickCount64();
+    const uint16_t b = in.buttons, rise = static_cast<uint16_t>(b & ~s.prev);
+    s.prev = b;
+    s.masked &= b;  // a masked button is Skate's again once released (even after LB went up)
+    s.last_riding = in.riding;
+    const bool lb = (b & kXLShoulder) != 0;
+    const bool next = s.next_req;
+    s.next_req = false;
+    // 2026-12-09 cardstyle2: board out (skating / activating / bail handoff) too; on foot only without wheel mode (the
+    // wheel slot is not a card)
+    const bool active = s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
+                        (in.riding || in.board_out ||
+                         (s.gate_on_foot && in.on_foot_ok && !hud_overlay::wheel_mode_on()));
+    if (active != s.active) {
+        if (s.shows < 200) {
+            ++s.shows;
+            logf(VISE_LOG_INFO, "card %s (page %d '%s', %s)", active ? "shown" : "hidden", s.page + 1, kPageName[s.page],
+                 in.riding ? "riding" : "on foot");
+        }
+        s.active = active;
+    }
+    if (!lb && s.page_reset) reset_pages();
+    if (!active) {
+        s.rep_bit = 0;
+        if (next) logf(VISE_LOG_INFO, "next-page chord: card not up (on foot / player not free / paused / menu open), ignored");
+        out.mask = s.masked;
+        return out;
+    }
+    out.active = true;
+    if (next) {
+        s.page = (s.page + 1) % kPageCount;
+        s.rep_bit = 0;
+        logf(VISE_LOG_INFO, "LB + %s -> page %d/%d '%s'", s.start_left ? "right" : "left", s.page + 1,
+             static_cast<int>(kPageCount), kPageName[s.page]);
+    }
+    out.marker_page = s.page == kMarker;
+    if (!out.marker_page) {
+        s.masked |= static_cast<uint16_t>((rise & kNav) | (b & (kXDpadUp | kXDpadDown)));
+        out.suppress_game = !in.riding;
+        build(s.list, s.page, s.level[s.page], in.view_on);
+        int& sel = cur_sel();
+        const int n = s.list.n;
+        // up / down: the press edge, then auto-repeat while held
+        int move = 0;
+        for (uint16_t bit : {kXDpadUp, kXDpadDown}) {
+            if (rise & bit) {
+                move = bit == kXDpadUp ? -1 : 1;
+                s.rep_bit = bit;
+                s.rep_next = now + kRepeatDelayMs;
+            }
+        }
+        if (!move && s.rep_bit && (b & s.rep_bit) && now >= s.rep_next) {
+            move = s.rep_bit == kXDpadUp ? -1 : 1;
+            s.rep_next = now + kRepeatMs;
+        }
+        if (s.rep_bit && !(b & s.rep_bit)) s.rep_bit = 0;
+        if (n > 0) sel = ((sel + move) % n + n) % n;
+        else sel = 0;
+        // 2026-12-09 cardstyle2: A held on a Card position move row repeats (400 ms, then every 50 ms)
+        bool a_fire = (rise & kXA) != 0;
+        if (a_fire) s.a_rep_next = now + kRepeatDelayMs;
+        else if ((b & kXA) && n > 0 && s.list.items[sel].kind == Kind::pos_move && now >= s.a_rep_next)
+            a_fire = true, s.a_rep_next = now + 50;
+        if (a_fire && n > 0) {
+            const Item it = s.list.items[sel];
+            out.host = activate(it, in.view_on);
+            build(s.list, s.page, s.level[s.page], in.view_on);  // a sub-list opened / a state changed
+            int& sel2 = cur_sel();
+            sel2 = s.list.n > 0 ? std::clamp(sel2, 0, s.list.n - 1) : 0;
+        } else if ((rise & kXB) && s.level[s.page] > 0) {
+            s.level[s.page] = 0;
+            logf(VISE_LOG_INFO, "B: back to '%s'", kPageName[s.page]);
+            build(s.list, s.page, 0, in.view_on);
+        }
+    }
+    out.mask = s.masked;
+    return out;
+}
+
+// 2026-12-09 preview: the thumbnail key for the card's slot (hud_overlay draws "board:<id>" / "ramp:<id>"): Boards = the
+// highlighted model (group rows and the other rows: the current board); Ramps = the highlighted model of its model list
+// (the other rows: the selected model); other pages: none (the skateboard icon).
+static void preview_key(int page, const List& l, int sel, char* out, size_t n) {
+    out[0] = 0;
+    const Item* it = sel >= 0 && sel < l.n ? &l.items[sel] : nullptr;
+    if (page == kBoards) {
+        const int m = it && it->kind == Kind::board_model ? it->arg : board::model_selected();
+        if (m >= 0 && m < board::model_count()) std::snprintf(out, n, "board:%s", board::model_id(m));
+    } else if (page == kRamps && ramps::enabled()) {
+        const int m = it && it->kind == Kind::ramp_model ? it->arg : ramps::model_selected();
+        if (m >= 0 && m < ramps::model_count()) std::snprintf(out, n, "ramp:%s", ramps::model_id(m));
+    }
+}
+
+void legend(hud_overlay::LegendIn& li) {
+    State& s = S();
+    hud_overlay::LegendIn::Card& c = li.card;
+    c = hud_overlay::LegendIn::Card{};
+    if (!s.active) return;
+    c.on = true;
+    c.page = s.page;
+    c.npages = kPageCount;
+    for (int i = 0; i < kPageCount && i < static_cast<int>(std::size(c.tabs)); ++i)
+        std::snprintf(c.tabs[i], sizeof(c.tabs[i]), "%s", kPageName[i]);
+    std::snprintf(c.left_text, sizeof(c.left_text), "Next page: %s", kPageName[(s.page + 1) % kPageCount]);
+    c.list = s.page != kMarker;
+    if (!c.list) return;
+    const List& l = s.list;
+    const int sel = l.n > 0 ? std::clamp(cur_sel(), 0, l.n - 1) : -1;
+    preview_key(s.page, l, sel, c.preview, sizeof(c.preview));  // 2026-12-09 preview
+    c.pos_page = s.page == kDebug && s.level[kDebug] == 1;  // 2026-12-09 cardstyle2
+    if (c.pos_page && sel >= 0) std::snprintf(c.pos_sel, sizeof(c.pos_sel), "%s", l.items[sel].text);
+    const int vis = std::min<int>({kVisible, l.n, static_cast<int>(std::size(c.rows))});
+    const int top = l.n > vis ? std::clamp(sel - vis / 2, 0, l.n - vis) : 0;
+    if (l.n > vis) std::snprintf(c.title, sizeof(c.title), "%.36s  %d/%d", l.title, sel + 1, l.n);
+    else std::snprintf(c.title, sizeof(c.title), "%s", l.title);
+    for (int i = 0; i < vis; ++i) {
+        const Item& it = l.items[top + i];
+        hud_overlay::LegendIn::CardRow& r = c.rows[c.nrows++];
+        std::snprintf(r.text, sizeof(r.text), "%s", it.text);
+        r.check = it.check;
+        r.dim = it.dim;
+        r.swatch = it.swatch;  // 2026-12-09 debuglegend
+        r.cur = it.cur;
+        if (top + i == sel) c.sel = i;
+    }
+    if (GetTickCount64() < s.flash_until) std::snprintf(c.hint, sizeof(c.hint), "%s", s.flash);
+    else std::snprintf(c.hint, sizeof(c.hint), "%s", l.hint);
+}
+
+void shutdown() { logf(VISE_LOG_INFO, "shutdown: %u picks", S().picks); }
+
+}  // namespace pad_menu
