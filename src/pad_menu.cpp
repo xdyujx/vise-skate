@@ -40,8 +40,8 @@ constexpr uint16_t kXDpadUp = 0x0001, kXDpadDown = 0x0002, kXLShoulder = 0x0100,
 constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // list pages: hidden from Skate / quick menu
 
 // 2026-12-09 (user): Review merged into Debug ("Mark aimed object" is Debug's last row)
-enum Page : int { kMarker = 0, kBoards, kTeleport, kRamps, kDebug, kPageCount };
-constexpr const char* kPageName[kPageCount] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
+enum Page : int { kMarker = 0, kBoards, kTeleport, kRamps, kSettings, kDebug, kPageCount };
+constexpr const char* kPageName[kPageCount] = {"Marker", "Boards", "Teleport", "Ramps", "Settings", "Debug"};
 
 constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 18
 constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the selection)
@@ -249,6 +249,14 @@ void build(List& l, int page, int level, bool view_on) {
                             it->cur = i == ramps::model_selected();
             }
             break;
+        case kSettings:  // 2026-12-10 (user): camera + collision settings, out of Debug (live, not saved)
+            std::snprintf(l.title, sizeof(l.title), "Settings");
+            std::snprintf(l.hint, sizeof(l.hint), "A: change");
+            add(l, Kind::cam_type, 0, -1, "Camera: %s", camera::g_type.load() ? "High" : "Low");
+            add(l, Kind::dbg_coll, diagcoll::kBody, -1, "Skater body collision: %s",  // A: Auto -> On -> Off
+                diagcoll::body_mode_name(diagcoll::g_body.load()));
+            add(l, Kind::dbg_coll, diagcoll::kDeck, diagcoll::on(diagcoll::kDeck) ? 1 : 0, "Board deck collision");
+            break;
         case kDebug: {
             if (level == 1) {  // 2026-12-09 cardstyle2: Card position sub-page
                 char pt[64];
@@ -270,10 +278,7 @@ void build(List& l, int page, int level, bool view_on) {
             std::snprintf(l.hint, sizeof(l.hint), "A: toggle / mark aimed");
             // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
             // (their code and the VISE Menu pages stay)
-            // 2026-12-10 (user): first row, A cycles Auto -> On -> Off (diagcoll::g_body)
-            add(l, Kind::dbg_coll, diagcoll::kBody, -1, "Skater body collision: %s",
-                diagcoll::body_mode_name(diagcoll::g_body.load()));
-            add(l, Kind::cam_type, 0, -1, "Camera: %s", camera::g_type.load() ? "High" : "Low");
+            // 2026-12-10 (user): camera, skater body and board deck collision moved to the Settings page
             add(l, Kind::dbg_view, 0, view_on ? 1 : 0, "Show Skate collision");
             {  // 2026-12-09 debuglegend: one row per view layer; its check box is the layer's colour (legend)
                 // 2026-12-09 (user): world split into pre-generated (light blue) and auto-generated (deep orange)
@@ -296,7 +301,6 @@ void build(List& l, int page, int level, bool view_on) {
             add(l, Kind::dbg_auto, 0, autocoll::on() ? 1 : 0, "Use auto collision");  // 2026-12-09 (user)
             // 2026-12-09 (user): which collider catches on ramps / ledges (live, not saved)
             add(l, Kind::dbg_coll, diagcoll::kPed, diagcoll::on(diagcoll::kPed) ? 1 : 0, "GTA ped collision while skating");
-            add(l, Kind::dbg_coll, diagcoll::kDeck, diagcoll::on(diagcoll::kDeck) ? 1 : 0, "Board deck collision");
             add(l, Kind::dbg_hulk, 0, react::hulk_on() ? 1 : 0, "Hulk");  // 2026-12-09 nativebump
             // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
             // aim cursor shows while this page is open, its info rows under the action
