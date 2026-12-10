@@ -270,7 +270,7 @@ struct Config {
     int goto_hold_ms = 1200;  // 2026-12-09: synthetic LB + up hold fed to the runtime on a tap (go to marker)
     std::wstring runtime_dll, data_root, world_cache, runtime_log;
     uint32_t presentation_flags = 1;
-    int gun_damage = 40, gun_interval_ms = 160;  // 2026-12-10 (user): gun mode script shots
+    int gun_damage = 40, gun_interval_ms = 160, gun_reload_ms = 1500;  // 2026-12-10 (user): gun mode script shots
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -352,6 +352,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     camera::g_goofy.store((c.presentation_flags >> 3) & 1);  // the runtime's first stance (create flag bit 3)
     c.gun_damage = std::clamp(static_cast<int>(ini_num(path, "gun_damage", 40)), 1, 1000);
     c.gun_interval_ms = std::clamp(static_cast<int>(ini_num(path, "gun_interval_ms", 160)), 30, 2000);
+    c.gun_reload_ms = std::clamp(static_cast<int>(ini_num(path, "gun_reload_ms", 1500)), 0, 10000);
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3653,11 +3654,30 @@ constexpr uint64_t HELD_WEAPON = 0xA8FED2547BDA3A0Full;    // _GET_PED_CURRENT_H
 constexpr uint64_t WEAPON_ENTITY = 0x650F4A03C4C6F56Cull;  // GET_CURRENT_PED_WEAPON_ENTITY_INDEX h, i32 -> h [vrf]
 constexpr uint64_t SHOOT_BULLET = 0x389F90D37989AB34ull;   // SHOOT_SINGLE_BULLET_BETWEEN_COORDS [vrf, scr]
 constexpr uint64_t CAM_COORD = 0x13D4BE90ACAD1FDAull, CAM_ROT = 0x7A22D9359FD97A42ull;  // GET_FINAL_RENDERED_CAM_*
+constexpr uint64_t MAX_AMMO_IN_CLIP = 0x15769D055C723003ull;  // GET_MAX_AMMO_IN_CLIP h, u32 -> i32 [vrf]
 constexpr uint32_t kUnarmed = 0x5595784Fu;  // the scripts' unarmed literal
 bool aiming = false;
 uint32_t weapon = 0;
 ULONGLONG next_shot = 0;
 uint32_t shots = 0;
+// 2026-12-10 (user): B reloads. Our own magazine (the weapon's clip size); the ped's real ammo is never touched
+// (no hash-based clip natives in 1.0.2.1; SET_AMMO_IN_CLIP takes a GUID: a hash crashes).
+uint32_t clip_weapon = 0;
+int clip = 0, clip_max = 0;
+ULONGLONG reload_until = 0;
+bool reloading() { return reload_until && GetTickCount64() < reload_until; }
+
+void load_clip(const vise::NativeHandle& ped) {
+    if (weapon == clip_weapon) return;
+    vise::NativeCall c;
+    c.push_handle(ped);
+    c.push_u32(weapon);
+    const int n = nat(MAX_AMMO_IN_CLIP, c, "GET_MAX_AMMO_IN_CLIP") ? c.return_i32(0) : 0;
+    clip_max = n > 0 && n < 1000 ? n : 12;
+    clip = clip_max;
+    clip_weapon = weapon;
+    LOGI("gun: weapon 0x%08X, clip %d (GET_MAX_AMMO_IN_CLIP -> %d)", weapon, clip_max, n);
+}
 
 void set_aim(bool on, const char* why) {
     if (aiming == on) return;
@@ -3710,7 +3730,22 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
     if (on != was_on) LOGI("gun mode %s", on ? "ON (RB aim, RB + RT fire)" : "off");
     was_on = on;
     if (!on || !riding) return set_aim(false, !on ? "gun mode off" : "not riding");
-    run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~kXRShoulder);  // no GrabWorld in gun mode
+    run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~(kXRShoulder | kXB));  // no GrabWorld / brake
+    const ULONGLONG t = GetTickCount64();
+    if (reload_until && t >= reload_until) {
+        reload_until = 0;
+        clip = clip_max;
+        LOGI("gun: reloaded (%d)", clip);
+    }
+    {  // B (without LB: LB + B toggles gun mode) = reload
+        static bool prev_b = false;
+        const bool b = (pad.buttons & kXB) && !(pad.buttons & kXLShoulder);
+        if (b && !prev_b && clip_weapon && !reload_until && clip < clip_max) {
+            reload_until = t + static_cast<ULONGLONG>(g->cfg.gun_reload_ms);
+            LOGI("gun: reload (%d of %d left, %d ms)", clip, clip_max, g->cfg.gun_reload_ms);
+        }
+        prev_b = b;
+    }
     const bool rb = (pad.buttons & kXRShoulder) != 0;
     if (rb && !aiming) {
         vise::NativeCall w;
@@ -3725,13 +3760,20 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
             return;
         }
     }
+    if (rb && !aiming) load_clip(player_ped());
     set_aim(rb, rb ? "RB held" : "RB released");
     if (!aiming) return;
     run_pad.right_trigger = 0;  // RT fires, no grab
     run_pad.right_x = run_pad.right_y = 0;  // right stick turns GTA's camera, no tricks
     const ULONGLONG now = GetTickCount64();
-    if (pad.right_trigger > 128 && now >= next_shot) {
+    if (pad.right_trigger > 128 && now >= next_shot && !reloading()) {
         next_shot = now + static_cast<ULONGLONG>(g->cfg.gun_interval_ms);
+        if (clip <= 0) {
+            static ULONGLONG next_hint = 0;
+            if (now >= next_hint) next_hint = now + 3000, LOGI("gun: clip empty: press B to reload");
+            return;
+        }
+        --clip;
         fire(player_ped());
     }
 }
@@ -3787,7 +3829,7 @@ void view_compose_local() {
 void view_tick(const vise::NativeHandle& pp) {
     const bool full = g_view_on.load() || bake_tool::wants_view() || rails::wants_view();  // aim / bake / rails editor
     // 2026-12-09 dynobj: the Review page's aim cursor alone shows only the tool lines (no collision triangles)
-    const bool aim_only = !full && aimmark::wants_view();
+    const bool aim_only = !full && (aimmark::wants_view() || gun::aiming);  // 2026-12-10: gun crosshair
     const bool on = full || aim_only;
     const ULONGLONG now = GetTickCount64();
     if (on && aim_only != g_aim_only) {  // full <-> aim only: drop the triangle copy (set_active(false) frees it)
@@ -3943,6 +3985,14 @@ void view_tick(const vise::NativeHandle& pp) {
                 aimmark::view_lines([&](const float a[3], const float b[3], uint8_t col) { add(a, b, col, 0, cview::kTool); });
                 aimmark::view_screen(scr);
                 bake_tool::view_screen(scr);
+                if (gun::aiming) {  // 2026-12-10 (user): crosshair at the screen centre (shots aim there); gap = reloading
+                    const float a = 0.012f, b = gun::reloading() ? 0.03f : 0.035f, w = 0.004f;
+                    scr.push_back({-b, 0.0f, -a, 0.0f, 10, 1});
+                    scr.push_back({a, 0.0f, b, 0.0f, 10, 1});
+                    scr.push_back({0.0f, -b, 0.0f, -a, 10, 1});
+                    scr.push_back({0.0f, a, 0.0f, b, 10, 1});
+                    if (!gun::reloading()) scr.push_back({-w, 0.0f, w, 0.0f, 10, 1});  // centre dot
+                }
                 cview::FrameIn f;
                 f.cam[0] = cp.x, f.cam[1] = cp.y, f.cam[2] = cp.z;
                 f.rot[0] = rot.x, f.rot[1] = rot.y, f.rot[2] = rot.z;

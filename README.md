@@ -31,6 +31,7 @@ Everything starts from **LB** (left bumper), the button that opens GTA's weapon 
 | Riding: **LB** + **L3** / **R3** | Camera low or high / regular or goofy stance |
 | Riding: **LB** + **B** | Gun mode on / off (equip a gun on foot first) |
 | Gun mode: hold **RB**, pull **RT** | Aim through GTA's camera, fire |
+| Gun mode: **B** | Reload |
 
 Riding itself uses Skate 3's controls (flick-it tricks on the right stick, push with A, grab with the triggers). Every
 setting is in VISE Menu > Skate, and in `vise-skate.ini`.
