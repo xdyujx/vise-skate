@@ -3002,17 +3002,25 @@ void skate_tick(const SvPad& pad, float dt) {
         // 2026-12-10 gun aim: the ped root turns toward the aim (pose bones stay world-true: they are built against
         // the ped's matrix), so a 360 under aim no longer twists GTA's aim pose through 180
         // 2026-12-10 (user: the minimap arrow did not match the body, so the hand-off to GTA turned): riding = the board's
-        // nose (runtime board_rotation, long axis q*(0,-1,0)); walking (Biped / off the board) = Skate's pelvis facing.
+        // nose (runtime board_rotation, q*(0,1,0)); walking (Biped / off the board) = Skate's pelvis facing.
         // The pose is world-true, so only the ped root (minimap, GTA's hand-off) changes. ini ped_heading_body=0: as 0.9.
         float base = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad);
         if (g->cfg.ped_heading_from_body) {
             const bool walking = life_off_board() || std::strncmp(o.state_utf8, "Biped", 5) == 0;
             float body = 0.0f;
             if (walking) {
-                if (pose::body_heading(body)) base = body;
+                const bool ok = pose::body_heading(body);
+                if (ok) base = body;
+                static ULONGLONG next_walk_log = 0;  // 2026-12-10: the walking arrow did not turn: what feeds it
+                if (GetTickCount64() >= next_walk_log) {
+                    next_walk_log = GetTickCount64() + 1000;
+                    LOGI("ped facing (walking, state %s): pelvis %s %.1f deg, Skate heading+180 %.1f deg -> %.1f deg", o.state_utf8,
+                         ok ? "ok" : "STALE", body * kRadToDeg, wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad) * kRadToDeg,
+                         base * kRadToDeg);
+                }
             } else {
                 const SvQuat& q = o.board_rotation;
-                const float v[3] = {0.0f, -1.0f, 0.0f};
+                const float v[3] = {0.0f, 1.0f, 0.0f};  // the nose: -Y pointed the minimap arrow backwards (user 2026-12-10)
                 // q * v * conj(q), q = (x, y, z, w)
                 const float tx = 2.0f * (q.y * v[2] - q.z * v[1]), ty = 2.0f * (q.z * v[0] - q.x * v[2]),
                             tz = 2.0f * (q.x * v[1] - q.y * v[0]);

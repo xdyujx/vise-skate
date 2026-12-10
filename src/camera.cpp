@@ -55,6 +55,7 @@ constexpr uint64_t CLEAR_TIMECYCLE_MODIFIER = 0x29CB6E04F1C0B50Dull;         // 
 constexpr uint64_t CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH = 0x19A22EB794602C16ull;
 constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77ull;       // -> h
 constexpr uint64_t GET_ENTITY_HEADING = 0x91D0AAF83DCF226Aull;  // h -> f32 radians
+constexpr uint64_t GET_FINAL_RENDERED_CAM_ROT = 0x7A22D9359FD97A42ull;  // i32 order -> v3 radians (x pitch, z yaw)
 }  // namespace nh
 
 constexpr uint32_t kCamDefaultScripted = 0x019286A9u;  // joaat("DEFAULT_SCRIPTED_CAMERA")
@@ -75,6 +76,8 @@ struct Cfg {
     float ground_clearance = 0.4f;
     float blend = 0.5f;
     int ease_ms = 500;
+    bool match = true;          // 2026-12-10: ride starts with GTA's camera direction (camera_match_gta)
+    float match_ease_s = 0.8f;  // time constant of the ease back behind the skater once moving (camera_match_ease_s)
     bool sync_gameplay = true;  // 2026-12-09 gameplay-cam sync
     int sync_ms = 100;
 };
@@ -113,6 +116,8 @@ struct State {
     // (not every 500 ms through reassert) and rendered only once it exists and has its first pose.
     bool render_on = false;   // SET_CAM_ACTIVE + RENDER_SCRIPT_CAMS(1) done for s.cam
     bool eased = false;       // this ride's first render (with the ini ease) done
+    float match_off = 0.0f;   // 2026-12-10: orbit offset (rad) so the ride starts looking where GTA's camera did
+    bool match_moving = false; // the skater moved since: the offset eases out
     uint32_t create_fails = 0;
     ULONGLONG fail_t0 = 0, next_try = 0;
     // 2026-12-09 lifecycle: last ride's camera, deactivated + destroyed once the ease back to GTA's camera is done;
@@ -849,6 +854,8 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.ground_clearance = num(ini, L"camera_ground_clearance", 0.4, 0, 3);
     c.blend = num(ini, L"camera_blend", 0.5, 0, 5);
     c.ease_ms = static_cast<int>(num(ini, L"camera_ease_ms", 500, 0, 5000));
+    c.match = num(ini, L"camera_match_gta", 1, 0, 1) != 0.0f;
+    c.match_ease_s = num(ini, L"camera_match_ease_s", 0.8, 0.05, 10.0);
     c.sync_gameplay = num(ini, L"camera_sync_gameplay", 1, 0, 1) != 0;
     c.sync_ms = static_cast<int>(num(ini, L"camera_sync_ms", 100, 0, 2000));
     s.vmode = static_cast<int>(num(ini, L"cam_vignette_fix", 1, 0, kVCount - 1));
@@ -926,6 +933,31 @@ void update(const SvOutput& o) {
         p.pitch = s.from.pitch + wrap(p.pitch - s.from.pitch) * a;
         p.yaw = wrap(s.from.yaw + wrap(p.yaw - s.from.yaw) * a);
         p.fov = s.from.fov + (p.fov - s.from.fov) * a;
+    }
+    // 2026-12-10 (user): GTA -> Skate keeps GTA's camera direction. At the ride's first render the camera orbits the
+    // skater by (GTA camera yaw - Skate camera yaw); held while the skater stands, then eased out (camera_match_ease_s)
+    // once they move, so it settles behind the skater as Skate 3 places it.
+    if (s.cfg.match && !s.eased && !s.render_on && !yield && std::isfinite(p.yaw)) {
+        vise::NativeCall c;
+        c.push_i32(2);
+        if (nat(nh::GET_FINAL_RENDERED_CAM_ROT, c, "GET_FINAL_RENDERED_CAM_ROT")) {
+            s.match_off = wrap(c.return_vec3(0).z - p.yaw);
+            s.match_moving = false;
+            CLOGI("ride start: camera turned %.1f deg to GTA's view (eases out once the skater moves)", s.match_off / kDeg);
+        }
+    }
+    if (s.match_off != 0.0f) {
+        const float sp = std::sqrt(o.velocity.x * o.velocity.x + o.velocity.y * o.velocity.y);
+        if (sp > 1.0f) s.match_moving = true;
+        if (s.match_moving) {
+            const float k = std::clamp(dt / std::max(s.cfg.match_ease_s, 0.05f), 0.0f, 1.0f);
+            s.match_off = std::fabs(s.match_off) < 0.002f ? 0.0f : s.match_off * (1.0f - k);
+        }
+        const float cx = o.skater_position.x, cy = o.skater_position.y;
+        const float dx = p.x - cx, dy = p.y - cy, cs = std::cos(s.match_off), sn = std::sin(s.match_off);
+        p.x = cx + dx * cs - dy * sn;  // orbit about the skater (CCW, like GTA headings)
+        p.y = cy + dx * sn + dy * cs;
+        p.yaw = wrap(p.yaw + s.match_off);
     }
     if (!(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) && std::isfinite(p.pitch) &&
           std::isfinite(p.yaw) && std::isfinite(p.fov)))
@@ -1010,6 +1042,7 @@ void off(const char* why) {
     const bool was_rendering = s.render_on;
     s.render_on = false;
     s.eased = false;
+    s.match_off = 0.0f;
     s.next_try = 0;
     if (s.create_fails) {
         CLOGW("off (%s): no script camera was ever created this ride (%u CREATE_CAMERA tries returned -1)", why,
