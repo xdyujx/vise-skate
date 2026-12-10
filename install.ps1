@@ -14,7 +14,10 @@
 #   plugins\skate\worldcache\..., rails\prebake\..., cache\bounds\...   generated\world (only with setup.ps1 -WorldData)
 # Replaced files are backed up to <BackupDir>\vise-bin-<time>\; the last session's logs to <BackupDir>\logs\<time>\.
 # Agents: run it in the background; the dialog blocks until it is answered.
-param([switch]$ForceClose, [switch]$Restart, [switch]$All, [string]$Config = '')
+#   .\install.ps1 -Stance Goofy   skate stance (default: Stance of the configuration, Regular): presentation_flags bit 3
+# In a release folder (bin\ holds the prebuilt vise-skate.asi + SkateVRuntime.dll) those are installed instead of the
+# build outputs.
+param([switch]$ForceClose, [switch]$Restart, [switch]$All, [string]$Config = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '')
 $ErrorActionPreference = 'Stop'
 $Repo = $PSScriptRoot
 . (Join-Path $Repo 'tools\skate-config.ps1')
@@ -24,23 +27,34 @@ $gen = $C.GeneratedDir
 if (-not (Test-Path $bin)) { throw "LarpBin '$bin' not found (setup.config.ps1)" }
 if (-not (Test-Path (Join-Path $bin 'vise_core.dll'))) { Write-Warning "vise_core.dll not in ${bin}: install VISE first (the plugin needs it)" }
 
-# The ini: the repo's, with data_root / audio_cache pointed at SkateDataDir (written to generated\ only when it changes,
-# so an unchanged ini does not count as newer).
+# The ini: the repo's, with data_root / audio_cache pointed at SkateDataDir and the stance in presentation_flags bit 3
+# (written to generated\ only when it changes, so an unchanged ini does not count as newer).
 $ini = "$Repo\vise-skate.ini"
-if ($C.SkateDataDir) {
+if (-not $Stance) { $Stance = if ($C.Stance) { $C.Stance } else { 'Regular' } }
+$goofy = $Stance -eq 'Goofy'
+if ($C.SkateDataDir -or $goofy) {
     $text = [IO.File]::ReadAllText($ini)
-    $text = $text -replace '(?m)^data_root=.*$', "data_root=$(Join-Path $C.SkateDataDir 'assets')"
-    $text = $text -replace '(?m)^audio_cache=.*$', "audio_cache=$(Join-Path $C.SkateDataDir 'audio')"
+    if ($C.SkateDataDir) {
+        $text = $text -replace '(?m)^data_root=.*$', "data_root=$(Join-Path $C.SkateDataDir 'assets')"
+        $text = $text -replace '(?m)^audio_cache=.*$', "audio_cache=$(Join-Path $C.SkateDataDir 'audio')"
+    }
+    if ($text -match '(?m)^presentation_flags=(\d+)') {
+        $pf = [int]$Matches[1]; $pf = if ($goofy) { $pf -bor 8 } else { $pf -band (-bnot 8) }
+        $text = $text -replace '(?m)^presentation_flags=\d+', "presentation_flags=$pf"
+    }
     $ini = "$gen\vise-skate.ini"
     New-Item -ItemType Directory -Force $gen | Out-Null
     if (-not (Test-Path $ini) -or [IO.File]::ReadAllText($ini) -ne $text) { [IO.File]::WriteAllText($ini, $text) }
-} else { Write-Warning 'SkateDataDir not set: the installed ini has an empty data_root (layer mode, no Skate simulation)' }
+}
+if (-not $C.SkateDataDir) { Write-Warning 'SkateDataDir not set: the installed ini has an empty data_root (layer mode, no Skate simulation)' }
 
-# "<file>|<folder under bin>"
+# "<file>|<folder under bin>"; a release folder's bin\ holds the prebuilt plugin and runtime.
+$asi = if (Test-Path "$Repo\bin\vise-skate.asi") { "$Repo\bin\vise-skate.asi" } else { "$Repo\build\Release\vise-skate.asi" }
+$dll = if (Test-Path "$Repo\bin\SkateVRuntime.dll") { "$Repo\bin\SkateVRuntime.dll" } else { "$Repo\runtime\target\release\SkateVRuntime.dll" }
 $entries = @(
-    "$Repo\build\Release\vise-skate.asi|plugins",
+    "$asi|plugins",
     "$ini|plugins",
-    "$Repo\runtime\target\release\SkateVRuntime.dll|plugins\skate",
+    "$dll|plugins\skate",
     "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate"
 )
 # Optional whole-map data (setup.ps1 -WorldData): folder trees copied as they are.

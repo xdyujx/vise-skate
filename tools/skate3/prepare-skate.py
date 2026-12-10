@@ -15,6 +15,7 @@ donor's own pins: numpy 2.2.6, Pillow 11.3.0). Output is the user's own game dat
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,12 @@ HERE = Path(__file__).resolve().parent
 def sha256_file(path):
     with Path(path).open('rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def progress(pct, msg):
+    """setup.ps1 progress protocol (tools/setup-ui.ps1): only when VISE_SKATE_PROGRESS is set."""
+    if os.environ.get('VISE_SKATE_PROGRESS'):
+        print('##VS progress pct=%.1f msg="%s"' % (pct, str(msg).replace('"', "'")), flush=True)
 
 
 def py(script, *args):
@@ -92,7 +99,13 @@ class Prepare:
         if self.a.redo and self.a.redo not in [s[0] for s in stages]:
             raise SystemExit(f'--redo: no stage {self.a.redo}')
         force = False
-        for name, scripts, fn in stages:
+        # rough share of each stage in a first run (the audio decode and the conversion dominate)
+        weight = {'disc': 10, 'convert': 45, 'audio': 40, 'audio-tuning': 5}
+        total = float(sum(weight.get(s[0], 10) for s in stages))
+        at = 0.0
+        for k, (name, scripts, fn) in enumerate(stages):
+            progress(100 * at / total, 'stage %s (%d / %d)' % (name, k + 1, len(stages)))
+            at += weight.get(name, 10)
             receipt, key = self.receipts / f'{name}.json', self.key(scripts)
             force = force or name == self.a.redo
             if not force and receipt.exists() and json.loads(receipt.read_text())['key'] == key:

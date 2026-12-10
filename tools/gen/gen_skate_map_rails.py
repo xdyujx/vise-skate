@@ -1152,6 +1152,7 @@ def main():
         for f in as_completed(futs):
             d = f.result()
             done += 1
+            P.progress(done, len(todo), 'geometry: containers %d / %d' % (done, len(todo)), 0, 80)
             for k, v in d['stats'].items():
                 if isinstance(v, (int, float)):
                     tot[k] = tot.get(k, 0) + v

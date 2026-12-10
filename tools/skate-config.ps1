@@ -10,7 +10,7 @@ function Get-SkateConfig([string]$Repo, [string]$Path = '') {
                    Vicerpf = 'vicerpf.exe'; LarpBin = "$env:LOCALAPPDATA\CNF-Larp-Community\bin";
                    Launcher = "$env:LOCALAPPDATA\CNF-Larp-Community\series-s.cmd"; BackupDir = ''; GeneratedDir = '';
                    GameDir = ''; ViseDir = ''; SkateDataDir = '';
-                   SkateDisc = ''; SkatePython = ''; SkateDonorDir = ''; SkateXma = '' }
+                   SkateDisc = ''; SkatePython = ''; SkateDonorDir = ''; SkateXma = ''; Stance = 'Regular' }
     foreach ($k in @($defaults.Keys)) {
         $envv = [Environment]::GetEnvironmentVariable("VISE_SKATE_$k")
         if ($envv) { $cfg[$k] = $envv }

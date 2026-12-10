@@ -41,7 +41,36 @@ exports `sv_set_host_world` (host-world triangles; ABI stays 8) and `sv_add_velo
 with cargo (`runtime/target/release/SkateVRuntime.dll`; same release profile as SK8V). `runtime/` is Apache-2.0
 ([runtime/LICENSE](runtime/LICENSE), [runtime/NOTICE](runtime/NOTICE) lists every source and change).
 
-## Setup
+## Easy setup: double-click `Setup.cmd`
+
+`Setup.cmd` opens the setup wizard (`setup-gui.ps1`, a window for Windows PowerShell 5.1 or PowerShell 7; nothing to
+install).
+
+- **Player setup** (the default): for the release zip, whose `bin\` holds the prebuilt plugin (`vise-skate.asi`,
+  `SkateVRuntime.dll`, `xex_image.exe`, `skate-xma.exe`). Pick the GTA VI folder and your Skate 3 disc (both
+  usually found for you; larp's folder is found in `%LOCALAPPDATA%\CNF-Larp-Community`), press **Install**. No
+  compilers: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python (~31 MB) is downloaded
+  into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
+  stance (Regular/Goofy) and the restart option. In a source checkout without `bin\` the wizard says the binaries
+  must be built and offers the developer setup.
+- **Developer setup** (`Setup.cmd -Dev`, or the button on the first page): every path of `setup.config.ps1` with a
+  live check, the options below (build, generators, Skate data, world data, install), then the same run.
+
+The wizard writes `setup.config.ps1` (and reads it next time), runs `setup.ps1` in the background with a progress
+bar per step, an overall bar with the time left, the live log (also saved under `build\setup-logs\`), Cancel (stops
+the whole process tree) and Retry (reruns from the failed step). `Setup.cmd -Demo` shows a simulated run that touches
+nothing.
+
+The same progress shows in a console: `.\setup.ps1` draws a step list and bars. `-Protocol` prints machine-readable
+`##VS` lines instead (what the wizard reads), e.g. `##VS step=gen-zdr state=start title="Board model (.zdr)"`,
+`##VS progress step=gen-zdr pct=42 msg="..."`, `##VS step=gen-zdr state=done secs=12`. New switches:
+`-Mode Player|Dev` (default: Player when `bin\` holds the prebuilt plugin), `-Stance Regular|Goofy`.
+
+Release builds (developers): `tools\package-release.ps1` makes the player zip in `build\release\`. It refuses while
+the plugin compiles game-derived headers in (`generated\include\ramp_models_data.hpp`, `skate_previews_data.hpp`,
+`park_rails_data.hpp`): a distributed `.asi` must not carry converted game data.
+
+## Setup (manual)
 
 1. Copy `setup.config.example.ps1` to `setup.config.ps1` and set your paths (game dump, vicerpf, Python, CMake, VISE,
    Skate 3 disc and data folder, larp's bin folder). Every value can also be given as an environment variable

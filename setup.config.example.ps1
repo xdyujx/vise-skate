@@ -43,6 +43,10 @@
     LarpBin      = "$env:LOCALAPPDATA\CNF-Larp-Community\bin"
     Launcher     = "$env:LOCALAPPDATA\CNF-Larp-Community\series-s.cmd"
 
+    # Skate stance: 'Regular' (left foot forward) or 'Goofy'; install.ps1 writes it into the installed ini
+    # (presentation_flags bit 3).
+    Stance       = 'Regular'
+
     # Optional: where install.ps1 keeps copies of replaced files and the last session's logs (empty = <repo>\backups).
     BackupDir    = ''
 

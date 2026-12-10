@@ -502,6 +502,7 @@ def props_stage(jobs, refresh=False):
         futs = [ex.submit(prop_bbox_container, r, v) for r, v in by_rpf.items()]
         for i, f in enumerate(as_completed(futs)):
             res.update(f.result())
+            P.progress(i + 1, len(futs), 'props: containers %d / %d' % (i + 1, len(futs)), 55, 62)
             if (i + 1) % 50 == 0:
                 log('  props: %d / %d containers (%.0f s)' % (i + 1, len(futs), time.time() - t0))
     n_b = sum(1 for v in res.values() if v)
@@ -1073,6 +1074,7 @@ def main():
                         for kk, vv in v.items():
                             dd[kk] = dd.get(kk, 0) + vv
                 cells.update(tuple(int(v) for v in c.split('_')) for c in d['cells'])
+                P.progress(i + 1, len(futs), 'geometry: containers %d / %d' % (i + 1, len(futs)), 0, 55)
                 if (i + 1) % 25 == 0 or i + 1 == len(futs):
                     log('  geom: %d / %d containers, %d triangles out, %d cells (%.0f s)' % (
                         i + 1, len(futs), tot.get('out_tris', 0), len(cells), time.time() - t0))
@@ -1109,12 +1111,14 @@ def main():
                           not args.no_simplify, args.compress, args.zcut) for b in batches if b]
         for i, f in enumerate(as_completed(futs)):
             res += f.result()
+            P.progress(i + 1, len(futs), 'tiles: batches %d / %d' % (i + 1, len(futs)), 62, 95)
             if (i + 1) % 10 == 0:
                 log('  tiles: %d / %d batches, %d tiles (%.0f s)' % (i + 1, len(futs), len(res), time.time() - t0))
     with ProcessPoolExecutor(1) as ex:  # a fresh single worker: one big cell in memory at a time
         for i, c in enumerate(big):
             res += ex.submit(build_tiles_batch, [c], args.out, {c: masks[c]} if c in masks else {},
                              not args.no_simplify, args.compress, args.zcut).result()
+            P.progress(i + 1, len(big), 'tiles: big cells %d / %d' % (i + 1, len(big)), 95, 100)
             if (i + 1) % 10 == 0 or i + 1 == len(big):
                 log('  tiles: big cells %d / %d (%.0f s)' % (i + 1, len(big), time.time() - t0))
     res.sort(key=lambda d: tuple(int(v) for v in d['cell'].split('_')))

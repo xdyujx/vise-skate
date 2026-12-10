@@ -218,6 +218,7 @@ def cmd_index(args):
             nfiles += d['files']
             nbytes += d['bytes']
             cand += d['candidates']
+            P.progress(i + 1, len(metas), 'containers %d / %d' % (i + 1, len(metas)), 0, 95)
             if (i + 1) % 20 == 0:
                 log('  %d / %d containers, %d records so far (%.0f s)' % (i + 1, len(metas), len(rows), time.time() - t0))
     if os.path.exists(DB):

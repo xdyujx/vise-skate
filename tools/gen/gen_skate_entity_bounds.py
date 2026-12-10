@@ -682,7 +682,8 @@ def main():
                 old[int(f[0], 16)] = line.rstrip('\n')
     lows = {}
     ok = missing = failed = skipped = 0
-    for key in sorted(want):
+    for ki, key in enumerate(sorted(want)):
+        P.progress(ki, len(want), 'models %d / %d' % (ki, len(want)))
         if key not in idx:
             missing += 1
             log('%016X: no fragment named by this key (a ped, a drawable-only prop, or not a .zft)' % key)

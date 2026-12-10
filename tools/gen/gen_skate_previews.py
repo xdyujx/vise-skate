@@ -474,7 +474,9 @@ def main():
     only = set(a.only.split(',')) if a.only else None
     os.makedirs(OUT_DIR, exist_ok=True)
     done = []
-    for kind, cid, disp, group, entry, up, fwd in items():
+    todo = list(items())
+    for n, (kind, cid, disp, group, entry, up, fwd) in enumerate(todo):
+        P.progress(n, len(todo), '%s %s (%d / %d)' % (kind, cid, n + 1, len(todo)), 0, 95)
         if only and cid not in only:
             continue
         t0 = time.time()

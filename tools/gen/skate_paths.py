@@ -10,6 +10,8 @@ with the same variables set:
   VISE_SKATE_CENSUS     skate_rail_census.exe (default: built by setup.ps1 under generated/work/skate_rail_census)
   VISE_SKATE_BIN        larp's bin folder, for the optional install-only data (default:
                         %LOCALAPPDATA%/CNF-Larp-Community/bin)
+  VISE_SKATE_PROGRESS   set (by setup.ps1): progress() prints '##VS progress pct=.. msg=".."' lines (the setup
+                        progress protocol, tools/setup-ui.ps1)
 
 Layout under generated/ (nothing here is committed):
   include/                 generated C++ headers (ramp_models_data.hpp, skate_previews_data.hpp, park_rails_data.hpp)
@@ -21,6 +23,7 @@ Layout under generated/ (nothing here is committed):
 """
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
@@ -57,3 +60,21 @@ for _d in (GEN, WORKROOT, DATA, INCLUDE):
 def game(rel):
     """Absolute path of an archive path relative to the game dump (e.g. 'levels.rpf/levels/...')."""
     return GAME + '/' + rel
+
+
+_PROGRESS = bool(os.environ.get('VISE_SKATE_PROGRESS'))
+_last = [0.0, -100.0]
+
+
+def progress(done, total, msg='', lo=0.0, hi=100.0):
+    """Report progress to setup.ps1 (only when VISE_SKATE_PROGRESS is set): done/total of a loop, mapped into
+    [lo, hi] percent of the whole generator run. Throttled to a few lines a second."""
+    if not _PROGRESS or total <= 0:
+        return
+    pct = lo + (hi - lo) * min(1.0, done / float(total))
+    now = time.time()
+    if done < total and now - _last[0] < 0.25 and pct - _last[1] < 1.0:
+        return
+    _last[0], _last[1] = now, pct
+    msg = str(msg).replace('"', "'").replace('\n', ' ')
+    print('##VS progress pct=%.1f msg="%s"' % (pct, msg), flush=True)
