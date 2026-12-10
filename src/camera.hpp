@@ -31,6 +31,10 @@ inline std::atomic<int> g_type{1};
 // 2026-12-10 (user): the skater's stance, 0 regular / 1 goofy (start: ini presentation_flags bit 3); LB + R3 sets it,
 // plugin_entry's tick sends it with sv_set_stance. Kept here with the camera: the riding options the quick menu toggles.
 inline std::atomic<int> g_goofy{0};
+// 2026-12-10 (user): gun mode, LB + B on the main card page (quickmenu); the tick's gun code aims while it is on.
+inline std::atomic<bool> g_gun{false};
+// 2026-12-10: gun aim (RB held): update() hands the view to GTA's gameplay camera (200 ms ease) and takes it back.
+inline std::atomic<bool> g_yield{false};
 
 // Plugin entry (no natives): reads the ini camera* keys.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);

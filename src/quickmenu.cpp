@@ -37,13 +37,13 @@ struct Slot {
 };
 struct Page {
     const char* name;
-    Slot slots[4];
+    Slot slots[5];
 };
-// 2026-12-10 (user): LB + L3 = camera Low / High, LB + R3 = regular / goofy (B stays free)
+// 2026-12-10 (user): LB + L3 = camera Low / High, LB + R3 = regular / goofy, LB + B = gun mode
 constexpr uint16_t kXL3 = 0x0040, kXR3 = 0x0080;
 constexpr Page kPages[] = {
     {"Ride", {{kXA, Action::speed_boost, "Speed boost"}, {kXX, Action::jump_boost, "Jump boost"},
-              {kXL3, Action::camera, "Camera"}, {kXR3, Action::stance, "Stance"}}},
+              {kXB, Action::gun, "Gun"}, {kXL3, Action::camera, "Camera"}, {kXR3, Action::stance, "Stance"}}},
     // 2026-12-09: page 2 'Tools' removed (boards / teleports live on the LB pad card); Y is no longer taken
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages));
@@ -88,7 +88,7 @@ struct State {
     } speed_w, jump_w;
     uint32_t fires = 0;
     // legend
-    hud_overlay::LegendIn::QuickRow rows[4]{};
+    hud_overlay::LegendIn::QuickRow rows[5]{};
     int nrows = 0;
     char title[48] = {};
 };
@@ -423,6 +423,12 @@ TickOut tick(const TickIn& in) {
                     logf(VISE_LOG_INFO, "LB + L3: camera -> %s", t ? "High" : "Low");
                     break;
                 }
+                case Action::gun: {  // atomic only; plugin_entry's gun::tick aims and fires
+                    const bool on = !camera::g_gun.load();
+                    camera::g_gun.store(on);
+                    logf(VISE_LOG_INFO, "LB + B: gun mode %s", on ? "ON" : "off");
+                    break;
+                }
                 case Action::stance: {  // atomic only; plugin_entry's stance_tick sends it (sv_set_stance)
                     const int t = camera::g_goofy.load() ? 0 : 1;
                     camera::g_goofy.store(t);
@@ -445,7 +451,7 @@ TickOut tick(const TickIn& in) {
         const Page& pg = kPages[s.page];
         (void)pg;  // 2026-12-09: the "Quick: <page>" title row was removed (user); s.title stays empty
         for (const Slot& sl : pg.slots) {
-            if (sl.action == Action::none || s.nrows >= 4) continue;
+            if (sl.action == Action::none || s.nrows >= 5) continue;
             hud_overlay::LegendIn::QuickRow& r = s.rows[s.nrows++];
             r = {};
             r.glyph = sl.button == kXA ? 'A' : sl.button == kXX ? 'X' : sl.button == kXB ? 'B'
@@ -456,6 +462,8 @@ TickOut tick(const TickIn& in) {
                 std::snprintf(r.text, sizeof(r.text), "Camera: %s", camera::g_type.load() ? "High" : "Low");
             if (sl.action == Action::stance)
                 std::snprintf(r.text, sizeof(r.text), "Stance: %s", camera::g_goofy.load() ? "Goofy" : "Regular");
+            if (sl.action == Action::gun)
+                std::snprintf(r.text, sizeof(r.text), "Gun: %s", camera::g_gun.load() ? "On (RB aim, RT fire)" : "Off");
             const bool boost = sl.action == Action::speed_boost || sl.action == Action::jump_boost;
             if (boost) {
                 const bool speed = sl.action == Action::speed_boost;
@@ -477,7 +485,7 @@ TickOut tick(const TickIn& in) {
                 }
             }
         }
-        if (kPageCount > 1 && s.nrows < 4) {
+        if (kPageCount > 1 && s.nrows < 5) {
             hud_overlay::LegendIn::QuickRow& r = s.rows[s.nrows++];
             r = {};
             r.glyph = 'Y';
@@ -493,7 +501,7 @@ void legend(hud_overlay::LegendIn& li) {
     li.quick = s.nrows > 0;
     li.quick_n = s.nrows;
     std::snprintf(li.quick_title, sizeof(li.quick_title), "%s", s.title);
-    for (int i = 0; i < s.nrows && i < 4; ++i) li.quick_rows[i] = s.rows[i];
+    for (int i = 0; i < s.nrows && i < 5; ++i) li.quick_rows[i] = s.rows[i];
 }
 
 bool boost_active() { return S().motor_on || S().push_t0 || S().flick_t0; }

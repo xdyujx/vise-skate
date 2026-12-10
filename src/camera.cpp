@@ -880,6 +880,26 @@ void update(const SvOutput& o) {
     }
     dt = std::min(dt, 0.1f);
     if (!s.on && !create()) return;
+    {  // 2026-12-10 gun aim: GTA's gameplay camera while RB is held (aligned to ours first), ours again after
+        static bool yielded = false;
+        if (g_yield.load()) {
+            if (s.render_on) {
+                if (s.have_last) sync_gameplay(s.last, "gun aim");
+                render(false, true, 200);
+                s.render_on = false;
+                yielded = true;
+                CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease 200 ms))");
+            }
+            return;
+        }
+        if (yielded) {
+            yielded = false;
+            set_active(true);
+            render(true, true, 200);
+            s.render_on = true;
+            CLOGI("gun aim over: skate camera again (ease 200 ms)");
+        }
+    }
     reassert();
     if (!s.on) return;
     {

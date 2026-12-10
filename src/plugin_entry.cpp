@@ -270,6 +270,7 @@ struct Config {
     int goto_hold_ms = 1200;  // 2026-12-09: synthetic LB + up hold fed to the runtime on a tap (go to marker)
     std::wstring runtime_dll, data_root, world_cache, runtime_log;
     uint32_t presentation_flags = 1;
+    int gun_damage = 40, gun_interval_ms = 160;  // 2026-12-10 (user): gun mode script shots
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -349,6 +350,8 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     }
     camera::g_type.store(ini_str(path, "camera_type", "high") == "low" ? 0 : 1);  // 2026-12-10 (user)
     camera::g_goofy.store((c.presentation_flags >> 3) & 1);  // the runtime's first stance (create flag bit 3)
+    c.gun_damage = std::clamp(static_cast<int>(ini_num(path, "gun_damage", 40)), 1, 1000);
+    c.gun_interval_ms = std::clamp(static_cast<int>(ini_num(path, "gun_interval_ms", 160)), 30, 2000);
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3641,6 +3644,99 @@ void stance_tick() {
     LOGI("Skate stance: %s (sv_set_stance(%d) -> %u)", want ? "goofy" : "regular", want, ret);
 }
 
+// 2026-12-10 (user): gun mode (LB + B on the main card page). While riding with a weapon in hand: RB held = aim
+// (GTA's gameplay camera, right stick turns it), RB + RT = fire script bullets toward the screen centre. RB never
+// reaches Skate in gun mode; RT and the right stick don't while aiming. Brain: world/skate/notes/
+// 2026-12-10-shooting-while-skating.md (step 1: the Skate pose is untouched, no ammo used).
+namespace gun {
+constexpr uint64_t HELD_WEAPON = 0xA8FED2547BDA3A0Full;    // _GET_PED_CURRENT_HELD_WEAPON h -> u32 [vrf]
+constexpr uint64_t WEAPON_ENTITY = 0x650F4A03C4C6F56Cull;  // GET_CURRENT_PED_WEAPON_ENTITY_INDEX h, i32 -> h [vrf]
+constexpr uint64_t SHOOT_BULLET = 0x389F90D37989AB34ull;   // SHOOT_SINGLE_BULLET_BETWEEN_COORDS [vrf, scr]
+constexpr uint64_t CAM_COORD = 0x13D4BE90ACAD1FDAull, CAM_ROT = 0x7A22D9359FD97A42ull;  // GET_FINAL_RENDERED_CAM_*
+constexpr uint32_t kUnarmed = 0x5595784Fu;  // the scripts' unarmed literal
+bool aiming = false;
+uint32_t weapon = 0;
+ULONGLONG next_shot = 0;
+uint32_t shots = 0;
+
+void set_aim(bool on, const char* why) {
+    if (aiming == on) return;
+    aiming = on;
+    camera::g_yield.store(on);
+    controls::set_look_passthrough(on);
+    LOGI("gun: aim %s (%s, weapon 0x%08X, %u shots so far)", on ? "ON" : "off", why, weapon, shots);
+}
+
+void fire(const vise::NativeHandle& ped) {
+    vise::NativeCall cc, cr;
+    cr.push_i32(2);
+    if (!nat(CAM_COORD, cc, "GET_FINAL_RENDERED_CAM_COORD") || !nat(CAM_ROT, cr, "GET_FINAL_RENDERED_CAM_ROT")) return;
+    const vise::Vec3 cp = cc.return_vec3(0), rot = cr.return_vec3(0);  // rot radians: x pitch, z yaw
+    const float dx = -std::sin(rot.z) * std::cos(rot.x), dy = std::cos(rot.z) * std::cos(rot.x), dz = std::sin(rot.x);
+    // shortcut: aims at a point 300 m down the view ray (no LOS probe), so close targets are off by the hand-camera
+    // parallax; add a shape-test probe if near shots miss.
+    const vise::Vec3 to{cp.x + dx * 300.0f, cp.y + dy * 300.0f, cp.z + dz * 300.0f};
+    vise::NativeCall we;
+    we.push_handle(ped);
+    we.push_i32(0);
+    vise::Vec3 from{NAN, NAN, NAN};
+    if (nat(WEAPON_ENTITY, we, "GET_CURRENT_PED_WEAPON_ENTITY_INDEX") && we.return_handle(0).valid())
+        from = coords(we.return_handle(0));
+    if (!std::isfinite(from.x + from.y + from.z)) {
+        from = coords(ped);
+        from.z += 1.3f;
+    }
+    from = {from.x + dx * 0.6f, from.y + dy * 0.6f, from.z + dz * 0.6f};  // start past the hand: no self-hit
+    vise::NativeCall c;
+    c.push_vec3(from);
+    c.push_vec3(to);
+    c.push_i32(g->cfg.gun_damage);
+    c.push_bool(true);  // perfect accuracy
+    c.push_u32(weapon);
+    c.push_handle(ped);
+    c.push_bool(true);  // audible
+    c.push_f32(-1.0f);  // default bullet speed
+    c.push_bool(true);
+    if (!nat(SHOOT_BULLET, c, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS")) return;
+    if (++shots <= 3 || shots % 50 == 0)
+        LOGI("gun: shot #%u from (%.2f, %.2f, %.2f) toward (%.1f, %.1f, %.1f), weapon 0x%08X, damage %d", shots, from.x,
+             from.y, from.z, to.x, to.y, to.z, weapon, g->cfg.gun_damage);
+}
+
+// Tick, before skate_tick: changes the pad Skate gets.
+void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
+    static bool was_on = false;
+    const bool on = camera::g_gun.load();
+    if (on != was_on) LOGI("gun mode %s", on ? "ON (RB aim, RB + RT fire)" : "off");
+    was_on = on;
+    if (!on || !riding) return set_aim(false, !on ? "gun mode off" : "not riding");
+    run_pad.buttons = static_cast<uint16_t>(run_pad.buttons & ~kXRShoulder);  // no GrabWorld in gun mode
+    const bool rb = (pad.buttons & kXRShoulder) != 0;
+    if (rb && !aiming) {
+        vise::NativeCall w;
+        w.push_handle(player_ped());
+        weapon = nat(HELD_WEAPON, w, "_GET_PED_CURRENT_HELD_WEAPON") ? w.return_u32(0) : 0;
+        if (weapon == 0 || weapon == kUnarmed) {
+            static ULONGLONG next_warn = 0;
+            if (GetTickCount64() >= next_warn) {
+                next_warn = GetTickCount64() + 3000;
+                LOGI("gun: RB held but no weapon in hand (0x%08X): equip one on foot before skating", weapon);
+            }
+            return;
+        }
+    }
+    set_aim(rb, rb ? "RB held" : "RB released");
+    if (!aiming) return;
+    run_pad.right_trigger = 0;  // RT fires, no grab
+    run_pad.right_x = run_pad.right_y = 0;  // right stick turns GTA's camera, no tricks
+    const ULONGLONG now = GetTickCount64();
+    if (pad.right_trigger > 128 && now >= next_shot) {
+        next_shot = now + static_cast<ULONGLONG>(g->cfg.gun_interval_ms);
+        fire(player_ped());
+    }
+}
+}  // namespace gun
+
 namespace nhv {
 // CAMERA::GET_FINAL_RENDERED_CAM_COORD / _ROT / _FOV (profiles/natives.1.0.2.1.json, RVAs 0x03CD2F10 / 0x03CD3090 /
 // 0x03CD2FD0); ROT(i32 order) in radians like GET_GAMEPLAY_CAM_ROT(2) [vise-menu]; FOV unit read at run time
@@ -4594,6 +4690,7 @@ void tick_body() {
         const quickmenu::TickOut qo = quickmenu::tick(qi);
         run_pad.buttons = static_cast<uint16_t>((run_pad.buttons & ~qo.mask) | qo.add);
         if (qo.rs_override) run_pad.right_x = qo.rs_x, run_pad.right_y = qo.rs_y;
+        gun::tick(pad, run_pad, qi.riding && !qi.menu_open);  // 2026-12-10 (user): gun mode
         switch (qo.host) {
             case quickmenu::Action::open_boards: skate_ui::menu_request_direct(skate_ui::Direct::boards); break;
             case quickmenu::Action::open_teleport: skate_ui::menu_request_direct(skate_ui::Direct::teleport); break;

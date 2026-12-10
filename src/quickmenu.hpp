@@ -54,6 +54,7 @@ enum class Action : uint8_t {
     open_teleport,  // host: skate_ui::menu_request_direct(teleport)
     camera,         // 2026-12-10 (user): LB + L3 toggles Skate 3's camera Low / High (camera::g_type)
     stance,         // 2026-12-10 (user): LB + R3 toggles regular / goofy (camera::g_goofy)
+    gun,            // 2026-12-10 (user): LB + B toggles gun mode (camera::g_gun; RB aim, RB + RT fire)
     // (later slots: e.g. a ramps list, "Mark for rail review": add here, in kPages and in plugin_entry's switch)
 };
 

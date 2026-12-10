@@ -2090,7 +2090,7 @@ bool legend_tick(const LegendIn& in) {
         f.visible = true;
         if (in.riding && lb && in.quick && in.quick_n > 0) {  // 2026-12-09 quickmenu: page title + face slots first
             if (in.quick_title[0]) set_row(f, kTitle, in.quick_title);  // 2026-12-09: no "Quick: Ride" title (user)
-            for (int i = 0; i < in.quick_n && i < 4; ++i) {
+            for (int i = 0; i < in.quick_n && i < 5; ++i) {
                 const LegendIn::QuickRow& q = in.quick_rows[i];
                 const Arm a = glyph_arm(q.glyph);
                 if (Row* r = set_row(f, a, q.text)) r->bar = q.bar, r->dim = q.dim;

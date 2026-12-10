@@ -35,6 +35,8 @@ std::size_t count();
 // 0.5.0 (2026-12-08): while the skate list menu (skate_ui.cpp) is open, suppress() leaves every INPUT_GAME_MENU_* and
 // INPUT_FRONTEND_* action enabled even if the ini put one in the set, so the game's list menu can be driven. Tick only.
 void set_menu_passthrough(bool on);
+// 2026-12-10 (user): gun aim; INPUT_LOOK_* left enabled so the right stick turns GTA's gameplay camera. Tick only.
+void set_look_passthrough(bool on);
 
 // 0.7.0 (2026-12-08) GTA pad binding probe (VISE Menu "Probe GTA pad bindings (10 s)"). For 10 s, sweeps
 // PAD::IS_CONTROL_PRESSED(group, hash) over the whole action table for control groups 0 and 2 (group 2 dropped if its

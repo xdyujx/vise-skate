@@ -46,6 +46,8 @@ struct State {
     std::vector<uint32_t> set;
     std::vector<std::string> set_names;  // parallel to set: name or "0x........"
     std::vector<bool> menu_family;       // parallel to set: INPUT_GAME_MENU_* / INPUT_FRONTEND_* (0.5.0)
+    std::vector<bool> look_family;       // parallel to set: INPUT_LOOK_* (2026-12-10 gun aim: GTA's camera turns)
+    bool look_passthrough = false;
     std::vector<uint32_t> phone_set;     // 2026-12-09: INPUT_CELLPHONE_* (not CANCEL) + INPUT_PHONE, for the grace after stop
     std::vector<uint32_t> wheel_set;     // 2026-12-09 cardstyle2: the wheels (weapon / item / character / emote / radial)
     bool wheel_logged = false;
@@ -211,6 +213,7 @@ void add(uint32_t h, const std::string& name) {
     s.set.push_back(h);
     s.set_names.push_back(name);
     s.menu_family.push_back(name.rfind("INPUT_GAME_MENU_", 0) == 0 || name.rfind("INPUT_FRONTEND_", 0) == 0);
+    s.look_family.push_back(name.rfind("INPUT_LOOK_", 0) == 0);
 }
 
 std::string hex(uint32_t h) {
@@ -358,6 +361,7 @@ void suppress() {
     vise_status_t last = VISE_OK;
     for (size_t i = 0; i < s.set.size(); ++i) {
         if (s.menu_passthrough && s.menu_family[i]) continue;  // skate list menu open: let it be driven
+        if (s.look_passthrough && s.look_family[i]) continue;  // 2026-12-10 gun aim: right stick turns GTA's camera
         const uint32_t a = s.set[i];
         vise::NativeCall c;
         c.push_i32(kPad0);
@@ -500,4 +504,9 @@ void probe_tick(const SvPad& pad) {
     std::fill(p.cur.begin(), p.cur.end(), uint8_t{0});
 }
 
+}  // namespace controls
+
+namespace controls {
+// 2026-12-10 (user): gun aim; INPUT_LOOK_* left enabled so the right stick turns GTA's gameplay camera. Tick only.
+void set_look_passthrough(bool on) { S().look_passthrough = on; }
 }  // namespace controls

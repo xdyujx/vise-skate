@@ -57,7 +57,7 @@ struct LegendIn {
     };
     bool quick = false;
     char quick_title[48] = {};
-    QuickRow quick_rows[4]{};
+    QuickRow quick_rows[5]{};
     int quick_n = 0;
     // 2026-12-09 padmenu: the gamepad card (pad_menu.cpp; notes/2026-12-09-pad-menu.md). card.on = the pad menu owns
     // the panel: the page tabs run in one row along its bottom edge. Marker page (list = false): the legend above,
