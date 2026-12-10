@@ -1402,11 +1402,17 @@ bool apply_frame(uintptr_t S, const PoseFrame& f, const uint8_t* inj_full = null
         const Rec& P = e.parent_slot < 0 ? *root : obj[e.parent_slot];
         Rec& L = loc[e.slot];
         Rec& O = obj[e.slot];
-        if (e.mode == kPoseSetObject) {
+        if (e.mode == kPoseSetObject || e.mode == kPoseGameRot) {
             // our model-space rotation + position; local derived against the parent as it is now; game's local scale
             float pc[4] = {-P.q[0], -P.q[1], -P.q[2], P.q[3]};
             Rec o = O, l = L;
             std::memcpy(o.q, e.q, 16);
+            if (e.mode == kPoseGameRot) {  // 2026-12-10 gun aim: toward the game's object rotation (O, the writer's)
+                const float w = e.lt[0];
+                const float dot = e.q[0] * O.q[0] + e.q[1] * O.q[1] + e.q[2] * O.q[2] + e.q[3] * O.q[3];
+                const float sgn = dot < 0.0f ? -1.0f : 1.0f;
+                for (int k = 0; k < 4; ++k) o.q[k] = e.q[k] * (1.0f - w) + O.q[k] * sgn * w;
+            }
             q_norm(o.q);
             for (int k = 0; k < 3; ++k) o.t[k] = e.t[k];
             for (int k = 0; k < 3; ++k) o.s[k] = P.s[k] * l.s[k];

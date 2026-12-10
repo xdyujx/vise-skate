@@ -3658,8 +3658,6 @@ constexpr uint64_t SHOOT_BULLET = 0x389F90D37989AB34ull;   // SHOOT_SINGLE_BULLE
 constexpr uint64_t CAM_COORD = 0x13D4BE90ACAD1FDAull, CAM_ROT = 0x7A22D9359FD97A42ull;  // GET_FINAL_RENDERED_CAM_*
 constexpr uint64_t MAX_AMMO_IN_CLIP = 0x15769D055C723003ull;  // GET_MAX_AMMO_IN_CLIP h, u32 -> i32 [vrf]
 constexpr uint32_t kUnarmed = 0x5595784Fu;  // the scripts' unarmed literal
-constexpr uint64_t BONE_INDEX = 0x41A551CEC0BD72F7ull;       // GET_PED_BONE_INDEX h, i32 id16 -> i32 (board.cpp)
-constexpr uint64_t LAST_DRAWN_BONE = 0x7F9A6E15A1DEBEEDull;  // _GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE h, i32 -> v3 [guess: drawn pose]
 constexpr int kRightHand = 22798;                             // SKEL_R_Hand id16 (board.cpp)
 constexpr uint64_t FORCED_AIM = 0x514D02F02A033E99ull;  // PLAYER::SET_PLAYER_FORCED_AIM i32, b, h, i32, b, b [corroborated]
 constexpr uint64_t IS_PED_AIMING = 0x4A3021953243129Dull;     // PED::_IS_PED_AIMING h -> b [scr]
@@ -3722,16 +3720,20 @@ void fire(const vise::NativeHandle& ped) {
     vise::Vec3 to{cp.x + dx * 300.0f, cp.y + dy * 300.0f, cp.z + dz * 300.0f};
     const bool hit = aimmark::centre_hit(ped, to);
     vise::Vec3 from{NAN, NAN, NAN};
-    const char* src = "right hand (drawn)";
+    // 2026-12-10: _GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE gave (-0.2, -0.3, -0.2) (not world space): every shot came
+    // from near the map origin. GET_PED_BONE_COORDS (world), kept only within 3 m of the ped.
+    const char* src = "right hand";
     {
-        vise::NativeCall bi;
-        bi.push_handle(ped);
-        bi.push_i32(kRightHand);
-        const int32_t idx = nat(BONE_INDEX, bi, "GET_PED_BONE_INDEX") ? bi.return_i32(0) : -1;
+        const vise::Vec3 pp = coords(ped);
         vise::NativeCall c;
         c.push_handle(ped);
-        c.push_i32(idx);
-        if (idx >= 0 && nat(LAST_DRAWN_BONE, c, "_GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE")) from = c.return_vec3(0);
+        c.push_i32(kRightHand);
+        c.push_vec3({0.0f, 0.0f, 0.0f});
+        if (nat(nh::GET_PED_BONE_COORDS, c, "GET_PED_BONE_COORDS")) {
+            const vise::Vec3 h = c.return_vec3(0);
+            const float d2 = (h.x - pp.x) * (h.x - pp.x) + (h.y - pp.y) * (h.y - pp.y) + (h.z - pp.z) * (h.z - pp.z);
+            if (std::isfinite(d2) && d2 < 9.0f) from = h;
+        }
     }
     if (!std::isfinite(from.x + from.y + from.z)) {
         src = "weapon entity";

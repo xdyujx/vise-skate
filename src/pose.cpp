@@ -46,7 +46,8 @@ struct State {
     std::vector<int> order;          // bone indices, parents first (by depth)
     std::vector<int16_t> pslot;      // parent slot per bone (-1 root); -2 = parent not animated (not computable)
     std::vector<uint8_t> posed_name; // SKEL_* / RB_* (driven by the runtime)
-    std::vector<uint8_t> upper;      // 2026-12-10 gun aim: below SKEL_Spine3 (arms, neck, head): GTA's locals while aiming
+    std::vector<uint8_t> upper;      // 2026-12-10 gun aim: under SKEL_Spine0, not spine (neck, head, arms): GTA's locals
+    std::vector<float> spine_w;      // 2026-12-10 gun aim: SKEL_Spine<d> weight toward GTA's object rotation (0 = not spine)
     // test
     bool test_on = false;
     ULONGLONG test_t0 = 0, test_end = 0;
@@ -440,13 +441,27 @@ bool resolve(const TickIn& in, skel::Pose& p) {
         if (g_s.ovr_rel == 1 && !g_s.posed_name[i] && !named && !has_prefix(bones[i].name, g_s.ovr_keep))
             g_s.bind_follow[i] = 1;  // 2026-12-09 garments: ovr_rel=bind
     }
+    // 2026-12-10 gun aim (SK8V gun_pose.h Compose): SKEL_Spine<d> bones blend from Skate's to GTA's object rotation
+    // by (d + 1) / (top + 1); every other bone under SKEL_Spine0 (neck, head, arms) follows with GTA's local.
     g_s.upper.assign(n, 0);
-    for (uint32_t i = 0; i < n; ++i)  // 2026-12-10 gun aim: strict descendants of SKEL_Spine3
+    g_s.spine_w.assign(n, 0.0f);
+    int top = -1;
+    for (uint32_t i = 0; i < n; ++i)
+        if (std::strncmp(bones[i].name, "SKEL_Spine", 10) == 0 && bones[i].name[10] >= '0' && bones[i].name[10] <= '9' &&
+            bones[i].name[11] == 0)
+            top = std::max(top, bones[i].name[10] - '0');
+    for (uint32_t i = 0; i < n; ++i) {
+        const char* nm = bones[i].name;
+        if (std::strncmp(nm, "SKEL_Spine", 10) == 0 && nm[10] >= '0' && nm[10] <= '9' && nm[11] == 0) {
+            g_s.spine_w[i] = float(nm[10] - '0' + 1) / float(top + 1);
+            continue;
+        }
         for (int a = bones[i].parent, guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard)
-            if (std::strcmp(bones[a].name, "SKEL_Spine3") == 0) {
+            if (std::strcmp(bones[a].name, "SKEL_Spine0") == 0) {
                 g_s.upper[i] = 1;
                 break;
             }
+    }
     g_s.cat_slot.assign(p.slots, 4);
     g_s.bone_of_slot.assign(p.slots, -1);
     for (uint32_t i = 0; i < n; ++i) {
@@ -1277,6 +1292,12 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
                 for (int k = 0; k < 3; ++k) fin = fin && std::isfinite(e.lt[k]);
                 e.inject = fin ? 1 : 0;
                 g_s.inject_planned += e.inject;
+            }
+            if (g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.spine_w.size()) && g_s.spine_w[i] > 0.0f) {
+                e.mode = skel::kPoseGameRot;  // 2026-12-10 gun aim: rotation toward GTA's, applied after the writer
+                g_s.inject_planned -= e.inject;
+                e.inject = 0;
+                e.lt[0] = g_s.spine_w[i];
             }
             done[i] = 1;
             continue;
