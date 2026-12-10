@@ -273,11 +273,13 @@ try {
         }
         # git: an exact commit, without history blobs (--filter=blob:none); progress on stderr is not an error.
         function Get-Pinned([string]$dir, $pin, [string[]]$sparse) {
-            if (-not (Test-Path (Join-Path $dir '.git'))) {
+            $fresh = -not (Test-Path (Join-Path $dir '.git'))
+            if ($fresh) {
                 if ((Invoke-Native 'git' @('clone', '--filter=blob:none', '--no-checkout', $pin.url, $dir)) -ne 0) { throw "git clone $($pin.url) failed" }
                 if ($sparse -and (Invoke-Native 'git' (@('-C', $dir, 'sparse-checkout', 'set', '--no-cone') + $sparse)) -ne 0) { throw 'git sparse-checkout failed' }
             }
-            if ((Get-GitHead $dir) -ne $pin.commit) {
+            # a --no-checkout clone whose default branch already sits at the pin has no files yet: check out anyway
+            if ($fresh -or (Get-GitHead $dir) -ne $pin.commit) {
                 if ((Invoke-Native 'git' @('-C', $dir, 'checkout', '--detach', $pin.commit)) -ne 0) {
                     if ((Invoke-Native 'git' @('-C', $dir, 'fetch', 'origin', $pin.commit)) -ne 0) { throw "git fetch $($pin.commit) failed" }
                     if ((Invoke-Native 'git' @('-C', $dir, 'checkout', '--detach', $pin.commit)) -ne 0) { throw "git checkout $($pin.commit) failed" }
