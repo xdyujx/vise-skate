@@ -3770,6 +3770,7 @@ void set_aim(bool on, const char* why) {
             nat(PED_FORCE_AIM, c, "_SET_PED_FORCE_AIM");
         }
     }
+    camera::g_gta_aiming.store(false);
     camera::g_yield.store(on);
     controls::set_look_passthrough(on);
     // 2026-12-10 (user) experiment (SK8V's split): GTA's upper body on Skate's hips and spine, and GTA told to aim
@@ -4031,6 +4032,7 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
         tk.push_handle(pp);
         tk.push_i32(0x152);
         const uint32_t aim = nat(IS_PED_AIMING, a, "_IS_PED_AIMING") && a.return_bool(0) ? 1u : 0u;
+        camera::g_gta_aiming.store(aim != 0);
         const uint32_t task = nat(0x3855BEAA4F89FCCEull, tk, "GET_IS_TASK_ACTIVE") && tk.return_bool(0) ? 1u : 0u;
         const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
         const int32_t gap = last_frame ? frame - last_frame : 0;

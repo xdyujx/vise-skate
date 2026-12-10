@@ -35,6 +35,9 @@ inline std::atomic<int> g_goofy{0};
 inline std::atomic<bool> g_gun{false};
 // 2026-12-10: gun aim (RB held): update() hands the view to GTA's gameplay camera (200 ms ease) and takes it back.
 inline std::atomic<bool> g_yield{false};
+// 2026-12-10: GTA's _IS_PED_AIMING for the player this tick (gun::tick reads it while aiming); update() hands the view
+// over only once GTA's aim has settled (the first aim of a session flickers 0/1 for 2 frames, and the ease snapped).
+inline std::atomic<bool> g_gta_aiming{false};
 // 2026-12-10: the skate camera's last yaw / pitch (radians), for the gun aim's first moments: GTA's rendered camera still
 // points where it was before the ride until the aim's sync takes hold (the first aim turned the body behind).
 inline std::atomic<float> g_view_yaw{0.0f}, g_view_pitch{0.0f};

@@ -892,12 +892,33 @@ void update(const SvOutput& o) {
     constexpr int kAimEaseMs = 200;
     static bool yielded = false;
     const bool yield = g_yield.load();
+    // 2026-12-10 (user: the first aim of a session snapped, later aims eased): on a session's first aim the gun task
+    // 0x152 is already running and GTA's _IS_PED_AIMING takes 2 frames and flickers 1/0/1 (later aims: 0 -> 1 in one
+    // frame; vise.log 2026-12-10 13:53 / 14:04 / 15:40 "gun state"). The hand-off ran on the aim's first tick, so the ease
+    // targeted a gameplay camera GTA then switched again. Now: CUT once GTA aims (again after a flicker), ease out on
+    // the next tick if GTA still aims; at most kAimWaitMs, then as before.
+    constexpr ULONGLONG kAimWaitMs = 250;
+    static ULONGLONG aim_t0 = 0;
+    static int aim_ticks = 0, aim_syncs = 0;
     if (yield && s.render_on) {
-        if (s.have_last) sync_gameplay(s.last, "gun aim");
-        render(false, true, kAimEaseMs);
-        s.render_on = false;
-        yielded = true;
-        CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease %d ms))", kAimEaseMs);
+        const ULONGLONG t = GetTickCount64();
+        if (!aim_t0) aim_t0 = t, aim_ticks = 0, aim_syncs = 0;
+        aim_ticks = g_gta_aiming.load() ? aim_ticks + 1 : 0;
+        const bool late = t - aim_t0 >= kAimWaitMs;
+        if (aim_syncs && (aim_ticks >= 2 || late)) {
+            render(false, true, kAimEaseMs);
+            s.render_on = false;
+            yielded = true;
+            CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease %d ms)) after %llu ms, %d tick(s) of GTA "
+                  "aiming, %d gameplay-cam sync(s)%s",
+                  kAimEaseMs, t - aim_t0, aim_ticks, aim_syncs, late ? " (wait timed out)" : "");
+            aim_t0 = 0;
+        } else if (aim_ticks == 1 || (late && !aim_syncs)) {
+            if (s.have_last) sync_gameplay(s.last, "gun aim");
+            ++aim_syncs;
+        }
+    } else if (!yield) {
+        aim_t0 = 0;
     }
     reassert();
     if (!s.on) return;
