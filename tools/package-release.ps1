@@ -1,6 +1,12 @@
 # Build the player release zip of vise-skate (developer tool).
 #
 #   .\tools\package-release.ps1 [-Version 0.1.0] [-SkateXma <skate-xma.exe>] [-Vicerpf <vicerpf.exe>] [-OutDir build\release]
+#                               [-Publish [-NotesFile <notes.md>]]
+#
+# -Publish (2026-12-10): after the zip is built, publish it as GitHub release v<Version> with the GitHub CLI (gh, signed
+# in as the repo owner). Needs -Version, a clean tree and HEAD pushed to origin (the tag is made on that commit). A
+# version with '-' (0.10.0-exp) is a pre-release. An existing release of that tag gets the zip replaced (--clobber).
+# Notes: -NotesFile, else GitHub's generated notes.
 #
 # Layout of the zip: at the root only Setup.cmd (starts files\setup-gui.ps1 -Mode Player) and README.md
 # (docs\README-player.md); everything below is in files\:
@@ -29,13 +35,29 @@ param(
     [string]$Version = '',
     [string]$SkateXma = '',
     [string]$Vicerpf = '',
-    [string]$OutDir = ''
+    [string]$OutDir = '',
+    [switch]$Publish,
+    [string]$NotesFile = ''
 )
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $Repo 'build\release' }
 
 function Stop-Package([string]$msg) { Write-Host "package-release: $msg" -ForegroundColor Red; exit 1 }
+
+# -Publish preconditions first, so a refused publish costs no packaging
+if ($Publish) {
+    if (-not $Version) { Stop-Package '-Publish needs -Version (the tag is v<Version>)' }
+    $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
+    if (-not $gh -and (Test-Path 'C:\Program Files\GitHub CLI\gh.exe')) { $gh = 'C:\Program Files\GitHub CLI\gh.exe' }
+    if (-not $gh) { Stop-Package '-Publish needs the GitHub CLI (winget install GitHub.cli, then gh auth login)' }
+    if ($NotesFile -and -not (Test-Path -LiteralPath $NotesFile)) { Stop-Package "notes file not found: $NotesFile" }
+    if (git -C $Repo status --porcelain --untracked-files=no) { Stop-Package '-Publish: commit or stash your changes first (the release must match a pushed commit)' }
+    git -C $Repo fetch -q origin
+    $head = (git -C $Repo rev-parse HEAD).Trim()
+    git -C $Repo merge-base --is-ancestor $head origin/main
+    if ($LASTEXITCODE) { Stop-Package "-Publish: HEAD $($head.Substring(0, 7)) is not on origin/main: push first" }
+}
 
 # ---- 1. no game-derived data in the plugin (2026-12-09 runtime-data: a positive check) --------------------------------
 # The plugin reads the card thumbnails, ramp models and park rails at run time (src\skate_data.cpp, from the files the
@@ -202,3 +224,23 @@ try {
     }
 } finally { $za.Dispose() }
 Write-Host "package-release: $zip ($([math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green
+
+if ($Publish) {
+    $tag = "v$Version"
+    Push-Location $Repo
+    try {
+        & $gh release view $tag *> $null
+        if ($LASTEXITCODE -eq 0) {
+            & $gh release upload $tag $zip --clobber
+            if ($LASTEXITCODE) { Stop-Package "gh release upload $tag failed" }
+            Write-Host "package-release: replaced the zip on the existing release $tag" -ForegroundColor Green
+        } else {
+            $a = @('release', 'create', $tag, $zip, '--target', $head, '--title', "vise-skate $Version")
+            $a += if ($NotesFile) { @('--notes-file', $NotesFile) } else { '--generate-notes' }
+            $a += if ($Version -like '*-*') { '--prerelease' } else { '--latest' }
+            & $gh @a
+            if ($LASTEXITCODE) { Stop-Package "gh release create $tag failed" }
+        }
+        & $gh release view $tag --json url --jq .url
+    } finally { Pop-Location }
+}
