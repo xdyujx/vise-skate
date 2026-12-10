@@ -13,7 +13,7 @@
 #   .\setup.ps1 -CheckOnly          only check the dependencies (with -SkateData: also the Skate data ones)
 #   .\setup.ps1 -SkipGenerate / -SkipBuild   (-SkipBuild skips the runtime and the plugin build)
 #   .\setup.ps1 -From <step>        skip the steps before <step> (ids: python, runtime, skatedata, census, gen-zdr, gen-boards,
-#                                   gen-ramps, gen-previews, gen-parkrails, world-index, world-cache, world-rails,
+#                                   gen-ramps, gen-previews, gen-parkrails, gen-tool, world-index, world-cache, world-rails,
 #                                   world-bounds, plugin, install); the dependency check always runs. The wizard's Retry.
 #   .\setup.ps1 -Mode Player|Dev    Player (default in a release folder, whose bin\ holds the prebuilt plugin, runtime,
 #                                   xex_image and skate-xma): no compilers; Python (a portable one is downloaded when none
@@ -47,7 +47,9 @@
 #      world cache. The module stays as a library of gen_skate_world_cache.py; the ini has bake_prebake=0.)
 #      -WorldData adds (the world cache is the world collision source; recommended):
 #        g. world-index   gen_skate_object_rails.py index   (prop placement index, used by h)
-#        h. world-cache   gen_skate_world_cache.py         -> generated\world\worldcache\tiles\*.skwc
+#        h. world-cache   vise-skate-gen.exe world-cache   -> generated\world\worldcache\tiles\*.skwc
+#                         (Rust, tools\vise-skate-gen; Dev builds it in step gen-tool, a release ships it in bin\;
+#                         -PythonWorldData: gen_skate_world_cache.py, the reference, writes the same bytes)
 #        i. world-rails   gen_skate_map_rails.py           -> generated\world\rails_prebake\*.bin
 #        j. world-bounds  gen_skate_entity_bounds.py --vehicles -> generated\world\bounds\*.svwc / *.rails
 #   4. plugin: cmake configure + build: build\Release\vise-skate.asi (VISE_SDK_DIR from the configuration, runtime\include)
@@ -56,7 +58,10 @@
 param(
     [switch]$Force, [switch]$WorldData, [switch]$SkateData, [switch]$Install, [switch]$ForceClose, [switch]$Restart,
     [switch]$CheckOnly, [switch]$SkipGenerate, [switch]$SkipBuild, [string]$Config = '', [string]$From = '',
-    [switch]$Protocol, [ValidateSet('', 'Player', 'Dev')][string]$Mode = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = ''
+    [switch]$Protocol, [ValidateSet('', 'Player', 'Dev')][string]$Mode = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '',
+    # -PythonWorldData: the world collision cache from tools\gen\gen_skate_world_cache.py (the reference) instead of
+    # tools\vise-skate-gen (Rust, same bytes, minutes instead of tens of minutes); kept until two releases pass.
+    [switch]$PythonWorldData
 )
 $ErrorActionPreference = 'Stop'
 $Repo = $PSScriptRoot
@@ -77,6 +82,8 @@ if ($Player) { $SkipBuild = $true }
 $Bin = Join-Path $Repo 'bin'
 
 # ---- the plan: every step this run goes through (estimates in seconds; earlier runs' times replace them) -----------
+# world-cache: vise-skate-gen.exe (Rust) unless -PythonWorldData (estimates for an 8-thread PC: tools\vise-skate-gen\README)
+$WorldCacheEst = if ($PythonWorldData) { 3300 } else { 420 }
 $plan = @(@{ Id = 'deps'; Title = 'Check dependencies'; Est = 5 })
 if (-not $CheckOnly -and $Player) {
     $plan += @{ Id = 'python'; Title = 'Python (portable download if needed)'; Est = 60 }
@@ -93,7 +100,7 @@ if (-not $CheckOnly -and $Player) {
         if ($WorldData) {
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = 300 },
-                @{ Id = 'world-cache'; Title = 'World collision cache'; Est = 1500 },
+                @{ Id = 'world-cache'; Title = 'World collision cache'; Est = $WorldCacheEst },
                 @{ Id = 'world-rails'; Title = 'Map grind rails'; Est = 900 },
                 @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = 600 })
         }
@@ -111,9 +118,10 @@ if (-not $CheckOnly -and $Player) {
             @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 60 },
             @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 120 })
         if ($WorldData) {
+            if (-not $PythonWorldData) { $plan += @{ Id = 'gen-tool'; Title = 'Build vise-skate-gen (cargo)'; Est = 90 } }
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = 300 },
-                @{ Id = 'world-cache'; Title = 'World collision cache'; Est = 1500 },
+                @{ Id = 'world-cache'; Title = 'World collision cache'; Est = $WorldCacheEst },
                 @{ Id = 'world-rails'; Title = 'Map grind rails'; Est = 900 },
                 @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = 600 })
         }
@@ -375,9 +383,34 @@ try {
 
         if ($WorldData) {
             $world = Join-Path $Gen 'world'
-            $jobs = [Math]::Max(1, [Environment]::ProcessorCount - 4)
+            $jobs = [Math]::Max(1, [Environment]::ProcessorCount - 1)
+            # ---- vise-skate-gen.exe (tools\vise-skate-gen, Rust): the world collision cache; -PythonWorldData = the
+            # Python reference generator instead. Dev: built here by cargo; Player: prebuilt in bin\ (package-release.ps1).
+            $GenTool = if ($Player) { Join-Path $Bin 'vise-skate-gen.exe' } else { Join-Path $Repo 'tools\vise-skate-gen\target\release\vise-skate-gen.exe' }
+            if (-not $PythonWorldData -and -not $Player -and (Enter-Step 'gen-tool')) {
+                $crate = Join-Path $Repo 'tools\vise-skate-gen'
+                Set-CargoCounter (Join-Path $crate 'Cargo.lock')
+                Push-Location $crate  # its own workspace and the default toolchain (not runtime\'s pin)
+                try { $rc = Invoke-Native $C.Cargo @('build', '--release', '--locked') } finally { Pop-Location }
+                if ($rc -ne 0) { throw 'cargo build of vise-skate-gen failed (log above)' }
+                End-VsStep done $GenTool
+            }
+            function Invoke-GenTool([string]$id, [string[]]$outputs, [string]$pyScript, [string[]]$pyArgs, [string[]]$genArgs) {
+                if ($PythonWorldData -or -not (Test-Path $GenTool)) {
+                    if (-not $PythonWorldData) { Write-Host "    $GenTool not found: the Python generator $pyScript instead" }
+                    Invoke-Gen $id $outputs $pyScript $pyArgs; return
+                }
+                if (-not (Enter-Step $id)) { return }
+                $have = $outputs -and -not ($outputs | Where-Object { -not (Test-Path $_) })
+                if ($have -and -not $Force) { End-VsStep skip 'exists; -Force regenerates'; return }
+                Write-Host "  run   vise-skate-gen $($genArgs -join ' ')"
+                $rc = Invoke-Native $GenTool $genArgs
+                if ($rc -ne 0) { throw "vise-skate-gen $($genArgs[0]) failed (exit $rc)" }
+                foreach ($o in $outputs) { if (-not (Test-Path $o)) { throw "vise-skate-gen finished but $o is missing" } }
+                End-VsStep done
+            }
             Invoke-Gen 'world-index' @(Join-Path $Gen 'work\extracted\_analysis\objrails\placements.sqlite') 'gen_skate_object_rails.py' @('index', '--jobs', "$jobs")
-            Invoke-Gen 'world-cache' @(Join-Path $world 'worldcache\index.tsv') 'gen_skate_world_cache.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'worldcache'))
+            Invoke-GenTool 'world-cache' @(Join-Path $world 'worldcache\index.tsv') 'gen_skate_world_cache.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'worldcache')) @('world-cache', '--jobs', "$jobs", '--out', (Join-Path $world 'worldcache'))
             Invoke-Gen 'world-rails' @(Join-Path $world 'rails_prebake') 'gen_skate_map_rails.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'rails_prebake'))
             Invoke-Gen 'world-bounds' @(Join-Path $world 'bounds\index.tsv') 'gen_skate_entity_bounds.py' @('--vehicles', '--out', (Join-Path $world 'bounds'))
         }

@@ -1008,7 +1008,7 @@ def check(out_dir, exe, n=200, largest=20):
 # ======================================================================================================
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) - 4))
+    ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) - 1))
     ap.add_argument('--only', default='', help='comma-separated substrings of the .zbn containers to process')
     ap.add_argument('--region', type=float, nargs=4, default=None, metavar=('X0', 'Y0', 'X1', 'Y1'),
                     help='world rectangle (metres): only cells meeting it are written')

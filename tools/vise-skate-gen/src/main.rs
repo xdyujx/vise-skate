@@ -1,0 +1,247 @@
+//! vise-skate-gen: vise-skate's world-data generators in Rust (2026-12-09). Reads the user's own GTA VI 1.0.2.1 game
+//! dump in memory (vicerpf-core: no extraction to disk) and writes the files the plugin reads, byte-identical to the
+//! Python generators in tools/gen (which stay as the reference: setup.ps1 -PythonWorldData).
+//!
+//!   vise-skate-gen world-cache [options]      world collision tiles (gen_skate_world_cache.py)
+//!   vise-skate-gen compare-tiles <a> <b>      two world-cache output folders: headers + decompressed payloads
+//!
+//! Common options / environment (as setup.ps1 sets them for the Python generators):
+//!   --game DIR      VISE_SKATE_GAME: the game dump (game_scarlett_master.exe + .rpf archives)
+//!   --names FILE    vicerpf's names list (default: VICERPF_NAMES, else %LOCALAPPDATA%\vicerpf\names.txt)
+//!   --generated DIR VISE_SKATE_GENERATED (default: <repo>/generated): default --out / --work below it
+//!   --jobs N        worker threads (default: logical cores - 1)
+//!   VISE_SKATE_PROGRESS set: '##VS progress pct=.. msg=".."' lines for setup.ps1 (tools/setup-ui.ps1)
+//!
+//! world-cache options: --out DIR (default generated/data/worldcache), --work DIR (generated/work/vise-skate-gen),
+//!   --only a,b (container substrings), --region X0 Y0 X1 Y1 (metres), --no-simplify, --compress lzms|xpress|none,
+//!   --zcut M (default -5), --no-props, --placements FILE, --prop-names FILE (default: the prop placement index under
+//!   generated/work/extracted/_analysis/objrails), --tiles-only (reuse the parts of the last run with --keep-parts),
+//!   --keep-parts, --compare-parts DIR (the Python generator's parts folder: every block must be byte-identical),
+//!   --cells cx_cy,... (only these tiles).
+
+mod compress;
+mod game;
+mod pymath;
+mod simplify;
+mod worldcache;
+mod zbn;
+
+use anyhow::{bail, Context, Result};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const IMAGE_SIZE: u32 = 0x0B06_D000;
+pub const TIMESTAMP: u32 = 1_794_606_036;
+
+/// Lines to stdout and a log file.
+pub struct Log {
+    path: PathBuf,
+    f: Mutex<std::fs::File>,
+}
+impl Log {
+    pub fn new(path: &Path) -> Result<Log> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        Ok(Log { path: path.to_path_buf(), f: Mutex::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?) })
+    }
+    pub fn line(&self, s: &str) {
+        println!("{s}");
+        let _ = writeln!(self.f.lock().unwrap(), "{s}");
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// '##VS progress' lines (only with VISE_SKATE_PROGRESS), throttled like skate_paths.progress.
+pub struct Progress {
+    on: bool,
+    last: Mutex<(std::time::Instant, f64)>,
+}
+impl Progress {
+    pub fn new() -> Progress {
+        Progress { on: std::env::var_os("VISE_SKATE_PROGRESS").is_some_and(|v| !v.is_empty()), last: Mutex::new((std::time::Instant::now(), -100.0)) }
+    }
+    pub fn report(&self, pct: f64, msg: &str) {
+        if self.on {
+            let mut l = self.last.lock().unwrap();
+            *l = (std::time::Instant::now(), pct);
+            println!("##VS progress pct={pct:.1} msg=\"{}\"", msg.replace('"', "'").replace('\n', " "));
+        }
+    }
+    pub fn report_n(&self, done: usize, total: usize, lo: f64, hi: f64, msg: &str) {
+        if !self.on || total == 0 {
+            return;
+        }
+        let pct = lo + (hi - lo) * (done as f64 / total as f64).min(1.0);
+        let mut l = self.last.lock().unwrap();
+        if done < total && l.0.elapsed().as_secs_f64() < 0.25 && pct - l.1 < 1.0 {
+            return;
+        }
+        *l = (std::time::Instant::now(), pct);
+        println!("##VS progress pct={pct:.1} msg=\"{}\"", msg.replace('"', "'").replace('\n', " "));
+    }
+}
+
+struct Args {
+    v: Vec<String>,
+}
+impl Args {
+    fn flag(&mut self, name: &str) -> bool {
+        if let Some(i) = self.v.iter().position(|a| a == name) {
+            self.v.remove(i);
+            return true;
+        }
+        false
+    }
+    fn val(&mut self, name: &str) -> Result<Option<String>> {
+        if let Some(i) = self.v.iter().position(|a| a == name) {
+            if i + 1 >= self.v.len() {
+                bail!("{name} needs a value");
+            }
+            let s = self.v.remove(i + 1);
+            self.v.remove(i);
+            return Ok(Some(s));
+        }
+        Ok(None)
+    }
+    fn vals(&mut self, name: &str, n: usize) -> Result<Option<Vec<String>>> {
+        if let Some(i) = self.v.iter().position(|a| a == name) {
+            if i + n >= self.v.len() {
+                bail!("{name} needs {n} values");
+            }
+            let out: Vec<String> = self.v.drain(i + 1..i + 1 + n).collect();
+            self.v.remove(i);
+            return Ok(Some(out));
+        }
+        Ok(None)
+    }
+    fn done(&self) -> Result<()> {
+        if !self.v.is_empty() {
+            bail!("unknown arguments: {}", self.v.join(" "));
+        }
+        Ok(())
+    }
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// <repo>/generated: the exe sits in tools/vise-skate-gen/target/release (dev) or bin\ (release); else the cwd.
+fn default_generated() -> PathBuf {
+    if let Some(p) = env_path("VISE_SKATE_GENERATED") {
+        return p;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for a in exe.ancestors() {
+            if a.join("setup.ps1").is_file() && a.join("tools").is_dir() {
+                return a.join("generated");
+            }
+        }
+    }
+    PathBuf::from("generated")
+}
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("vise-skate-gen: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<()> {
+    let mut all: Vec<String> = std::env::args().skip(1).collect();
+    if all.is_empty() || all[0] == "-h" || all[0] == "--help" {
+        println!("{}", include_str!("main.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!").strip_prefix(' ').unwrap_or("")).collect::<Vec<_>>().join("\n"));
+        return Ok(());
+    }
+    let cmd = all.remove(0);
+    let mut a = Args { v: all };
+    let gen = a.val("--generated")?.map(PathBuf::from).unwrap_or_else(default_generated);
+    let jobs: usize = match a.val("--jobs")? {
+        Some(j) => j.parse()?,
+        None => std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1),
+    };
+    rayon::ThreadPoolBuilder::new().num_threads(jobs).build_global()?;
+    let game_dir = a.val("--game")?.map(PathBuf::from).or_else(|| env_path("VISE_SKATE_GAME"));
+    let names = a.val("--names")?.map(PathBuf::from);
+    let prog = Progress::new();
+    match cmd.as_str() {
+        "world-cache" => {
+            let work = a.val("--work")?.map(PathBuf::from).unwrap_or_else(|| gen.join("work").join("vise-skate-gen"));
+            let objrails = gen.join("work").join("extracted").join("_analysis").join("objrails");
+            let region = a.vals("--region", 4)?.map(|v| -> Result<[i64; 4]> {
+                let f: Vec<f64> = v.iter().map(|s| s.parse::<f64>()).collect::<Result<_, _>>()?;
+                let c = |x: f64| (x / 64.0).floor() as i64;
+                Ok([c(f[0].min(f[2])), c(f[1].min(f[3])), c(f[0].max(f[2])), c(f[1].max(f[3]))])
+            });
+            let region = match region {
+                Some(r) => Some(r?),
+                None => None,
+            };
+            let cells = match a.val("--cells")? {
+                Some(s) => Some(
+                    s.split(',')
+                        .filter(|x| !x.is_empty())
+                        .map(|c| -> Result<(i64, i64)> {
+                            let (x, y) = c.rsplit_once('_').context("--cells cx_cy,...")?;
+                            Ok((x.parse()?, y.parse()?))
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                ),
+                None => None,
+            };
+            let opts = worldcache::Opts {
+                out: a.val("--out")?.map(PathBuf::from).unwrap_or_else(|| gen.join("data").join("worldcache")),
+                work: work.clone(),
+                only: a.val("--only")?.map(|s| s.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default(),
+                region,
+                simplify: !a.flag("--no-simplify"),
+                compress: match a.val("--compress")?.as_deref() {
+                    None | Some("lzms") => compress::LZMS,
+                    Some("xpress") => compress::XPRESS_HUFF,
+                    Some("none") => compress::NONE,
+                    Some(x) => bail!("--compress lzms|xpress|none, not {x}"),
+                },
+                zcut: Some(a.val("--zcut")?.map(|s| s.parse::<f64>()).transpose()?.unwrap_or(-5.0)),
+                props: !a.flag("--no-props"),
+                placements: a.val("--placements")?.map(PathBuf::from).unwrap_or_else(|| objrails.join("placements.sqlite")),
+                prop_names: a.val("--prop-names")?.map(PathBuf::from).unwrap_or_else(|| objrails.join("names.tsv")),
+                tiles_only: a.flag("--tiles-only"),
+                keep_parts: a.flag("--keep-parts"),
+                compare_parts: a.val("--compare-parts")?.map(PathBuf::from),
+                compare_props: a.val("--compare-props")?.map(PathBuf::from),
+                python_parts: a.val("--python-parts")?.map(PathBuf::from),
+                cells,
+            };
+            a.done()?;
+            let mut opts = opts;
+            if opts.python_parts.is_some() {
+                opts.tiles_only = true; // never touches (or deletes) the parts it reads
+            }
+            let log = Log::new(&work.join("worldcache-gen.log"))?;
+            let need_game = !opts.tiles_only || opts.props;
+            let game = if need_game {
+                let d = game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?;
+                Some(game::Game::open(&d, names)?)
+            } else {
+                None
+            };
+            worldcache::run(game.as_ref(), &opts, &log, &prog)
+        }
+        "compare-tiles" => {
+            let (x, y) = (a.v.first().cloned().context("compare-tiles <a> <b>")?, a.v.get(1).cloned().context("compare-tiles <a> <b>")?);
+            a.v.drain(..2);
+            a.done()?;
+            let log = Log::new(&std::env::temp_dir().join("vise-skate-gen-compare.log"))?;
+            if !worldcache::compare_tiles(Path::new(&x), Path::new(&y), &log)? {
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        _ => bail!("unknown command {cmd} (world-cache, compare-tiles; --help)"),
+    }
+}

@@ -124,6 +124,25 @@ place, not copied) and builds the `skate-xma` audio decoder from SK8V's upstream
 Pillow (`SkatePython`). A few minutes and about 1.5 GB. If you already converted Skate 3 with SK8V, just set
 `SkateDataDir` to that folder.
 
+**vise-skate-gen (the world-data generator in Rust).** `tools/vise-skate-gen` is one CLI, `vise-skate-gen.exe`, that
+reads the game's archives in memory (it links [vicerpf-core](https://github.com/0x000NULL/vicerpf), MIT, pinned by
+commit) and writes the same files as the Python generators, byte for byte, in a fraction of the time. Today it does the
+world collision cache (`world-cache`); the prop placement index, map rails and vehicle / prop templates still run in
+Python. `-WorldData` uses it: in a source checkout setup.ps1 builds it (step `gen-tool`:
+`cargo build --release --locked` in `tools\vise-skate-gen`), a release carries it in `bin\`. `-PythonWorldData` runs
+the Python reference (`tools/gen/gen_skate_world_cache.py`) instead; it stays until two releases have passed. By hand:
+
+```powershell
+cd tools\vise-skate-gen; cargo build --release --locked; cd ..\..
+$env:VISE_SKATE_GAME = 'D:\gta6-dump'   # or --game
+tools\vise-skate-gen\target\release\vise-skate-gen.exe world-cache --out generated\world\worldcache
+tools\vise-skate-gen\target\release\vise-skate-gen.exe compare-tiles <folder a> <folder b>   # headers + payloads
+```
+
+Options: `--help` (`--jobs`, `--only`, `--region`, `--compress lzms|xpress|none`, `--no-simplify`, `--zcut`, `--no-props`,
+and the verification switches `--compare-parts` / `--compare-props` / `--python-parts`). It needs vicerpf's names list
+(`%LOCALAPPDATA%\vicerpf\names.txt`, as the Python generators do) and the prop placement index for the prop footprints.
+
 Other switches: `-CheckOnly` (dependency check only), `-SkipGenerate`, `-SkipBuild`, `-Config <file>`.
 
 Building by hand (no generated files needed to build; run the generators before installing):
