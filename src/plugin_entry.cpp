@@ -3656,6 +3656,9 @@ constexpr uint64_t SHOOT_BULLET = 0x389F90D37989AB34ull;   // SHOOT_SINGLE_BULLE
 constexpr uint64_t CAM_COORD = 0x13D4BE90ACAD1FDAull, CAM_ROT = 0x7A22D9359FD97A42ull;  // GET_FINAL_RENDERED_CAM_*
 constexpr uint64_t MAX_AMMO_IN_CLIP = 0x15769D055C723003ull;  // GET_MAX_AMMO_IN_CLIP h, u32 -> i32 [vrf]
 constexpr uint32_t kUnarmed = 0x5595784Fu;  // the scripts' unarmed literal
+constexpr uint64_t BONE_INDEX = 0x41A551CEC0BD72F7ull;       // GET_PED_BONE_INDEX h, i32 id16 -> i32 (board.cpp)
+constexpr uint64_t LAST_DRAWN_BONE = 0x7F9A6E15A1DEBEEDull;  // _GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE h, i32 -> v3 [guess: drawn pose]
+constexpr int kRightHand = 22798;                             // SKEL_R_Hand id16 (board.cpp)
 bool aiming = false;
 uint32_t weapon = 0;
 ULONGLONG next_shot = 0;
@@ -3696,20 +3699,40 @@ void fire(const vise::NativeHandle& ped) {
     if (!nat(CAM_COORD, cc, "GET_FINAL_RENDERED_CAM_COORD") || !nat(CAM_ROT, cr, "GET_FINAL_RENDERED_CAM_ROT")) return;
     const vise::Vec3 cp = cc.return_vec3(0), rot = cr.return_vec3(0);  // rot radians: x pitch, z yaw
     const float dx = -std::sin(rot.z) * std::cos(rot.x), dy = std::cos(rot.z) * std::cos(rot.x), dz = std::sin(rot.x);
-    // shortcut: aims at a point 300 m down the view ray (no LOS probe), so close targets are off by the hand-camera
-    // parallax; add a shape-test probe if near shots miss.
-    const vise::Vec3 to{cp.x + dx * 300.0f, cp.y + dy * 300.0f, cp.z + dz * 300.0f};
-    vise::NativeCall we;
-    we.push_handle(ped);
-    we.push_i32(0);
+    // 2026-12-10 (user): the bullet lands where the crosshair is: the camera-centre ray's hit (else 300 m down it), and
+    // starts at the drawn (Skate-posed) right hand, not the body.
+    vise::Vec3 to{cp.x + dx * 300.0f, cp.y + dy * 300.0f, cp.z + dz * 300.0f};
+    const bool hit = aimmark::centre_hit(ped, to);
     vise::Vec3 from{NAN, NAN, NAN};
-    if (nat(WEAPON_ENTITY, we, "GET_CURRENT_PED_WEAPON_ENTITY_INDEX") && we.return_handle(0).valid())
-        from = coords(we.return_handle(0));
+    const char* src = "right hand (drawn)";
+    {
+        vise::NativeCall bi;
+        bi.push_handle(ped);
+        bi.push_i32(kRightHand);
+        const int32_t idx = nat(BONE_INDEX, bi, "GET_PED_BONE_INDEX") ? bi.return_i32(0) : -1;
+        vise::NativeCall c;
+        c.push_handle(ped);
+        c.push_i32(idx);
+        if (idx >= 0 && nat(LAST_DRAWN_BONE, c, "_GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE")) from = c.return_vec3(0);
+    }
     if (!std::isfinite(from.x + from.y + from.z)) {
+        src = "weapon entity";
+        vise::NativeCall we;
+        we.push_handle(ped);
+        we.push_i32(0);
+        if (nat(WEAPON_ENTITY, we, "GET_CURRENT_PED_WEAPON_ENTITY_INDEX") && we.return_handle(0).valid())
+            from = coords(we.return_handle(0));
+    }
+    if (!std::isfinite(from.x + from.y + from.z)) {
+        src = "ped + 1.3 m";
         from = coords(ped);
         from.z += 1.3f;
     }
-    from = {from.x + dx * 0.6f, from.y + dy * 0.6f, from.z + dz * 0.6f};  // start past the hand: no self-hit
+    {  // start 0.3 m toward the target: no self-hit
+        const float ux = to.x - from.x, uy = to.y - from.y, uz = to.z - from.z;
+        const float len = std::sqrt(ux * ux + uy * uy + uz * uz);
+        if (len > 0.5f) from = {from.x + ux / len * 0.3f, from.y + uy / len * 0.3f, from.z + uz / len * 0.3f};
+    }
     vise::NativeCall c;
     c.push_vec3(from);
     c.push_vec3(to);
@@ -3722,8 +3745,8 @@ void fire(const vise::NativeHandle& ped) {
     c.push_bool(true);
     if (!nat(SHOOT_BULLET, c, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS")) return;
     if (++shots <= 3 || shots % 50 == 0)
-        LOGI("gun: shot #%u from (%.2f, %.2f, %.2f) toward (%.1f, %.1f, %.1f), weapon 0x%08X, damage %d", shots, from.x,
-             from.y, from.z, to.x, to.y, to.z, weapon, g->cfg.gun_damage);
+        LOGI("gun: shot #%u from %s (%.2f, %.2f, %.2f) to %s (%.1f, %.1f, %.1f), weapon 0x%08X, damage %d", shots, src, from.x,
+             from.y, from.z, hit ? "the crosshair hit" : "300 m out", to.x, to.y, to.z, weapon, g->cfg.gun_damage);
 }
 
 // 2026-12-10 (user): GTA's own weapon reticle while aiming. Forcing INPUT_AIM each tick with

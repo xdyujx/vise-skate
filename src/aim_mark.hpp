@@ -40,6 +40,8 @@ void tick(const vise::NativeHandle& ped, bool review_open);
 
 // The collision view should be up for the cursor (review page open, dyn_aim on).
 bool wants_view();
+// Tick: the camera-centre ray's hit point (ini dyn_aim_range); false when it hits nothing or fails.
+bool centre_hit(const vise::NativeHandle& ped, vise::Vec3& at);
 
 // View tick (script thread): world lines (hit cross, the object's box; colour 10) and screen segments (centre dot and
 // the label next to it).

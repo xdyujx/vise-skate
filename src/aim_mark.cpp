@@ -500,6 +500,15 @@ void tick(const vise::NativeHandle& ped, bool review_open) {
 
 bool wants_view() { return S().open; }
 
+// 2026-12-10 (user) gun mode: what the screen centre is on (the same camera ray as the cursor, ini dyn_aim_range).
+bool centre_hit(const vise::NativeHandle& ped, vise::Vec3& at) {
+    Aim h;
+    cast(ped, h);
+    if (h.r != 1) return false;
+    at = h.at;
+    return true;
+}
+
 void view_lines(const std::function<void(const float a[3], const float b[3], uint8_t col)>& add) {
     const State& s = S();
     if (!s.open || s.aim.r != 1) return;
