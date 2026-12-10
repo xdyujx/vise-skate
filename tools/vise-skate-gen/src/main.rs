@@ -213,9 +213,15 @@ fn real_main() -> Result<()> {
                 tiles_only: a.flag("--tiles-only"),
                 keep_parts: a.flag("--keep-parts"),
                 compare_parts: a.val("--compare-parts")?.map(PathBuf::from),
+                compare_props: a.val("--compare-props")?.map(PathBuf::from),
+                python_parts: a.val("--python-parts")?.map(PathBuf::from),
                 cells,
             };
             a.done()?;
+            let mut opts = opts;
+            if opts.python_parts.is_some() {
+                opts.tiles_only = true; // never touches (or deletes) the parts it reads
+            }
             let log = Log::new(&work.join("worldcache-gen.log"))?;
             let need_game = !opts.tiles_only || opts.props;
             let game = if need_game {

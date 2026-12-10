@@ -42,6 +42,11 @@ VISE - VI Script Extender (MIT License)
   plugins/vise-menu/src/scarlett_runtime.cpp. Those parts stay under VISE's MIT licence: the same text as this
   repository's LICENSE, with the copyright line "Copyright (c) 2026 letilav0".
 
+vicerpf-core (MIT License) - linked by tools/vise-skate-gen, not included
+  https://github.com/0x000NULL/vicerpf (crate core/, pinned at commit 582b5ab) - Copyright (c) 2026 Ethan Aldrich
+  vise-skate-gen.exe (the world-data generator) links it to read the user's own game archives; cargo fetches it. When
+  you redistribute vise-skate-gen.exe, include tools/vise-skate-gen/THIRD_PARTY_NOTICES.md (its MIT text) with it.
+
 Skate 3 data
   The Skate simulation, sounds and HUD fonts need Skate 3 data converted from the user's own copy of Skate 3
   (setup.ps1 -SkateData, or an existing SK8V conversion; setup.config.ps1 SkateDataDir). None of it is in this

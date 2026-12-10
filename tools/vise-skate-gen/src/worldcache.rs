@@ -45,6 +45,8 @@ pub struct Opts {
     pub tiles_only: bool,
     pub keep_parts: bool,
     pub compare_parts: Option<PathBuf>,
+    pub compare_props: Option<PathBuf>,
+    pub python_parts: Option<PathBuf>,
     pub cells: Option<Vec<(i64, i64)>>,
 }
 
@@ -734,6 +736,38 @@ fn props_bboxes(game: &Game, archives: &HashMap<String, &Archive>, opts: &Opts, 
     }
     let n_b = m.values().filter(|v| v.is_some()).count();
     log.line(&format!("props: {} archetypes with an embedded bound, {} without", n_b, m.len() - n_b));
+    if let Some(p) = &opts.compare_props {
+        // the Python generator's props_bbox.json: {key: [mn, mx] or null}
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+        let obj = j.as_object().context("props_bbox.json: an object")?;
+        let (mut same, mut differ, mut only_py, mut only_rs) = (0, 0, 0, 0);
+        let mut ex = Vec::new();
+        for (k, v) in obj {
+            let py: Option<BBox> = v.as_array().map(|a| {
+                let f = |x: &serde_json::Value, i: usize| x.as_array().unwrap()[i].as_f64().unwrap();
+                ([f(&a[0], 0), f(&a[0], 1), f(&a[0], 2)], [f(&a[1], 0), f(&a[1], 1), f(&a[1], 2)])
+            });
+            match m.get(k) {
+                None => only_py += 1,
+                Some(rs) if *rs == py => same += 1,
+                Some(rs) => {
+                    differ += 1;
+                    if ex.len() < 10 {
+                        ex.push(format!("{k}: python {py:?}, rust {rs:?}"));
+                    }
+                }
+            }
+        }
+        for k in m.keys() {
+            if !obj.contains_key(k) {
+                only_rs += 1;
+            }
+        }
+        log.line(&format!("compare-props: {same} archetype bboxes identical to {}, {differ} differ, {only_py} only in Python, {only_rs} only here", p.display()));
+        for e in ex {
+            log.line(&format!("  {e}"));
+        }
+    }
     Ok(m)
 }
 
@@ -1160,6 +1194,35 @@ pub fn run(game: Option<&Game>, opts: &Opts, log: &Log, prog: &Progress) -> Resu
             }
         }
         save_parts_index(&index_path, &parts)?;
+    } else if let Some(pp) = &opts.python_parts {
+        // verification: tiles from the Python generator's parts (parts/<cell>/<tag>.bin, one zlib block each)
+        let mut v = Vec::new();
+        for d in std::fs::read_dir(pp)? {
+            let d = d?.path();
+            let Some(name) = d.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            let Some((x, y)) = name.rsplit_once('_') else { continue };
+            let (Ok(x), Ok(y)) = (x.parse::<i64>(), y.parse::<i64>()) else { continue };
+            if let Some(cs) = &opts.cells {
+                if !cs.contains(&(x, y)) {
+                    continue;
+                }
+            }
+            for f in std::fs::read_dir(&d)? {
+                let f = f?.path();
+                let tag = f.file_stem().unwrap().to_string_lossy().into_owned();
+                let len = std::fs::metadata(&f)?.len() as u32;
+                v.push(ContainerParts {
+                    label: tag.clone(),
+                    tag,
+                    file: f,
+                    blocks: vec![Block { cell: (x, y), off: 0, len, ntris: len }],
+                    stats: GeomStats::default(),
+                    failed: None,
+                });
+            }
+        }
+        log.line(&format!("python-parts: {} blocks from {}", v.len(), pp.display()));
+        parts = v;
     } else {
         parts = load_parts_index(&index_path)?;
         log.line(&format!("tiles-only: {} containers' parts from {}", parts.len(), index_path.display()));

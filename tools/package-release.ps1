@@ -90,6 +90,13 @@ if ($Vicerpf) {
     if (-not $vl) { Stop-Package 'vicerpf is MIT: its LICENSE must ship with it, and none was found next to its source' }
     Copy-In $vl.FullName 'licenses\vicerpf\LICENSE'
 }
+# vise-skate-gen.exe (tools\vise-skate-gen, Rust: the world collision cache; setup.ps1 -WorldData runs bin\'s copy in
+# player mode, the Python generator when it is missing). Build: cargo build --release --locked in tools\vise-skate-gen.
+$genTool = Join-Path $Repo 'tools\vise-skate-gen\target\release\vise-skate-gen.exe'
+if (Test-Path -LiteralPath $genTool) {
+    Copy-In $genTool 'bin\vise-skate-gen.exe'
+    Copy-In (Join-Path $Repo 'tools\vise-skate-gen\THIRD_PARTY_NOTICES.md') 'licenses\vise-skate-gen\THIRD_PARTY_NOTICES.md'
+} else { Write-Host "package-release: $genTool not built: the release's -WorldData falls back to Python (slow)" -ForegroundColor Yellow }
 foreach ($f in 'vise-skate.ini', 'Setup.cmd', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
     Copy-In (Join-Path $Repo $f) $f
 }
