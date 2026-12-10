@@ -43,13 +43,14 @@
 #                         (-PythonGen: gen_skateboard_zdr.py, same bytes)
 #        b. gen-boards    vise-skate-gen board-models -> generated\data\board_models.json (board picker catalogue;
 #                         -PythonGen: gen_skate_board_models.py, same bytes)
-#        c. gen-ramps     gen_skate_ramp_models.py    -> generated\data\ramp_models.bin (+ ramp_models.json)
-#        d. gen-previews  gen_skate_previews.py       -> generated\data\skate_previews.bin (needs b + c)
-#        e. gen-parkrails gen_skate_park_rails.py     -> generated\data\park_rails.bin (+ park_assets.json; needs the
+#        c. gen-ramps     vise-skate-gen ramp-models  -> generated\data\ramp_models.bin (+ ramp_models.json)
+#        d. gen-previews  vise-skate-gen previews     -> generated\data\skate_previews.bin (needs b + c)
+#        e. gen-parkrails vise-skate-gen park-rails   -> generated\data\park_rails.bin (+ park_assets.json; needs the
 #                                                        census tool: 2c, or bin\skate_rail_census.exe in a release)
 #      c-e are the plugin's runtime data files (2026-12-09 runtime-data: read at startup from plugins\skate\data\,
-#      nothing game-derived is compiled into vise-skate.asi); they also write reference headers into
-#      generated\include\ (tests, tools; the plugin does not include them). Both modes run them.
+#      nothing game-derived is compiled into vise-skate.asi); their Python (-PythonGen) also writes reference headers
+#      into generated\include\ (tests, tools; the plugin does not include them; skate_data_test is skipped without
+#      them). Both modes run them.
 #      (The old ss_24 park prebake cells, gen_skate_park_prebake.py, are retired 2026-12-09: they overrode the exact
 #      world cache. The module stays as a library of gen_skate_world_cache.py; the ini has bake_prebake=0.)
 #      -WorldData adds (the world cache is the world collision source; recommended):
@@ -398,10 +399,10 @@ try {
         Invoke-GenTool 'gen-zdr' @(Join-Path $Gen 'mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr') 'gen_skateboard_zdr.py' @() @('board-zdr')
         # 2026-12-09 runtime-data: generated\data\*.bin = the files the plugin loads (both modes)
         Invoke-GenTool 'gen-boards' @(Join-Path $data 'board_models.json') 'gen_skate_board_models.py' @() @('board-models')
-        Invoke-Gen 'gen-ramps' @((Join-Path $data 'ramp_models.bin'), (Join-Path $data 'ramp_models.json')) 'gen_skate_ramp_models.py' @('--check')
-        Invoke-Gen 'gen-previews' @(Join-Path $data 'skate_previews.bin') 'gen_skate_previews.py' @()
+        Invoke-GenTool 'gen-ramps' @((Join-Path $data 'ramp_models.bin'), (Join-Path $data 'ramp_models.json')) 'gen_skate_ramp_models.py' @('--check') @('ramp-models')
+        Invoke-GenTool 'gen-previews' @(Join-Path $data 'skate_previews.bin') 'gen_skate_previews.py' @() @('previews')
         if (Test-Path $censusExe) {
-            Invoke-Gen 'gen-parkrails' @((Join-Path $data 'park_rails.bin'), (Join-Path $data 'park_assets.json')) 'gen_skate_park_rails.py' @()
+            Invoke-GenTool 'gen-parkrails' @((Join-Path $data 'park_rails.bin'), (Join-Path $data 'park_assets.json')) 'gen_skate_park_rails.py' @() @('park-rails')
         } elseif (Enter-Step 'gen-parkrails') {
             End-VsStep skip "no ${censusExe}: the park gets no extra rails (the plugin runs without park_rails.bin)"
         }

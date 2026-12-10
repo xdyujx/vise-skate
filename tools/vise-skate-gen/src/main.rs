@@ -16,6 +16,13 @@
 //!   vise-skate-gen board-models               the board picker catalogue generated/data/board_models.json
 //!                                             (gen_skate_board_models.py)
 //!   vise-skate-gen compare-tiles <a> <b>      two world-cache output folders: headers + decompressed payloads
+//!   vise-skate-gen ramp-models                generated/data/ramp_models.bin + .json (gen_skate_ramp_models.py)
+//!   vise-skate-gen previews                   generated/data/skate_previews.bin (gen_skate_previews.py; needs
+//!                                             board_models.json + ramp_models.json, vicerpf.exe for the glTF)
+//!   vise-skate-gen park-rails                 generated/data/park_rails.bin + park_assets.json
+//!                                             (gen_skate_park_rails.py; needs vicerpf.exe + skate_rail_census.exe)
+//!   (these three: VISE_SKATE_VICERPF = vicerpf.exe, default on PATH; VISE_SKATE_CENSUS = the census tool, default
+//!   generated/work/skate_rail_census/target/release; no reference headers in generated/include: the Python writes them)
 //!
 //! Common options / environment (as setup.ps1 sets them for the Python generators):
 //!   --game DIR      VISE_SKATE_GAME: the game dump (game_scarlett_master.exe + .rpf archives)
@@ -34,10 +41,16 @@
 mod boards;
 mod bounds;
 mod compress;
+mod datafile;
 mod game;
+mod glb;
 mod maprails;
+mod parkrails;
 mod placement;
+mod previews;
+mod pyjson;
 mod pymath;
+mod ramps;
 mod simplify;
 mod worldcache;
 mod zbn;
@@ -300,6 +313,15 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, entity-bounds, board-zdr, board-models, compare-tiles; --help)"),
+        "ramp-models" | "previews" | "park-rails" => {
+            a.done()?;
+            let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
+            match cmd.as_str() {
+                "ramp-models" => ramps::run(&game, &gen, &prog),
+                "previews" => previews::run(&game, &gen, &prog),
+                _ => parkrails::run(&game, &gen, &prog),
+            }
+        }
+        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, entity-bounds, board-zdr, board-models, compare-tiles, ramp-models, previews, park-rails; --help)"),
     }
 }
