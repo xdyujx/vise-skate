@@ -280,7 +280,7 @@ struct Config {
     float gun_face_rate_dps = 540.0f; // how fast that root turn follows the aim, degrees per second
     bool gun_head_look = true;      // 2026-12-10: neck and head turn toward the aim while aiming
     int gun_spine_full = 3;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend)
-    bool gun_step_off = true;       // 2026-12-10: aiming steps off (board in hand), releasing LT drops the board and rides
+    bool gun_drop_board = true;     // 2026-12-10: aiming while standing (board in hand) drops the board (Skate 3 drop)
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -372,7 +372,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_face_rate_dps = std::max(30.0f, static_cast<float>(ini_num(path, "gun_face_rate_dps", 540)));
     c.gun_head_look = ini_num(path, "gun_head_look", 1) != 0;
     c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 3)), 0, 9);
-    c.gun_step_off = ini_num(path, "gun_step_off", 1) != 0;
+    c.gun_drop_board = ini_num(path, "gun_drop_board", 1) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3908,21 +3908,15 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
         }
     }
     if (rb && !aiming) load_clip(player_ped());
-    // 2026-12-10 (user): aiming steps off the board, board in hand (Skate 3 off-board); letting go of LT drops the board
-    // and rides again. Both are Skate's own Y (ToggleOffBoardState: mount / dismount), sent as a short tap.
+    // 2026-12-10 (user): aiming while standing (off the board, board in hand) drops the board, Skate 3's own drop
+    // (OB_DropBoard: a full LT pull from not-full, offboard_intentions.rs); while riding nothing changes.
     {
-        static int y_ticks = 0;          // ticks left of the synthetic Y tap
-        static bool stepped_off = false;  // this aim stepped off: LT release mounts again
-        if (g->cfg.gun_step_off) {
-            if (rb && !aiming && on_board) y_ticks = 3, stepped_off = true, LOGI("gun: aim: stepping off, board in hand (Y)");
-            if (!rb && aiming && stepped_off) {
-                stepped_off = false;
-                if (!on_board) y_ticks = 3, LOGI("gun: aim over: board drop, riding again (Y)");
-            }
-        }
-        if (y_ticks > 0) {
-            --y_ticks;
-            run_pad.buttons = static_cast<uint16_t>(run_pad.buttons | kXY);
+        static int lt_ticks = 0;  // ticks left of the synthetic full LT pull
+        if (g->cfg.gun_drop_board && rb && !aiming && !on_board)
+            lt_ticks = 3, LOGI("gun: aim while standing: dropping the board (Skate LT)");
+        if (lt_ticks > 0) {
+            --lt_ticks;
+            run_pad.left_trigger = 255;
         }
     }
     set_aim(rb, rb ? "LT held" : "LT released");
