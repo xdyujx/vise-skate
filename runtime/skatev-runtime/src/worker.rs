@@ -82,6 +82,8 @@ pub enum Job {
     LipRule(bool),
     Difficulty(u32),
     CameraType(u32),
+    /// Profile stance: 0 regular, 1 goofy (2026-12-10, sv_set_stance).
+    Stance(u32),
     /// D-pad gestures [up, down, left, right] (None: off).
     Gestures(Option<[u32; 4]>),
     /// Posture profile: 0 none, 1 stiff, 2 slouch, 3 buff.
@@ -606,7 +608,7 @@ fn run(
     mesh_budget: usize,
     board_only: bool,
     hall_of_meat: (bool, bool),
-    natural_stance: u32,
+    mut natural_stance: u32,
     jobs: mpsc::Receiver<Job>,
     shared: &Mutex<Shared>,
     log: &Log,
@@ -797,6 +799,7 @@ fn run(
             match result {
                 Ok(mut s) => {
                     apply_settings(&mut s, hom.enabled(), bail_limit, air_limit, lip_rule, difficulty, camera_type, prefs);
+                    s.set_natural_stance(natural_stance);  // 2026-12-10: sv_set_stance may have changed it
                     session = Some(s);
                     life(shared, |l| {
                         l.session_builds += 1;
@@ -846,6 +849,7 @@ fn run(
                             log,
                         )?;
                         apply_settings(&mut s, hom.enabled(), bail_limit, air_limit, lip_rule, difficulty, camera_type, prefs);
+                        s.set_natural_stance(natural_stance);  // 2026-12-10: sv_set_stance may have changed it
                         builder_jobs = Some(sender);
                         session = Some(s);
                         audio_state = crate::audio::map::State::default();
@@ -1033,6 +1037,13 @@ fn run(
                     camera_type = t;
                     if let Some(s) = session.as_mut() {
                         s.set_camera_type(t);
+                    }
+                }
+                Job::Stance(t) => {
+                    log(&format!("stance: {}", if t == 0 { "regular" } else { "goofy" }));
+                    natural_stance = t;
+                    if let Some(s) = session.as_mut() {
+                        s.set_natural_stance(t);
                     }
                 }
                 Job::Gestures(g) => {
@@ -1251,6 +1262,7 @@ fn run(
                 ) {
                     Ok((mut s, sender)) => {
                         apply_settings(&mut s, hom.enabled(), bail_limit, air_limit, lip_rule, difficulty, camera_type, prefs);
+                        s.set_natural_stance(natural_stance);  // 2026-12-10: sv_set_stance may have changed it
                         builder_jobs = Some(sender);
                         session = Some(s);
                         audio_state = crate::audio::map::State::default();

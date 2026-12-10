@@ -1117,6 +1117,16 @@ pub unsafe extern "C" fn sv_set_camera_type(rt: *mut c_void, camera_type: u32) -
     })
 }
 
+/// Profile stance (2026-12-10): 0 regular, 1 goofy; applied live and to every
+/// later session (create flag bit 3 only sets the first value). Returns 1 when queued.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_set_stance(rt: *mut c_void, goofy: u32) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        (goofy < 2 && rt.jobs.send(Job::Stance(goofy)).is_ok()) as u32
+    })
+}
+
 /// Skate 3's d-pad gestures (overlay patch 0045): catalog indices 0..37 for
 /// d-pad up, down, left, right; any index 37 or above turns gestures off.
 /// Applied live and to every later session. Returns 1 when queued.

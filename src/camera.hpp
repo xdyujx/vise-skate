@@ -28,6 +28,9 @@ namespace camera {
 // 2026-12-10 (user): Skate 3's camera angle, 0 Low / 1 High (the runtime's default), ini camera_type=low|high; the
 // menu sets it, plugin_entry's tick sends it with sv_set_camera_type.
 inline std::atomic<int> g_type{1};
+// 2026-12-10 (user): the skater's stance, 0 regular / 1 goofy (start: ini presentation_flags bit 3); LB + R3 sets it,
+// plugin_entry's tick sends it with sv_set_stance. Kept here with the camera: the riding options the quick menu toggles.
+inline std::atomic<int> g_goofy{0};
 
 // Plugin entry (no natives): reads the ini camera* keys.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);

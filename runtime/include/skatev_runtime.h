@@ -361,6 +361,8 @@ using SvSetLipRuleFn = std::uint32_t(__cdecl*)(void*, std::uint32_t);
 
 // sv_set_camera_type(rt, type): Skate 3's camera, 0 Low, 1 High (default). Export: sv_set_camera_type.
 using SvSetCameraTypeFn = std::uint32_t(__cdecl*)(void*, std::uint32_t);
+// sv_set_stance(rt, goofy): profile stance, 0 regular, 1 goofy, live and for later sessions (2026-12-10).
+using SvSetStanceFn = std::uint32_t(__cdecl*)(void*, std::uint32_t);
 // sv_set_gestures(rt, up, down, left, right): Skate 3's d-pad gestures, catalog indices 0..36;
 // any index 37 or above turns them off. Export: sv_set_gestures.
 using SvSetGesturesFn = std::uint32_t(__cdecl*)(void*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t);

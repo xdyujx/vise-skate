@@ -348,6 +348,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
         diagcoll::g_body.store(bc == "on" ? diagcoll::kBodyOn : bc == "off" ? diagcoll::kBodyOff : diagcoll::kBodyAuto);
     }
     camera::g_type.store(ini_str(path, "camera_type", "high") == "low" ? 0 : 1);  // 2026-12-10 (user)
+    camera::g_goofy.store((c.presentation_flags >> 3) & 1);  // the runtime's first stance (create flag bit 3)
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3623,6 +3624,23 @@ void cam_type_tick() {
     LOGI("Skate camera: %s (sv_set_camera_type(%d) -> %u)", want ? "High" : "Low", want, ret);
 }
 
+// 2026-12-10 (user): regular / goofy (camera::g_goofy, LB + R3) -> sv_set_stance when it changes
+void stance_tick() {
+    static int sent = -1;  // first live tick: the create flag already set it
+    Runtime& r = g->run;
+    const int want = camera::g_goofy.load();
+    if (!r.live()) return;
+    if (sent < 0) sent = static_cast<int>((g->cfg.presentation_flags >> 3) & 1);
+    if (want == sent) return;
+    sent = want;
+    auto fn = reinterpret_cast<SvSetStanceFn>(GetProcAddress(r.mod, "sv_set_stance"));
+    if (!fn) return LOGW("stance: no sv_set_stance export (older runtime)");
+    uint32_t ret = 0;
+    auto f = [&] { ret = fn(r.rt, static_cast<uint32_t>(want)); };
+    if (!guarded(f)) return runtime_fault("sv_set_stance");
+    LOGI("Skate stance: %s (sv_set_stance(%d) -> %u)", want ? "goofy" : "regular", want, ret);
+}
+
 namespace nhv {
 // CAMERA::GET_FINAL_RENDERED_CAM_COORD / _ROT / _FOV (profiles/natives.1.0.2.1.json, RVAs 0x03CD2F10 / 0x03CD3090 /
 // 0x03CD2FD0); ROT(i32 order) in radians like GET_GAMEPLAY_CAM_ROT(2) [vise-menu]; FOV unit read at run time
@@ -4704,6 +4722,7 @@ void tick_body() {
         rt_verbose_tick();  // 0.8.0: debug toggle (default off)
         world_coll_tick();  // 2026-12-09 (user): Debug body / deck collision switches
         cam_type_tick();    // 2026-12-10 (user): camera Low / High
+        stance_tick();      // 2026-12-10 (user): regular / goofy
         push_poll();  // 2026-12-09 clearfast: a push whose clearance ran on the job thread
         if (r & kRBake) bake::request_bake();
         if (r & kRBakeClear) bake::request_clear();

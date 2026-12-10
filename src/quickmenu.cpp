@@ -37,11 +37,13 @@ struct Slot {
 };
 struct Page {
     const char* name;
-    Slot slots[3];
+    Slot slots[4];
 };
+// 2026-12-10 (user): LB + L3 = camera Low / High, LB + R3 = regular / goofy (B stays free)
+constexpr uint16_t kXL3 = 0x0040, kXR3 = 0x0080;
 constexpr Page kPages[] = {
     {"Ride", {{kXA, Action::speed_boost, "Speed boost"}, {kXX, Action::jump_boost, "Jump boost"},
-              {kXB, Action::camera, "Camera"}}},
+              {kXL3, Action::camera, "Camera"}, {kXR3, Action::stance, "Stance"}}},
     // 2026-12-09: page 2 'Tools' removed (boards / teleports live on the LB pad card); Y is no longer taken
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages));
@@ -386,8 +388,8 @@ TickOut tick(const TickIn& in) {
     const bool active = s.on && in.riding && !in.menu_open && in.out;
     if (!lb_now && s.page_reset) s.page = 0;
     if (active && lb_now && lb_before) {
-        const uint16_t edges = static_cast<uint16_t>(rise & kFace & ~s.masked);
-        for (uint16_t bit : {kXA, kXX, kXB}) {  // 2026-12-09: Y left to Skate (no page switch)
+        const uint16_t edges = static_cast<uint16_t>(rise & (kFace | kXL3 | kXR3) & ~s.masked);
+        for (uint16_t bit : {kXA, kXX, kXB, kXL3, kXR3}) {  // 2026-12-09: Y left to Skate (no page switch)
             if (!(edges & bit)) continue;
             s.masked |= bit;  // hidden from Skate until released (even after LB goes up)
             if (bit == kXY) {
@@ -401,12 +403,12 @@ TickOut tick(const TickIn& in) {
             const Slot* slot = nullptr;
             for (const Slot& sl : pg.slots)
                 if (sl.button == bit && sl.action != Action::none) slot = &sl;
-            const char bn = bit == kXA ? 'A' : bit == kXX ? 'X' : 'B';
+            const char* bn = bit == kXA ? "A" : bit == kXX ? "X" : bit == kXL3 ? "L3" : bit == kXR3 ? "R3" : "B";
             if (!slot) {
-                logf(VISE_LOG_INFO, "LB + %c on page '%s': free slot (masked, nothing)", bn, pg.name);
+                logf(VISE_LOG_INFO, "LB + %s on page '%s': free slot (masked, nothing)", bn, pg.name);
                 continue;
             }
-            logf(VISE_LOG_INFO, "LB + %c on page '%s' -> %s (state '%s', %.1f m/s)", bn, pg.name, slot->label,
+            logf(VISE_LOG_INFO, "LB + %s on page '%s' -> %s (state '%s', %.1f m/s)", bn, pg.name, slot->label,
                  in.out->state_utf8, hspeed(in.out));
             if (s.faulted && (slot->action == Action::speed_boost || slot->action == Action::jump_boost)) {
                 logf(VISE_LOG_WARN, "boosts are off for this session (a runtime call faulted)");
@@ -418,7 +420,13 @@ TickOut tick(const TickIn& in) {
                 case Action::camera: {  // atomic only; plugin_entry's cam_type_tick sends it and logs the readback
                     const int t = camera::g_type.load() ? 0 : 1;
                     camera::g_type.store(t);
-                    logf(VISE_LOG_INFO, "LB + B: camera -> %s", t ? "High" : "Low");
+                    logf(VISE_LOG_INFO, "LB + L3: camera -> %s", t ? "High" : "Low");
+                    break;
+                }
+                case Action::stance: {  // atomic only; plugin_entry's stance_tick sends it (sv_set_stance)
+                    const int t = camera::g_goofy.load() ? 0 : 1;
+                    camera::g_goofy.store(t);
+                    logf(VISE_LOG_INFO, "LB + R3: stance -> %s", t ? "goofy" : "regular");
                     break;
                 }
                 default: out.host = slot->action; break;
@@ -437,14 +445,17 @@ TickOut tick(const TickIn& in) {
         const Page& pg = kPages[s.page];
         (void)pg;  // 2026-12-09: the "Quick: <page>" title row was removed (user); s.title stays empty
         for (const Slot& sl : pg.slots) {
-            if (sl.action == Action::none || s.nrows >= 3) continue;
+            if (sl.action == Action::none || s.nrows >= 4) continue;
             hud_overlay::LegendIn::QuickRow& r = s.rows[s.nrows++];
             r = {};
-            r.glyph = sl.button == kXA ? 'A' : sl.button == kXX ? 'X' : sl.button == kXB ? 'B' : 'Y';
+            r.glyph = sl.button == kXA ? 'A' : sl.button == kXX ? 'X' : sl.button == kXB ? 'B'
+                    : sl.button == kXL3 ? 'L' : sl.button == kXR3 ? 'R' : 'Y';
             r.lit = (b & sl.button) != 0;
             std::snprintf(r.text, sizeof(r.text), "%s", sl.label);
             if (sl.action == Action::camera)
                 std::snprintf(r.text, sizeof(r.text), "Camera: %s", camera::g_type.load() ? "High" : "Low");
+            if (sl.action == Action::stance)
+                std::snprintf(r.text, sizeof(r.text), "Stance: %s", camera::g_goofy.load() ? "Goofy" : "Regular");
             const bool boost = sl.action == Action::speed_boost || sl.action == Action::jump_boost;
             if (boost) {
                 const bool speed = sl.action == Action::speed_boost;

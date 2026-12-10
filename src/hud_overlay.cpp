@@ -47,7 +47,16 @@ constexpr size_t kMaxQueuedLogs = 200;
 
 enum Arm : uint8_t { kUp = 0, kDown = 1, kLeft = 2, kRight = 3,
                      kFaceA = 4, kFaceB = 5, kFaceX = 6, kFaceY = 7, kTitle = 8,  // 2026-12-09 quickmenu: face slots, title
-                     kItem = 9, kHint = 10 };  // 2026-12-09 padmenu: card list row (check box column), dim hint row
+                     kItem = 9, kHint = 10,  // 2026-12-09 padmenu: card list row (check box column), dim hint row
+                     kStickL = 11, kStickR = 12 };  // 2026-12-10: L3 / R3 slots (drawn like a face button)
+bool face_arm(int a) { return (a >= kFaceA && a <= kFaceY) || a == kStickL || a == kStickR; }
+const wchar_t* face_label(int a) {
+    static const wchar_t* const kAbxy[] = {L"A", L"B", L"X", L"Y"};
+    return a == kStickL ? L"L3" : a == kStickR ? L"R3" : kAbxy[(a - kFaceA) & 3];
+}
+Arm glyph_arm(char g) {
+    return g == 'A' ? kFaceA : g == 'B' ? kFaceB : g == 'X' ? kFaceX : g == 'L' ? kStickL : g == 'R' ? kStickR : kFaceY;
+}
 
 struct Row {
     Arm arm = kUp;
@@ -616,7 +625,7 @@ void dpad(Canvas& cv, float cx, float cy, float sz, Arm own, Rgb own_col) {
 // 2026-12-09 quickmenu: an Xbox face button (filled circle in its colour; the letter is drawn as text)
 void face(Canvas& cv, float cx, float cy, float sz, Arm a, bool lit, bool dim) {
     static const Rgb kFaceRgb[4] = {{0.33f, 0.70f, 0.25f}, {0.85f, 0.22f, 0.20f}, {0.20f, 0.45f, 0.90f}, {0.95f, 0.75f, 0.10f}};
-    const Rgb c = kFaceRgb[(a - kFaceA) & 3];
+    const Rgb c = a >= kStickL ? Rgb{0.42f, 0.44f, 0.50f} : kFaceRgb[(a - kFaceA) & 3];  // sticks: grey
     const float r = sz * 0.5f;
     if (lit) cv.rrect(cx - r - 1.5f, cy - r - 1.5f, cx + r + 1.5f, cy + r + 1.5f, r + 1.5f, kAccent, 1.0f);
     cv.rrect(cx - r, cy - r, cx + r, cy + r, r, c, dim ? 0.45f : 1.0f);
@@ -1001,13 +1010,14 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
                 cv.rrect(gx - rr, cy - rr, gx + rr, cy + rr, 2.5f * s, kArmOff, f.rows[i].dim ? 0.45f : 0.95f);
                 if (f.rows[i].check > 0) cv.rrect(gx - rr + 2 * s, cy - rr + 2 * s, gx + rr - 2 * s, cy + rr - 2 * s, 1.5f * s, kGood, 1.0f);
             }
-        } else if (arm >= kFaceA && arm <= kFaceY) {  // 2026-12-09 quickmenu: face slot glyph + its letter
+        } else if (face_arm(arm)) {  // 2026-12-09 quickmenu: face slot glyph + its letter (2026-12-10: L3 / R3)
             face(cv, gx, cy, L.glyph, arm, hl, f.rows[i].dim);
-            const wchar_t letter[2] = {L"ABXY"[arm - kFaceA], 0};
+            const wchar_t* letter = face_label(arm);
+            const int ln = static_cast<int>(wcslen(letter));
             SIZE lsz{};
-            GetTextExtentPoint32W(g.mask_dc, letter, 1, &lsz);
+            GetTextExtentPoint32W(g.mask_dc, letter, ln, &lsz);
             TextOutW(g.mask_dc, static_cast<int>(std::lround(gx - lsz.cx * 0.5f)), static_cast<int>(std::lround(cy - tm.tmHeight * 0.5f)),
-                     letter, 1);
+                     letter, ln);
         } else {
             dpad(cv, gx, cy, L.glyph, arm, own);
         }
@@ -1043,13 +1053,14 @@ bool render(Gdi& g, const Frame& f, const Layout& L, const Anim& an = Anim{}) {
             float tx = sx + L.pad + L.glyph + L.gap;
             if (no_glyph(arm)) {
                 tx = sx + L.pad;
-            } else if (arm >= kFaceA && arm <= kFaceY) {
+            } else if (face_arm(arm)) {
                 face(cv, gx, cy, L.glyph, arm, false, f.side[k].dim);
-                const wchar_t letter[2] = {L"ABXY"[arm - kFaceA], 0};
+                const wchar_t* letter = face_label(arm);
+                const int ln = static_cast<int>(wcslen(letter));
                 SIZE lsz{};
-                GetTextExtentPoint32W(g.mask_dc, letter, 1, &lsz);
+                GetTextExtentPoint32W(g.mask_dc, letter, ln, &lsz);
                 TextOutW(g.mask_dc, static_cast<int>(std::lround(gx - lsz.cx * 0.5f)),
-                         static_cast<int>(std::lround(cy - tm.tmHeight * 0.5f)), letter, 1);
+                         static_cast<int>(std::lround(cy - tm.tmHeight * 0.5f)), letter, ln);
             } else {
                 dpad(cv, gx, cy, L.glyph, arm, kArmOwn);
             }
@@ -1919,7 +1930,7 @@ void editor_frame(const LegendIn::Editor& ed, bool preview_on, Frame& f) {
     side(kTitle, ed.axis, false);
     for (int i = 0; i < ed.nfaces && i < 4; ++i) {
         const LegendIn::QuickRow& q = ed.faces[i];
-        side(q.glyph == 'A' ? kFaceA : q.glyph == 'B' ? kFaceB : q.glyph == 'X' ? kFaceX : kFaceY, q.text, q.dim);
+        side(glyph_arm(q.glyph), q.text, q.dim);
     }
     side(kHint, ed.hint[0], true);
     side(kHint, ed.hint[1], true);
@@ -2081,7 +2092,7 @@ bool legend_tick(const LegendIn& in) {
             if (in.quick_title[0]) set_row(f, kTitle, in.quick_title);  // 2026-12-09: no "Quick: Ride" title (user)
             for (int i = 0; i < in.quick_n && i < 4; ++i) {
                 const LegendIn::QuickRow& q = in.quick_rows[i];
-                const Arm a = q.glyph == 'A' ? kFaceA : q.glyph == 'B' ? kFaceB : q.glyph == 'X' ? kFaceX : kFaceY;
+                const Arm a = glyph_arm(q.glyph);
                 if (Row* r = set_row(f, a, q.text)) r->bar = q.bar, r->dim = q.dim;
                 if (q.lit) f.highlight = static_cast<int8_t>(f.nrows - 1);
             }
