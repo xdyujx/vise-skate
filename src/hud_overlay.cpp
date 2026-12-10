@@ -175,6 +175,7 @@ struct State {
     float slot_px = 107.0f;  // 2026-12-09 cardstyle2: 100 -> 107 (the game's slots measured in the user's captures)
     char slot_label[24] = "Skate";
     ULONGLONG lb_since = 0;  // tick: when LB went down (0 = up)
+    bool lb_skate = false;   // tick: skating when LB went down (the card type holds until LB is released)
     // 2026-12-09 cardstyle2: wheel mode on foot (legend_wheel_mode), the two anchors (client fractions, any thread),
     // the Card position controls' state, the VISE Menu preview, the ini path for saving
     bool wheel_mode = true;
@@ -1993,7 +1994,10 @@ bool legend_tick(const LegendIn& in) {
     const Arm arm_go = in.start_left ? kLeft : kRight, arm_next = in.start_left ? kRight : kLeft;
     const char* go_text = in.skate_on ? "Stop skating" : "Start skating";
     int mode = kModeLegacy;
-    if (s.slot_on) mode = (in.riding || in.board_out || !s.wheel_mode) ? kModeSkate : kModeWheel;
+    // 2026-12-10 (user): starting / stopping with LB held keeps this hold's card type (no skate card over the weapon
+    // wheel); the other one shows at the next LB press
+    if (!lb) s.lb_skate = in.riding || in.board_out;
+    if (s.slot_on) mode = (s.lb_skate || !s.wheel_mode) ? kModeSkate : kModeWheel;
     // 2026-12-09 cardstyle3: skate card: start / stop lives in the slot's bottom bar (glyph + "Stop"); cardstyle4: the
     // next-page glyph sits left of the tabs in the bar (no "Next" row); the old look (legend_slot=0) keeps both rows
     const uint16_t go_bit = in.start_left ? kXDpadLeft : kXDpadRight, next_bit = in.start_left ? kXDpadRight : kXDpadLeft;

@@ -117,6 +117,7 @@ struct State {
     int ramp_cat = 0;  // 2026-12-09 forge: the category the Ramps > Model list shows
     // output for legend()
     bool active = false, last_riding = false;
+    bool lb_skate = false;  // 2026-12-10: skating when LB went down (hud_overlay latches the same)
     List list;
     char flash[48] = {};
     ULONGLONG flash_until = 0;
@@ -597,9 +598,11 @@ TickOut tick(const TickIn& in) {
     s.next_req = false;
     // 2026-12-09 cardstyle2: board out (skating / activating / bail handoff) too; on foot only without wheel mode (the
     // wheel slot is not a card)
+    // 2026-12-10 (user): the card type is chosen at the LB press: start skating from the weapon wheel (LB + d-pad) and
+    // the card waits for the next press; stop with LB held and the card stays until LB is released
+    if (!lb) s.lb_skate = in.riding || in.board_out;
     const bool active = s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
-                        (in.riding || in.board_out ||
-                         (s.gate_on_foot && in.on_foot_ok && !hud_overlay::wheel_mode_on()));
+                        (s.lb_skate || (s.gate_on_foot && in.on_foot_ok && !hud_overlay::wheel_mode_on()));
     if (active != s.active) {
         if (s.shows < 200) {
             ++s.shows;
