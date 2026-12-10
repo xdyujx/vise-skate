@@ -1117,7 +1117,10 @@ bool vfs_check_on_spawn() {
              "skateboard override (vise.log, last vise-vfs line about %s): %s -> %s", kVfsFile, s.vfs_kind,
              vfs_meaning(s.vfs_kind));
     }
-    if (std::strcmp(s.vfs_kind, "skipped_loaded") != 0 || s.cfg.override_wait_ms <= 0) return false;
+    // 2026-12-10: "none" (vise-vfs has not bound the file yet) waits too: requesting now would load the stock drawable
+    // first and make vise-vfs skip the override (2026-12-10-ztyp-custom-board.md)
+    const bool unbound = !std::strcmp(s.vfs_kind, "none");
+    if ((!unbound && std::strcmp(s.vfs_kind, "skipped_loaded") != 0) || s.cfg.override_wait_ms <= 0) return false;
     if (s.refresh_gaveup == s.vfs_seq) {
         // waited for this skipped_loaded line already: a second wait only if the drawable left memory since
         if (model_bool(nh::HAS_MODEL_LOADED, "HAS_MODEL_LOADED")) return false;
@@ -1127,6 +1130,10 @@ bool vfs_check_on_spawn() {
     s.refresh_next_load = s.refresh_next_scan = 0;
     s.refresh_loaded = -1;
     model_void(nh::SET_MODEL_AS_NO_LONGER_NEEDED, "SET_MODEL_AS_NO_LONGER_NEEDED");
+    if (unbound)
+        BLOGW("skateboard override: waiting up to %d ms (ini board_override_wait_ms) for vise-vfs to bind %s before "
+              "requesting the board (a request first would load the stock drawable)", s.cfg.override_wait_ms, kVfsFile);
+    else
     BLOGW("skateboard override: waiting up to %d ms (ini board_override_wait_ms) for the edited board: the plugin "
           "released the model; once HAS_MODEL_LOADED reads 0 (the stock drawable left memory: move away from shops "
           "with skateboard racks) use VISE Menu > Extensions > vise-vfs > 'Rescan mods/ & mods/stream/' and the board "
@@ -2186,12 +2193,13 @@ void prewarm() {
     const int m = resolve_model(s.sel);  // 2026-12-09 boardload: substitutes
     if (m == 0 && s.cfg.override_check && s.cfg.override_wait_ms > 0) {
         // 2026-12-09 boardload: no idle request while the skateboard's override was skipped (the request would hold
-        // the stock drawable in memory and block the refresh)
+        // the stock drawable in memory and block the refresh). 2026-12-10: nor before vise-vfs has bound the file
+        // ("none"): our own early request loaded the stock drawable and made vise-vfs skip the override
         vfs_scan();
-        if (!std::strcmp(s.vfs_kind, "skipped_loaded")) {
+        if (!vfs_good(s.vfs_kind)) {
             if (!s.prewarm_skip_logged)
-                BLOGI("prewarm: skateboard not requested while idle: vise-vfs skipped its override (stock drawable "
-                      "resident); the spawn waits for the override (ini board_override_wait_ms)");
+                BLOGI("prewarm: skateboard not requested while idle: vise-vfs override %s (requested once it is bound)",
+                      s.vfs_kind);
             s.prewarm_skip_logged = true;
             return;
         }
