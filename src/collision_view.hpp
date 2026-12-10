@@ -29,6 +29,7 @@
 
 #include <skatev_runtime.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -97,4 +98,7 @@ struct Stats {
 void stats(Stats& out);  // resets the sums
 std::string legend();    // the colour legend for the log
 
+// 2026-12-10 (user): Debug "Show directions" (last row): arrows at the player for the GTA ped heading and the Skate
+// directions the animation and the aim use; plugin_entry's view_tick draws them and logs the values once a second.
+inline std::atomic<bool> g_dirs{false};
 }  // namespace cview

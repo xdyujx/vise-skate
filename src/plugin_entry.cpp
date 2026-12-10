@@ -4107,7 +4107,7 @@ void view_compose_local() {
 void view_tick(const vise::NativeHandle& pp) {
     const bool full = g_view_on.load() || bake_tool::wants_view() || rails::wants_view();  // aim / bake / rails editor
     // 2026-12-09 dynobj: the Review page's aim cursor alone shows only the tool lines (no collision triangles)
-    const bool aim_only = !full && aimmark::wants_view();
+    const bool aim_only = !full && (aimmark::wants_view() || cview::g_dirs.load());  // 2026-12-10: directions = tool lines
     const bool on = full || aim_only;
     const ULONGLONG now = GetTickCount64();
     if (on && aim_only != g_aim_only) {  // full <-> aim only: drop the triangle copy (set_active(false) frees it)
@@ -4261,6 +4261,48 @@ void view_tick(const vise::NativeHandle& pp) {
                 }
                 // 2026-12-09 dynobj: Review page aim cursor (hit cross, the hit object's box; dot + label on screen)
                 aimmark::view_lines([&](const float a[3], const float b[3], uint8_t col) { add(a, b, col, 0, cview::kTool); });
+                // 2026-12-10 (user): Debug "Show directions": flat arrows at the ped, one height and colour each, for
+                // the headings the placement, the animation and the aim actually use (GTA heading: forward (-sin, cos)).
+                if (cview::g_dirs.load()) {
+                    const SvOutput& o = g->out;
+                    float h_skate = NAN, h_board = NAN, h_pelvis = NAN;
+                    if (g->run.live()) {
+                        h_skate = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad);
+                        const SvQuat& q = o.board_rotation;  // nose = q * (0, 1, 0)
+                        const float nx = 2.0f * (q.x * q.y - q.w * q.z), ny = 1.0f - 2.0f * (q.x * q.x + q.z * q.z);
+                        if (nx * nx + ny * ny > 1e-4f) h_board = std::atan2(-nx, ny);
+                        float b = 0.0f;
+                        if (pose::body_heading(b)) h_pelvis = b;
+                    }
+                    const float h_ped = heading_rad(pp), h_cam = rot.z;
+                    struct Dir { float h; uint8_t col; float z; float len; const char* name; };
+                    const Dir dirs[] = {{h_ped, 7, 0.15f, 1.6f, "GTA ped (white)"},
+                                        {h_skate, 3, 0.30f, 1.4f, "Skate heading+180 (yellow)"},
+                                        {h_board, 2, -0.85f, 1.2f, "board nose (orange)"},
+                                        {h_pelvis, 1, 0.0f, 1.2f, "Skate pelvis (green)"},
+                                        {h_cam, 5, 0.55f, 2.0f, "camera / aim (cyan)"}};
+                    for (const Dir& d : dirs) {
+                        if (!std::isfinite(d.h + pc.x + pc.y + pc.z)) continue;
+                        const float fx = -std::sin(d.h), fy = std::cos(d.h);
+                        const float a[3] = {pc.x, pc.y, pc.z + d.z};
+                        const float t[3] = {pc.x + fx * d.len, pc.y + fy * d.len, pc.z + d.z};
+                        add(a, t, d.col, 1, cview::kTool);
+                        for (int sgn = -1; sgn <= 1; sgn += 2) {  // arrow head
+                            const float hx = -std::sin(d.h + sgn * 2.6f), hy = std::cos(d.h + sgn * 2.6f);
+                            const float e[3] = {t[0] + hx * 0.25f, t[1] + hy * 0.25f, t[2]};
+                            add(t, e, d.col, 1, cview::kTool);
+                        }
+                    }
+                    static ULONGLONG next_dir_log = 0;
+                    if (now >= next_dir_log) {
+                        next_dir_log = now + 1000;
+                        auto deg = [](float r) { return std::isfinite(r) ? r * kRadToDeg : NAN; };
+                        LOGI("directions: GTA ped %.1f | Skate heading+180 %.1f | board nose %.1f | Skate pelvis %.1f | "
+                             "camera %.1f deg | aiming %d, state '%s'",
+                             deg(h_ped), deg(h_skate), deg(h_board), deg(h_pelvis), deg(h_cam), camera::g_yield.load() ? 1 : 0,
+                             g->run.live() ? o.state_utf8 : "-");
+                    }
+                }
                 aimmark::view_screen(scr);
                 bake_tool::view_screen(scr);
                 cview::FrameIn f;

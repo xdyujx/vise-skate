@@ -62,6 +62,7 @@ enum class Kind : uint8_t {
     dbg_layer,      // 2026-12-09: arg = cview::Layer (rails, cars / peds; debuglegend: static / dynamic objects)
     dbg_world,      // 2026-12-09 debuglegend: world = the baked + auto-generated layers together
     dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
+    dbg_dirs,       // 2026-12-10 (user): Show directions (GTA ped vs Skate headings, aim)
     dbg_auto,       // 2026-12-09 (user): auto collision switch (auto_coll.hpp)
     dbg_coll,       // 2026-12-09 (user): arg = diagcoll::Which (auto_coll.hpp)
     dbg_wcache,
@@ -301,6 +302,7 @@ void build(List& l, int page, int level, bool view_on) {
             const int ni = aimmark::card_rows(info, 3);
             for (int i = 0; i < ni; ++i)
                 if (Item* it = add(l, Kind::none, 0, -1, "%s", info[i])) it->dim = true;
+            add(l, Kind::dbg_dirs, 0, cview::g_dirs.load() ? 1 : 0, "Show directions");  // 2026-12-10 (user): last
             break;
         }
         default: break;
@@ -432,6 +434,13 @@ Host activate(const Item& it, bool view_on) {
             diagcoll::g_on[it.arg].store(on);
             logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], on ? "on" : "off");
             flash("%s %s", names[it.arg], on ? "on" : "off");
+            return Host::none;
+        }
+        case Kind::dbg_dirs: {  // 2026-12-10 (user): atomic only; plugin_entry's view tick draws and logs
+            const bool on = !cview::g_dirs.load();
+            cview::g_dirs.store(on);
+            logf(VISE_LOG_INFO, "Debug: Show directions -> %s", on ? "on" : "off");
+            flash("Directions %s", on ? "on" : "off");
             return Host::none;
         }
         case Kind::dbg_hulk: {  // 2026-12-09 nativebump: atomic + env var only; reactions' tick acts
