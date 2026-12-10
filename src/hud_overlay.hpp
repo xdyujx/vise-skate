@@ -20,8 +20,8 @@
 // bottom bar with legend_slot_label + the page tabs), legend_slot_size=100 (px at 1080p). legend_x = the panel's left
 // edge (the slot box hangs left of it), legend_y = the bottom edge.
 // 2026-12-09 preview (notes/2026-12-09-pad-menu.md, "Model preview"): on the pad card's Boards / Ramps pages the slot box
-// shows a thumbnail of the highlighted model (offline renders baked into skate_previews_data.hpp by
-// code/tools/re/gen_skate_previews.py, PNG decoded with WIC on the window thread), cross-faded over legend_preview_fade;
+// shows a thumbnail of the highlighted model (offline renders read from skate_previews.bin, made by
+// tools/gen/gen_skate_previews.py; 2026-12-09 runtime-data; PNG decoded with WIC on the window thread), cross-faded over legend_preview_fade;
 // legend_preview=1, legend_preview_size=96 (px at 1080p; the slot widens to fit).
 // Invisible in exclusive fullscreen (larp: use borderless / Alt+Enter).
 #pragma once
@@ -87,7 +87,7 @@ struct LegendIn {
         bool pos_page = false;
         char pos_sel[40] = {};
         // 2026-12-09 preview: the model the highlighted row is about ("board:<id>" / "ramp:<id>", board::model_id /
-        // ramps::model_id; empty = none): the slot box shows its offline thumbnail (skate_previews_data.hpp) instead of
+        // ramps::model_id; empty = none): the slot box shows its offline thumbnail (skate_previews.bin) instead of
         // the skateboard icon, cross-fading when it changes (ini legend_preview, legend_preview_size, _fade)
         char preview[32] = {};
     };

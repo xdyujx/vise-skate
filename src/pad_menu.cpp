@@ -222,7 +222,10 @@ void build(List& l, int page, int level, bool view_on) {
         case kRamps:
             if (!ramps::enabled()) {
                 std::snprintf(l.title, sizeof(l.title), "Ramps");
-                if (Item* it = add(l, Kind::none, 0, -1, "Ramps are off (ini ramps=0)")) it->dim = true;
+                // 2026-12-09 runtime-data: no ramp_models.bin (or an invalid one) -> the setup has to generate it
+                if (Item* it = add(l, Kind::none, 0, -1, "%s", ramps::models_missing() ? "Ramp models not generated: run Setup"
+                                                                                       : "Ramps are off (ini ramps=0)"))
+                    it->dim = true;
             } else if (level == 0) {
                 std::snprintf(l.title, sizeof(l.title), "Ramps (%d placed)", ramps::placed_count());
                 std::snprintf(l.hint, sizeof(l.hint), "A do");

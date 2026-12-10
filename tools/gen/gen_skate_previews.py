@@ -1,8 +1,9 @@
 """vise-skate card previews: small rendered thumbnails of every board / ramp model for the LB card (2026-12-09 preview).
 
 Game-derived images (GTA VI 1.0.2.1 archives): each model's own drawable mesh and diffuse texture, rendered offline to a
-small transparent PNG in the card's style. For the repo audit: data read from the game, written into the plugin source as
-a generated header (like ramp_models_data.hpp) and into generated/data/previews/.
+small transparent PNG in the card's style. For the repo audit: data read from the game, written into generated/ only:
+the runtime data file generated/data/skate_previews.bin (the plugin loads it at startup; 2026-12-09 runtime-data), the
+PNGs in generated/data/previews/ and a reference header (tests and tools only; the plugin does not include it).
 
 For each accepted row of generated/data/board_models.json and generated/data/ramp_models.json this script:
   1. converts the model's drawable / fragment to glTF with vicerpf (`convert`; the .glb holds the high LOD as one node,
@@ -22,12 +23,19 @@ vicerpf cannot convert) and the card's drawn skateboard icon already is a skateb
 
 Outputs (paths relative to the workspace root):
   generated/data/previews/<board|ramp>_<id>.png                     one image per model (SIZE x SIZE, RGBA)
-  generated/include/skate_previews_data.hpp          --header (the PNG bytes; decoded with WIC at runtime)
+  generated/data/skate_previews.bin                  --bin (runtime data file, magic SKPV; installed to
+                                                     plugins/skate/data/; the PNG bytes, decoded with WIC at runtime)
+  generated/include/skate_previews_data.hpp          --header (the same PNG bytes as C++ arrays: reference for
+                                                     tests/skate_data_test.cpp; not compiled into the plugin)
   extracted/_analysis/card-render/2026-12-09-preview/contact_sheet.png  --sheet (every image over the card's slot colour)
 
 Usage:
   python -I tools/gen/gen_skate_previews.py
-      [--header PATH] [--sheet PATH] [--only ID,ID] [--size N]
+      [--header PATH] [--bin PATH] [--sheet PATH] [--only ID,ID] [--size N]
+
+skate_previews.bin payload (after the 32-byte header of skate_datafile.py; entry count = images), per image in the
+header's kImages order:
+  str key ("board:<id>" / "ramp:<id>"), u32 png length, png bytes
 """
 import argparse
 import json
@@ -43,6 +51,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gen_skate_board_models as bm  # noqa: E402
 import skate_paths as P  # noqa: E402  (game dump, vicerpf, generated/ paths: setup.ps1)
+import skate_datafile as DF  # noqa: E402  (runtime data files: header, CRC, build)
 
 ROOT = bm.ROOT
 VICERPF = bm.VICERPF
@@ -52,6 +61,7 @@ BOARDS_JSON = os.path.join(P.DATA, 'board_models.json')
 RAMPS_JSON = os.path.join(P.DATA, 'ramp_models.json')
 OUT_DIR = os.path.join(P.DATA, 'previews')
 OUT_HDR = os.path.join(P.INCLUDE, 'skate_previews_data.hpp')
+OUT_BIN = os.path.join(P.DATA, 'skate_previews.bin')
 OUT_SHEET = os.path.join(ROOT, 'extracted', '_analysis', 'card-render', '2026-12-09-preview', 'contact_sheet.png')
 
 SIZE = 128    # stored image side (px): the card draws it at legend_preview_size x scale (96 at 1080p -> 128 at 1440p)
@@ -468,6 +478,7 @@ def sheet(images, path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--header', default=OUT_HDR)
+    ap.add_argument('--bin', default=OUT_BIN)
     ap.add_argument('--sheet', default=OUT_SHEET)
     ap.add_argument('--only', default='')
     a = ap.parse_args()
@@ -524,7 +535,16 @@ def main():
     hdr.append('')
     hdr.append('}  // namespace preview_data')
     open(a.header, 'w', encoding='utf-8', newline='\n').write('\n'.join(hdr) + '\n')
-    print('wrote %d images (%d PNG bytes) -> %s, %s' % (len(done), total, a.header, a.sheet))
+    # 2026-12-09 runtime-data: the file the plugin loads (same images, same order as kImages)
+    w = DF.Writer()
+    for (kind, cid, *_), _ in done:
+        data = open(os.path.join(OUT_DIR, '%s_%s.png' % (kind, cid)), 'rb').read()
+        w.str('%s:%s' % (kind, cid))
+        w.u32(len(data))
+        w.raw(data)
+    nbin = DF.write_file(a.bin, b'SKPV', len(done), w.b, GAME_EXE)
+    print('wrote %d images (%d PNG bytes) -> %s (%d bytes), %s, %s' % (len(done), total, a.bin, nbin, a.header,
+                                                                       a.sheet))
     return 0
 
 

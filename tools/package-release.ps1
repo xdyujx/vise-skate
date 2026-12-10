@@ -2,18 +2,19 @@
 #
 #   .\tools\package-release.ps1 [-Version 0.1.0] [-SkateXma <skate-xma.exe>] [-Vicerpf <vicerpf.exe>] [-OutDir build\release]
 #
-# Layout of the zip (what Setup.cmd's player setup expects):
+# Layout of the zip (what 'Setup - Player.cmd' expects):
 #   bin\vise-skate.asi, bin\SkateVRuntime.dll, bin\xex_image.exe, bin\skate-xma.exe   prebuilt (no compilers needed)
 #   bin\vicerpf.exe + licenses\vicerpf\LICENSE                                       optional (vicerpf is MIT)
-#   vise-skate.ini, Setup.cmd, setup-gui.ps1, setup.ps1, install.ps1, setup.config.example.ps1
+#   vise-skate.ini, Setup - Player.cmd, setup-gui.ps1, setup.ps1, install.ps1, setup.config.example.ps1
 #   tools\*.ps1 (setup tools), tools\gen\*.py, tools\skate3\*.py + upstreams.lock.json  scripts only
 #   LICENSE, NOTICE, runtime\LICENSE, runtime\NOTICE
 #   licenses\skate-xma\  the LGPL text + SOURCE.txt (where its source is: repo url @ commit)
 #   README-player.md
 #
-# It REFUSES to package when the plugin compiles game-derived data in (generated\include\*_data.hpp included from
-# src\): a release must not carry anything converted from the game. Those includes have to become runtime-loaded
-# files first; this script only detects them.
+# It REFUSES to package when the plugin carries game-derived data: a source file including a generated header, or the
+# built .asi containing the old tables (PNG thumbnails, ramp / rail archetype names). Since 2026-12-09 runtime-data the
+# plugin reads that data at run time from files the player setup generates (generated\data\*.bin ->
+# bin\plugins\skate\data\); nothing from generated\ goes into the zip (checked at the end).
 #
 # Build first (setup.ps1 -Mode Dev): build\Release\vise-skate.asi, runtime\target\release\SkateVRuntime.dll +
 # xex_image.exe, generated\work\skate-xma\target\release\skate-xma.exe.
@@ -29,7 +30,12 @@ if (-not $OutDir) { $OutDir = Join-Path $Repo 'build\release' }
 
 function Stop-Package([string]$msg) { Write-Host "package-release: $msg" -ForegroundColor Red; exit 1 }
 
-# ---- 1. no game-derived data compiled into the plugin --------------------------------------------------------------
+# ---- 1. no game-derived data in the plugin (2026-12-09 runtime-data: a positive check) --------------------------------
+# The plugin reads the card thumbnails, ramp models and park rails at run time (src\skate_data.cpp, from the files the
+# player's own setup generates into generated\data\ and installs to bin\plugins\skate\data\). Two guards:
+#   a. no source file includes a generated header (generated\include\*_data.hpp: those are test / tool references);
+#   b. the built vise-skate.asi contains none of the old tables: no PNG image, no archetype name of a ramp model or a
+#      park rail template (names taken from the generated reference headers when present, plus a fixed list).
 $embedded = @('ramp_models_data.hpp', 'skate_previews_data.hpp', 'park_rails_data.hpp')
 $hits = @()
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'src') -Recurse -Include *.cpp, *.hpp, *.h, *.c) {
@@ -45,13 +51,32 @@ foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'src') -Recurse -Incl
         }
     }
 }
+$asiPath = Join-Path $Repo 'build\Release\vise-skate.asi'
+if (Test-Path -LiteralPath $asiPath) {
+    $markers = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($m in 'prop_am_racing_ramp_papa_3x5_10deg_01a', 'prop_am_jersey_barrier', 'prop_am_barrier_concrete_03b',
+                   'prop_am_bench_22a', 'prop_am_busstop_02a', 'ss_24_pipe_01', 'prop_am_statue_block_01a') { [void]$markers.Add($m) }
+    foreach ($h in 'ramp_models_data.hpp', 'park_rails_data.hpp') {
+        $hp = Join-Path $Repo "generated\include\$h"
+        if (Test-Path -LiteralPath $hp) {
+            foreach ($mm in [regex]::Matches([IO.File]::ReadAllText($hp), '"((?:prop|ss)_[a-z0-9_]+)"')) { [void]$markers.Add($mm.Groups[1].Value) }
+        }
+    }
+    # Latin-1 maps every byte to one char: byte-exact substring search over the binary
+    $bytes = [IO.File]::ReadAllBytes($asiPath)
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+    foreach ($m in $markers) { if ($text.Contains($m)) { $hits += "  build\Release\vise-skate.asi contains '$m' (a model table)" } }
+    $png = [Text.Encoding]::GetEncoding(28591).GetString([byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+    $npng = ([regex]::Matches($text, [regex]::Escape($png))).Count
+    if ($npng) { $hits += "  build\Release\vise-skate.asi contains $npng PNG image(s) (card thumbnails)" }
+    Write-Host "package-release: vise-skate.asi $([math]::Round($bytes.Length / 1MB, 2)) MB checked against $($markers.Count) model names + PNG signature: $(if ($hits) { 'FOUND' } else { 'clean' })"
+}
 if ($hits) {
-    Write-Host 'package-release: REFUSED. The plugin compiles game-derived data in:' -ForegroundColor Red
+    Write-Host 'package-release: REFUSED. The plugin carries game-derived data:' -ForegroundColor Red
     $hits | ForEach-Object { Write-Host $_ }
     Write-Host ''
-    Write-Host 'These headers are generated from the GTA VI dump (generated\include\), so a vise-skate.asi built with'
-    Write-Host 'them carries converted game data and must not be distributed. Load that data at run time from the'
-    Write-Host "player's generated\ folder (written by the player setup) instead, then package again."
+    Write-Host 'A vise-skate.asi built with converted game data must not be distributed. That data is loaded at run time'
+    Write-Host '(src\skate_data.cpp: plugins\skate\data\*.bin from the player setup): rebuild from a clean tree, then package again.'
     exit 2
 }
 
@@ -62,6 +87,9 @@ $bins = [ordered]@{
     'xex_image.exe'     = Join-Path $Repo 'runtime\target\release\xex_image.exe'
     'skate-xma.exe'     = $(if ($SkateXma) { $SkateXma } else { Join-Path $Repo 'generated\work\skate-xma\target\release\skate-xma.exe' })
 }
+# 2026-12-09 runtime-data: the rail census tool (our code + the Apache-2.0 runtime crate, no game data), so the player
+# setup can generate park_rails.bin without Rust. Optional: without it the player setup skips the park rails.
+$census = Join-Path $Repo 'generated\work\skate_rail_census\target\release\skate_rail_census.exe'
 $missing = @($bins.Keys | Where-Object { -not (Test-Path -LiteralPath $bins[$_]) } | ForEach-Object { "$_ ($($bins[$_]))" })
 if ($missing) { Stop-Package "build these first (setup.ps1 -Mode Dev -SkateData):`n  $($missing -join "`n  ")" }
 
@@ -83,6 +111,8 @@ function Copy-In([string]$src, [string]$rel) {
 }
 
 foreach ($k in $bins.Keys) { Copy-In $bins[$k] "bin\$k" }
+if (Test-Path -LiteralPath $census) { Copy-In $census 'bin\skate_rail_census.exe' }
+else { Write-Host "package-release: no $census (setup.ps1 -Mode Dev builds it): the player setup will skip the park rails" -ForegroundColor Yellow }
 if ($Vicerpf) {
     if (-not (Test-Path -LiteralPath $Vicerpf)) { Stop-Package "vicerpf not found: $Vicerpf" }
     Copy-In $Vicerpf 'bin\vicerpf.exe'
@@ -90,7 +120,7 @@ if ($Vicerpf) {
     if (-not $vl) { Stop-Package 'vicerpf is MIT: its LICENSE must ship with it, and none was found next to its source' }
     Copy-In $vl.FullName 'licenses\vicerpf\LICENSE'
 }
-foreach ($f in 'vise-skate.ini', 'Setup.cmd', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
+foreach ($f in 'vise-skate.ini', 'Setup - Player.cmd', 'setup-gui.ps1', 'setup.ps1', 'install.ps1', 'setup.config.example.ps1', 'LICENSE', 'NOTICE', 'runtime\LICENSE', 'runtime\NOTICE') {
     Copy-In (Join-Path $Repo $f) $f
 }
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Repo 'tools') -Filter *.ps1) { if ($f.Name -ne 'package-release.ps1') { Copy-In $f.FullName "tools\$($f.Name)" } }
@@ -106,7 +136,9 @@ Set-Content -LiteralPath (Join-Path $stage 'licenses\skate-xma\SOURCE.txt') -Enc
 )
 
 # a last guard: nothing game-derived in the staged tree
-$bad = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.Extension -in '.zdr', '.zft', '.ydr', '.rpf', '.zbn', '.skwc', '.svwc', '.glb', '.xex', '.iso' })
+$bad = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
+    $_.Extension -in '.zdr', '.zft', '.ydr', '.rpf', '.zbn', '.skwc', '.svwc', '.glb', '.xex', '.iso', '.bin' -or
+    $_.Name -like '*_data.hpp' -or $_.Name -in 'board_models.json', 'ramp_models.json', 'park_assets.json' -or $_.Extension -eq '.png' })
 if ($bad) { Stop-Package "game-derived files in the package: $($bad.FullName -join ', ')" }
 
 $zip = "$stage.zip"

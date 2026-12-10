@@ -20,7 +20,7 @@
 
 #include "bake_tool.hpp"
 #include "mini_json.hpp"
-#include "park_rails_data.hpp"
+#include "skate_data.hpp"  // 2026-12-09 runtime-data: park rails / templates / statics from park_rails.bin
 #include "rail_clearance.hpp"  // 2026-12-09 clearfast: the clearance pass (pure part, worker threads)
 #include "world_cache.hpp"  // 2026-12-09 dynobj2: map rails approach check (walkable surface below)
 
@@ -763,16 +763,16 @@ void qrot(const float q[4], const float v[3], float o[3]) {  // q * v * q^-1, q 
 }
 
 const rails_data::RailTemplate* find_template(uint64_t model) {
-    for (unsigned i = 0; i < rails_data::kRailTemplateCount; ++i) {
-        const rails_data::RailTemplate& t = rails_data::kRailTemplates[i];
+    for (const rails_data::RailTemplate& t : rails_data::table().templates) {
         if (t.count && (t.model == model || (model >> 32 == 0 && static_cast<uint32_t>(model) == t.joaat))) return &t;
     }
     return nullptr;
 }
 
 int find_static(uint64_t model, float x, float y, float z) {
-    for (unsigned i = 0; i < rails_data::kStaticPropCount; ++i) {
-        const rails_data::StaticProp& p = rails_data::kStaticProps[i];
+    const std::vector<rails_data::StaticProp>& statics = rails_data::table().statics;
+    for (size_t i = 0; i < statics.size(); ++i) {
+        const rails_data::StaticProp& p = statics[i];
         if (p.model == model && std::fabs(p.x - x) < 0.5f && std::fabs(p.y - y) < 0.5f && std::fabs(p.z - z) < 0.5f)
             return static_cast<int>(i);
     }
@@ -860,12 +860,12 @@ void props_scan() {
         const int st = find_static(model, p.x, p.y, p.z);
         if (st >= 0) {
             ++at_static;
-            const rails_data::StaticProp& sp = rails_data::kStaticProps[st];
+            const rails_data::StaticProp& sp = rails_data::table().statics[static_cast<size_t>(st)];
             const float dot = qe[0] * sp.qx + qe[1] * sp.qy + qe[2] * sp.qz + qe[3] * sp.qw;
             const float dotc = -qe[0] * sp.qx - qe[1] * sp.qy - qe[2] * sp.qz + qe[3] * sp.qw;
             if (std::fabs(dot) > 0.995f) ++s.quat_same;
             else if (std::fabs(dotc) > 0.995f) ++s.quat_conj;
-            if (s.static_logged.size() < rails_data::kStaticPropCount) s.static_logged.resize(rails_data::kStaticPropCount);
+            if (s.static_logged.size() < rails_data::table().statics.size()) s.static_logged.resize(rails_data::table().statics.size());
             if (!s.static_logged[st]) {
                 s.static_logged[st] = 1;
                 RLOGI("props: %s at (%.2f, %.2f, %.2f) is static placement #%d (table (%.2f, %.2f, %.2f)); engine "
@@ -895,7 +895,7 @@ void props_scan() {
             continue;
         }
         for (unsigned k = 0; k < t->count; ++k) {
-            const rails_data::TemplateRail& tr = rails_data::kTemplateRails[t->first + k];
+            const rails_data::TemplateRail& tr = rails_data::table().template_rails[static_cast<size_t>(t->first) + k];
             const float la[3] = {tr.ax, tr.ay, tr.az}, lb[3] = {tr.bx, tr.by, tr.bz};
             float wa[3], wb[3];
             qrot(qw4, la, wa);
@@ -2438,8 +2438,9 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     s.rails.clear();
     float total = 0;
     unsigned by_kind[3] = {};
-    for (unsigned i = 0; i < rails_data::kParkRailCount; ++i) {
-        const rails_data::ParkRail& p = rails_data::kParkRails[i];
+    // 2026-12-09 runtime-data: park_rails.bin (empty without it: no park rails, templates or statics)
+    const rails_data::Table& rd = rails_data::table();
+    for (const rails_data::ParkRail& p : rd.park_rails) {
         Rail r = table_rail(p.ax, p.ay, p.az, p.bx, p.by, p.bz, p.width, p.kind);
         r.src = p.src;
         if (!finish_rail(r)) continue;
@@ -2448,14 +2449,14 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
         s.rails.push_back(std::move(r));
     }
     unsigned trails = 0;
-    for (unsigned i = 0; i < rails_data::kRailTemplateCount; ++i) trails += rails_data::kRailTemplates[i].count;
-    RLOGI("config: %s; %zu park rails (ss_24 table v2, %.0f m total: %u lip pairs, %u tubes, %u static props; "
+    for (const rails_data::RailTemplate& t : rd.templates) trails += t.count;
+    RLOGI("config: %s; %zu park rails (ss_24 table v2 from park_rails.bin, %.0f m total: %u lip pairs, %u tubes, %u static props; "
           "gen_skate_park_rails.py), %u prop templates (%u rails), %u static prop placements; emitted within %.0f m as "
           "%.2f m wide x %.2f m deep strips, material %u; verify %s (%d probes/tick, flags %d options %d, aligned = "
           "centre hit within %.0f cm; emit only when open on both sides: %s); runtime check %s; live props scan %s; "
           "wall columns within %.2f m of a rail and down to %.1f m under it skipped; runtime verbose log %s",
           c.on ? "on" : "off (ini world_rails=0)", s.rails.size(), total, by_kind[0], by_kind[1], by_kind[2],
-          rails_data::kRailTemplateCount, trails, rails_data::kStaticPropCount, c.range, c.box_width, c.box_depth,
+          static_cast<unsigned>(rd.templates.size()), trails, static_cast<unsigned>(rd.statics.size()), c.range, c.box_width, c.box_depth,
           c.material, c.verify ? "on" : "off", c.verify_per_tick, c.flags, c.options, c.align_tol * 100.0f,
           c.verify && c.require_open ? "yes" : "no", c.audit ? "on" : "off (ini rails_audit=0)",
           c.props_scan ? "ON" : "off", c.wall_margin, c.post_depth, c.runtime_verbose ? "on" : "off");

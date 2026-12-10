@@ -2,7 +2,8 @@
 
 Game-derived data (GTA VI 1.0.2.1 archives): model names, name64 keys, archetype boxes and the collision triangles
 decoded from each model's own bound. For the repo audit: data read from the game, not our content; it is written into
-the plugin source as a generated header (like park_rails_data.hpp) and into generated/data/ramp_models.json.
+generated/ only: the runtime data file generated/data/ramp_models.bin (the plugin loads it at startup, 2026-12-09
+runtime-data), generated/data/ramp_models.json and a reference header (tests / tools only; not compiled into the plugin).
 
 For each curated model this script:
   1. finds its drawable (.zdr) or fragment (.zft) with vicerpf (gen_skate_board_models.find_entry) and extracts it
@@ -27,12 +28,22 @@ For each curated model this script:
 
 Outputs (paths relative to the workspace root):
   generated/data/ramp_models.json                         one row per model (accepted + rejected, evidence)
-  generated/include/ramp_models_data.hpp  --header (default: plugins/vise-skate/src/..., the main tree since the 2026-12-09 merge)
+  generated/data/ramp_models.bin          --bin (runtime data file, magic SKRM; installed to plugins/skate/data/)
+  generated/include/ramp_models_data.hpp  --header (the same tables as C++: reference for tests/skate_data_test.cpp
+                                          and tools/card_render; not compiled into the plugin)
 
 Usage:
   python -I tools/gen/gen_skate_ramp_models.py
-      [--header PATH] [--json PATH] [--check]
+      [--header PATH] [--bin PATH] [--json PATH] [--check]
 --check re-reads the header it wrote and compares every model's triangle count and bbox (round trip).
+
+ramp_models.bin payload (after the 32-byte header of skate_datafile.py; entry count = models):
+  u32 category count, per category: str id, str display
+  u32 triangle count, then 9 x f32 per triangle (model space, a b c), models' triangles back to back
+  per model (entry count): str id, str display, str group, str name, u64 key, u8 kind, u8 material, u8 fwd_axis,
+    i8 fwd_sign, f32 lo[3], f32 hi[3], f32 arch_lo[3], f32 arch_hi[3], u32 first, u32 count (triangles), u8 category,
+    f32 z_lift
+  Floats are the header's decimal text (f4) packed as binary32: bit-identical to the old compiled-in kTris / kModels.
 """
 import argparse
 import json
@@ -49,12 +60,14 @@ sys.path.insert(0, HERE)
 import zbn  # noqa: E402
 import gen_skate_board_models as bm  # noqa: E402
 import skate_paths as P  # noqa: E402  (game dump, vicerpf, generated/ paths: setup.ps1)
+import skate_datafile as DF  # noqa: E402  (runtime data files: header, CRC, build)
 
 ROOT = bm.ROOT
 VICERPF = bm.VICERPF
 EXTRACT = os.path.join(ROOT, 'extracted')
 OUT_JSON = os.path.join(P.DATA, 'ramp_models.json')
 OUT_HDR = os.path.join(P.INCLUDE, 'ramp_models_data.hpp')
+OUT_BIN = os.path.join(P.DATA, 'ramp_models.bin')
 SEG = 6
 
 # Materials (SK8V materials::surface ids, see notes 2026-12-09-entity-bounds.md): 1 smooth mineral (concrete),
@@ -519,6 +532,42 @@ def write_header(path, rows):
         f.write('\n'.join(lines))
 
 
+def write_bin(path, rows):
+    """2026-12-09 runtime-data: ramp_models.bin (layout in the module doc), the same values as write_header."""
+    w = DF.Writer()
+    w.u32(len(CATEGORIES))
+    for cid, cdisp in CATEGORIES:
+        w.str(cid)
+        w.str(cdisp)
+    w.u32(sum(len(r['tris']) for r in rows))
+    for r in rows:
+        for t in r['tris']:
+            for v in t:
+                for c in v:
+                    w.f32(f4(c))
+    first = 0
+    kinds = {'ramp': 0, 'ledge': 1, 'rail': 2}
+    for r in rows:
+        al = r['arch_lo'] or r['lo']
+        ah = r['arch_hi'] or r['hi']
+        for s in (r['id'], r['display'], r['group'], r['name']):
+            w.str(s)
+        w.u64(r['key'])
+        w.u8(kinds[r['kind']])
+        w.u8(r['material'])
+        w.u8(r['fwd_axis'])
+        w.i8(r['fwd_sign'])
+        for vec in (r['lo'], r['hi'], al, ah):
+            for x in vec:
+                w.f32(f4(x))
+        w.u32(first)
+        w.u32(len(r['tris']))
+        w.u8([c for c, _d in CATEGORIES].index(r['group']))
+        w.f32(f4(r['z_lift']))
+        first += len(r['tris'])
+    return DF.write_file(path, b'SKRM', len(rows), w.b, P.GAME_EXE)
+
+
 def check_header(path, rows):
     """Round trip: parse the header's float table and model rows back and compare."""
     text = open(path, encoding='utf-8').read()
@@ -544,6 +593,7 @@ def check_header(path, rows):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--header', default=OUT_HDR)
+    ap.add_argument('--bin', default=OUT_BIN)
     ap.add_argument('--json', default=OUT_JSON)
     ap.add_argument('--check', action='store_true')
     a = ap.parse_args()
@@ -597,6 +647,7 @@ def main():
     os.makedirs(os.path.dirname(a.header), exist_ok=True)
     write_header(a.header, rows)
     log('header: %s (%d models, %d triangles)' % (a.header, len(rows), sum(len(r['tris']) for r in rows)))
+    log('bin: %s (%d bytes)' % (a.bin, write_bin(a.bin, rows)))
     os.makedirs(os.path.dirname(a.json), exist_ok=True)
     js = {'generated': time.strftime('%Y-%m-%d %H:%M:%S'), 'tool': 'tools/gen/gen_skate_ramp_models.py',
           'note': 'game-derived (GTA VI 1.0.2.1): names, keys, boxes, collision triangle counts',

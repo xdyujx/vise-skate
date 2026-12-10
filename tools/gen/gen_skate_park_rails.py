@@ -1,9 +1,18 @@
 """Grind rails of the ss_24 skate park and rail templates for props, from the game's own drawables (2026-12-08, v2).
 
 Writes
-  - generated/include/park_rails_data.hpp: world rails (kParkRails), per-archetype rail templates in
-    the prop's local space (kRailTemplates / kTemplateRails) and the park's static prop placements (kStaticProps).
-    vise-skate world_rails.cpp emits each rail as a thin box in the runtime's host world (PORT.md sections 18, 22).
+  - generated/data/park_rails.bin (2026-12-09 runtime-data; magic SKPR, installed to plugins/skate/data/, loaded by
+    the plugin at startup): world rails, per-archetype rail templates in the prop's local space and the park's static
+    prop placements. vise-skate world_rails.cpp emits each rail as a thin box in the runtime's host world (PORT.md
+    sections 18, 22). Payload after the 32-byte header of skate_datafile.py (entry count = park rails):
+      per park rail: f32 ax, ay, az, bx, by, bz, width, str src, u8 kind
+      u32 template rail count, per rail: f32 ax, ay, az, bx, by, bz, width (prop space)
+      u32 template count, per template: u64 model (name64), u32 joaat, str name, u16 first, u16 count
+      u32 static prop count, per placement: u64 model, f32 x, y, z, qx, qy, qz, qw
+    Floats are the header's decimal text packed as binary32 (bit-identical to the old compiled-in tables).
+  - generated/include/park_rails_data.hpp: the same tables as C++ (kParkRails, kRailTemplates / kTemplateRails,
+    kStaticProps): the reference for tests/skate_data_test.cpp and the input of gen_skate_map_rails.py,
+    gen_skate_park_prebake.py and tools/automesh/edges_harness; not compiled into the plugin.
   - generated/data/park_assets.json: inventory of the park's ymap entities, archetypes, drawables, collision files,
     the quaternion check and a map-wide search for skate-like props.
   - extracted/_analysis/skatepark/gen_skate_park_rails.log (this run's output).
@@ -51,6 +60,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import skate_paths as P  # noqa: E402  (game dump, vicerpf, generated/ paths: setup.ps1)
+import skate_datafile as DF  # noqa: E402  (runtime data files: header, CRC, build)
 ROOT = P.WORKROOT  # extraction caches live under generated/work
 VICERPF = P.VICERPF
 CENSUS = P.CENSUS
@@ -60,6 +70,7 @@ GLB_DIR = os.path.join(PARK_DIR, 'glb')
 WORK = os.path.join(PARK_DIR, 'census')
 MERGED = P.GAME + '/levels.rpf/levels/americas/map/environment/island_01/city/suburbs_south/ss_merged.rpf'
 OUT = os.path.join(P.INCLUDE, 'park_rails_data.hpp')
+OUT_BIN = os.path.join(P.DATA, 'park_rails.bin')
 INVENTORY = os.path.join(P.DATA, 'park_assets.json')
 NAMES_CACHE = os.path.join(PARK_DIR, 'names_cache.json')
 DRAWABLE_CACHE = os.path.join(PARK_DIR, 'drawables_cache.json')
@@ -813,6 +824,7 @@ def main():
     print(len(allr), 'rails: %d lip, %d tube, %d prop' % tuple(sum(1 for r in allr if r['kind'] == k) for k in range(3)))
 
     write_header(allr, templates, statics)
+    write_bin(allr, templates, statics)
     write_inventory(ents, names, archetypes, templates, statics, qc, allr)
     print('done in %.0f s' % (time.time() - t0))
 
@@ -874,6 +886,41 @@ def write_header(allr, templates, statics):
     L += ['};', 'inline constexpr unsigned kStaticPropCount = %d;' % len(statics), '', '}  // namespace rails_data', '']
     open(OUT, 'w', newline='\n').write('\n'.join(L))
     print('wrote', OUT)
+
+
+def write_bin(allr, templates, statics):
+    """2026-12-09 runtime-data: park_rails.bin (layout in the module doc), the values write_header prints."""
+    w = DF.Writer()
+    for r in allr:
+        for v in (*r['a'], *r['b'], r['w']):
+            w.f32('%.3f' % v)
+        w.str(r['src'])
+        w.u8(r['kind'])
+    trs, tpl = [], []
+    for n in sorted(templates):
+        t = templates[n]
+        tpl.append((t['model'], t['joaat'], n, len(trs), len(t['rails'])))
+        trs += t['rails']
+    w.u32(len(trs))
+    for r in trs:
+        for v in (*r['a'], *r['b'], r['w']):
+            w.f32('%.3f' % v)
+    w.u32(len(tpl))
+    for m, j, n, f, c in tpl:
+        w.u64(m)
+        w.u32(j)
+        w.str(n)
+        w.u16(f)
+        w.u16(c)
+    w.u32(len(statics))
+    for st in statics:
+        w.u64(st['model'])
+        for v in st['pos']:
+            w.f32('%.3f' % v)
+        for v in qconj(st['quat']):
+            w.f32('%.5f' % v)
+    n = DF.write_file(OUT_BIN, b'SKPR', len(allr), w.b, P.GAME_EXE)
+    print('wrote', OUT_BIN, '(%d bytes)' % n)
 
 
 def write_inventory(ents, names, archetypes, templates, statics, qc, allr):

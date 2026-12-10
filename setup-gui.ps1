@@ -1,10 +1,10 @@
-# vise-skate setup wizard (WPF, Windows PowerShell 5.1 or PowerShell 7; no extra modules). Start it with Setup.cmd.
+# vise-skate setup wizard (WPF, Windows PowerShell 5.1 or PowerShell 7; no extra modules). Start it with "Setup - Player.cmd" or "Setup - Developer.cmd".
 #
 # Two modes:
-#   Player (default; Setup.cmd): for a release folder whose bin\ holds the prebuilt plugin. Welcome -> Your games (GTA VI
+#   Player (default; "Setup - Player.cmd"): for a release folder whose bin\ holds the prebuilt plugin. Welcome -> Your games (GTA VI
 #   folder, Skate 3 disc, larp folder; the rest under Advanced) -> Install (setup.ps1 -Mode Player: no compilers) -> Done.
 #   In a source checkout without bin\ it says the binaries must be built and offers the developer setup.
-#   Developer (Setup.cmd -Dev, or the Welcome page's button): every setting, the options, the full build:
+#   Developer ("Setup - Developer.cmd", or the Welcome page's button): every setting, the options, the full build:
 #   Welcome -> Paths (every setting of setup.config.ps1: Browse / Auto buttons, live check per row, the same checks as
 #   setup.ps1 -CheckOnly: tools\setup-checks.ps1) -> Options (what to run) -> Run (setup.ps1 -Protocol in a child
 #   process; its '##VS' progress lines drive the bars, the step list and the live log; Cancel kills the whole process
@@ -450,7 +450,7 @@ namespace VsSetup {
                 <TextBlock Style="{StaticResource H2}" Text="What happens"/>
                 <TextBlock Style="{StaticResource Body}" Text="1. Your folders are found automatically where possible."/>
                 <TextBlock Style="{StaticResource Body}" Text="2. Skate 3's physics, skater, HUD and sounds are converted."/>
-                <TextBlock Style="{StaticResource Body}" Text="3. The skateboard and the city's collision and grind rails are built from GTA VI."/>
+                <TextBlock Style="{StaticResource Body}" Text="3. The skateboard, ramps, card previews and the city's collision and grind rails are built from GTA VI."/>
                 <TextBlock Style="{StaticResource Body}" Text="4. Everything is installed into larp (the game is closed first if it runs; you are asked)."/>
               </StackPanel>
             </Border>
@@ -838,7 +838,7 @@ function Format-ConfigValue([string]$v) {
 function Save-Config([hashtable]$values) {
     $lines = [IO.File]::ReadAllLines($ExamplePath)
     $out = New-Object System.Collections.Generic.List[string]
-    $out.Add("# Written by the setup wizard (Setup.cmd) on $(Get-Date -Format 'yyyy-MM-dd HH:mm'); edit it here or run the wizard again.")
+    $out.Add("# Written by the setup wizard (Setup - Player / Developer.cmd) on $(Get-Date -Format 'yyyy-MM-dd HH:mm'); edit it here or run the wizard again.")
     $seen = @{}
     foreach ($l in $lines) {
         if ($l -match '^(\s*)(\w+)(\s*)=(\s*)(.*)$' -and $values.Contains($Matches[2])) {
@@ -1080,7 +1080,7 @@ function Receive-Jobs {
 # ---- Options page ---------------------------------------------------------------------------------------------------
 function Get-PlanEstimate {
     if ($S.Mode -eq 'Player') {
-        $t = 5 + 60 + 40 + 10
+        $t = 5 + 60 + 40 + 60 + 60 + 60 + 120 + 10  # + board catalogue, ramp models, previews, park rails (2026-12-09 runtime-data)
         if ($U.PlSkate.IsChecked) { $t += 900 }
         if ($U.PlWorld.IsChecked) { $t += 300 + 1500 + 900 + 600 }
         return $t

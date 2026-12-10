@@ -14,11 +14,14 @@ with the same variables set:
                         progress protocol, tools/setup-ui.ps1)
 
 Layout under generated/ (nothing here is committed):
-  include/                 generated C++ headers (ramp_models_data.hpp, skate_previews_data.hpp, park_rails_data.hpp)
+  include/                 reference C++ headers (ramp_models_data.hpp, skate_previews_data.hpp, park_rails_data.hpp):
+                           tests and offline tools only; the plugin does not include them (2026-12-09 runtime-data)
   mods/stream/vise_skate/  the edited board model (vise-vfs loose file)
   prebake/                 (retired 2026-12-09) old park prebake cells: no longer generated or installed
   world/                   setup.ps1 -WorldData: worldcache/ (world collision tiles), rails_prebake/, bounds/
-  data/                    intermediate catalogues (board_models.json, ramp_models.json, park_assets.json, previews)
+  data/                    the plugin's runtime data files (skate_previews.bin, ramp_models.bin, park_rails.bin:
+                           installed to bin/plugins/skate/data/; format in skate_datafile.py) + intermediate
+                           catalogues (board_models.json, ramp_models.json, park_assets.json, previews/)
   work/                    extraction / conversion caches (work/extracted/... mirrors the archive paths)
 """
 import os

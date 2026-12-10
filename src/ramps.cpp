@@ -4,7 +4,7 @@
 #include "ramps.hpp"
 
 #include "board.hpp"  // board::spawn_* (the task-token create path)
-#include "ramp_models_data.hpp"
+#include "skate_data.hpp"  // 2026-12-09 runtime-data: the model table from ramp_models.bin
 #include "ramps_store.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -58,19 +58,12 @@ constexpr uint64_t SET_ENTITY_ALPHA = 0xE2618458F20896D4ull;    // h, i32, b
 constexpr uint64_t RESET_ENTITY_ALPHA = 0xB88626548BB4610Bull;  // h
 }  // namespace nh
 
-using ramp_data::kModelCount;
-using ramp_data::kModels;
-// 2026-12-09 forge: the menus list one category at a time (skate_ui lends at most 12 labels, pad_menu 16 rows)
-static_assert(kModelCount > 0 && kModelCount <= 64, "ramps: model table size");
-constexpr bool categories_fit() {
-    for (int c = 0; c < ramp_data::kCategoryCount; ++c) {
-        int n = 0;
-        for (int i = 0; i < kModelCount; ++i) n += kModels[i].category == c;
-        if (n > 12) return false;
-    }
-    return true;
-}
-static_assert(categories_fit(), "at most 12 models per category (skate_ui kLabelPool)");
+// 2026-12-09 runtime-data: the model table is read at startup from ramp_models.bin (skate_data.cpp checks what the old
+// static_asserts did: 1..64 models, at most 12 per category (skate_ui lends at most 12 labels, pad_menu 16 rows),
+// triangle ranges, categories). Set by init; no file / an invalid one = 0 models = ramps off (cfg.on false, the Ramps
+// page says "Ramp models not generated: run Setup"), and ramps.json is left as it is.
+const ramp_data::Model* kModels = nullptr;
+int kModelCount = 0;
 
 struct Cfg {
     bool on = true;               // ramps
@@ -143,8 +136,9 @@ struct State {
     std::vector<Placed> placed;
     uint32_t next_id = 1;
     int sel = 0;
-    bool bad_model[kModelCount] = {};
-    bool cd_logged[kModelCount] = {};
+    bool bad_model[ramp_data::kMaxModels] = {};
+    bool cd_logged[ramp_data::kMaxModels] = {};
+    bool no_models = false;  // 2026-12-09 runtime-data: ramp_models.bin missing / invalid
     int busy = -1;  // index of the placement in model / submit / wait
     // Create jobs: the pin holder stays at one address from pin to unpin (the vector of placements reallocates). A
     // slot whose task was still running after 300 ticks stays taken for the session (left pinned, never reused).
@@ -363,6 +357,7 @@ int model_index(const std::string& id) {
 // Writes the placements to `path` (atomic: .tmp + MoveFileEx). 2026-12-09 forge: shared with the layout files.
 bool write_file(const std::wstring& path, const std::string& layout) {
     State& s = S();
+    if (s.no_models) return false;  // 2026-12-09 runtime-data: no model table: never overwrite the user's files
     ramps_store::File f;
     f.selected = kModels[s.sel].id;
     f.layout = layout;
@@ -537,7 +532,7 @@ void readback(Placed& p) {
     // world triangles: the model's (outward / up-facing in model space; R is a rotation, so kept) + the apron
     p.tris.clear();
     p.tris.reserve(md.count + 2);
-    const float* t = ramp_data::kTris + static_cast<size_t>(md.first) * 9;
+    const float* t = ramp_data::table().tris.data() + static_cast<size_t>(md.first) * 9;
     for (uint32_t i = 0; i < md.count; ++i, t += 9) {
         SvHostTri w{};
         to_world(p, t, w.a);
@@ -835,6 +830,11 @@ void init(const vise_host_api_v1* host, const std::wstring& ini, const std::wstr
     s.host = host;
     Cfg& c = s.cfg;
     c.on = ini_num(ini, L"ramps", 1) != 0;
+    // 2026-12-09 runtime-data: the models from ramp_models.bin (loaded before init by skate_data::load_all)
+    const ramp_data::Table& rt = ramp_data::table();
+    kModels = rt.info.ok() ? rt.models.data() : nullptr;
+    kModelCount = rt.info.ok() ? static_cast<int>(rt.models.size()) : 0;
+    s.no_models = kModelCount == 0;
     c.collision = ini_num(ini, L"ramps_collision", 1) != 0;
     c.place_dist = static_cast<float>(std::clamp(ini_num(ini, L"ramps_place_dist", 2.0), 0.0, 30.0));
     c.rotate_deg = static_cast<float>(std::clamp(ini_num(ini, L"ramps_rotate_deg", 45.0), -180.0, 180.0));
@@ -866,10 +866,18 @@ void init(const vise_host_api_v1* host, const std::wstring& ini, const std::wstr
           c.on ? 1 : 0, c.collision ? 1 : 0, c.place_dist, c.rotate_deg, c.pick_radius, c.stream_in, c.stream_out,
           c.world_radius, c.max, c.clear_margin, c.clear_above, c.apron ? 1 : 0, c.load_ticks, c.check_ms, kModelCount,
           tris, list.c_str());
+    if (s.no_models) {
+        RLOGW("no ramp models (%s): ramps off, the Ramps page says \"Ramp models not generated: run Setup\"; %ls is "
+              "left as it is",
+              skate_data::describe(rt.info, "ramp_models.bin").c_str(), s.path.c_str());
+        c.on = false;
+        return;
+    }
     if (c.on) load();
 }
 
 bool enabled() { return S().cfg.on; }
+bool models_missing() { return S().no_models; }
 
 bool tick(const vise::NativeHandle& ped, float qx, float qy) {
     State& s = S();
@@ -1080,8 +1088,8 @@ int find_id(uint32_t id) {
 std::wstring layout_path(int slot) { return S().dir + L"\\layouts\\layout" + std::to_wstring(slot) + L".json"; }
 }  // namespace
 
-int category_count() { return ramp_data::kCategoryCount; }
-const char* category_name(int c) { return c >= 0 && c < ramp_data::kCategoryCount ? ramp_data::kCategories[c].display : "?"; }
+int category_count() { return static_cast<int>(ramp_data::table().categories.size()); }
+const char* category_name(int c) { return c >= 0 && c < category_count() ? ramp_data::table().categories[static_cast<size_t>(c)].display : "?"; }
 int model_category(int m) { return m >= 0 && m < kModelCount ? kModels[m].category : -1; }
 float model_z_lift(int m) { return m >= 0 && m < kModelCount ? kModels[m].z_lift : 0.0f; }
 void model_box(int m, float lo[3], float hi[3]) {
@@ -1241,6 +1249,7 @@ bool remove(uint32_t id, const char* why) {
 
 void clear_all(const char* why) {
     State& s = S();
+    if (s.no_models) return;  // 2026-12-09 runtime-data
     RLOGI("clear all (%s): %zu placements", why, s.placed.size());
     for (Placed& p : s.placed) drop_entity(p, why);
     s.placed.clear();
@@ -1308,6 +1317,7 @@ bool layout_save(int slot) {
 
 bool layout_load(int slot) {
     State& s = S();
+    if (s.no_models) return false;  // 2026-12-09 runtime-data
     const std::wstring path = layout_path(slot);
     std::ifstream in(path, std::ios::binary);
     if (!in) {

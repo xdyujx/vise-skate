@@ -9,7 +9,7 @@
 // top probe behind a thin bar finds the ground below, so the column had no top).
 //
 // What: the ss_24 skate park's rails come from a table generated from the park's own drawables
-// (code/tools/re/gen_skate_park_rails.py -> park_rails_data.hpp: top line + width per rail). Each rail near the
+// (tools/gen/gen_skate_park_rails.py -> park_rails.bin, read at startup by skate_data.cpp: top line + width per rail). Each rail near the
 // player is emitted as a thin box (rails_box_width wide, rails_box_depth deep, metal material) whose top edge is the
 // rail's top: a convex lip with a clean drop on both sides that rails.rs accepts.
 // Live checks (natives, from the tick): once per rail in range, a few downward LOS probes across its top line say

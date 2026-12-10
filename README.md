@@ -41,9 +41,9 @@ exports `sv_set_host_world` (host-world triangles; ABI stays 8) and `sv_add_velo
 with cargo (`runtime/target/release/SkateVRuntime.dll`; same release profile as SK8V). `runtime/` is Apache-2.0
 ([runtime/LICENSE](runtime/LICENSE), [runtime/NOTICE](runtime/NOTICE) lists every source and change).
 
-## Easy setup: double-click `Setup.cmd`
+## Easy setup: double-click `Setup - Player.cmd` (or `Setup - Developer.cmd`)
 
-`Setup.cmd` opens the setup wizard (`setup-gui.ps1`, a window for Windows PowerShell 5.1 or PowerShell 7; nothing to
+`Setup - Player.cmd` (players) and `Setup - Developer.cmd` (building from source) open the setup wizard (`setup-gui.ps1`, a window for Windows PowerShell 5.1 or PowerShell 7; nothing to
 install).
 
 - **Player setup** (the default): for the release zip, whose `bin\` holds the prebuilt plugin (`vise-skate.asi`,
@@ -53,12 +53,12 @@ install).
   into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
   stance (Regular/Goofy) and the restart option. In a source checkout without `bin\` the wizard says the binaries
   must be built and offers the developer setup.
-- **Developer setup** (`Setup.cmd -Dev`, or the button on the first page): every path of `setup.config.ps1` with a
+- **Developer setup** (`Setup - Developer.cmd`, or the button on the first page): every path of `setup.config.ps1` with a
   live check, the options below (build, generators, Skate data, world data, install), then the same run.
 
 The wizard writes `setup.config.ps1` (and reads it next time), runs `setup.ps1` in the background with a progress
 bar per step, an overall bar with the time left, the live log (also saved under `build\setup-logs\`), Cancel (stops
-the whole process tree) and Retry (reruns from the failed step). `Setup.cmd -Demo` shows a simulated run that touches
+the whole process tree) and Retry (reruns from the failed step). `"Setup - Developer.cmd" -Demo` (from a terminal) shows a simulated run that touches
 nothing.
 
 The same progress shows in a console: `.\setup.ps1` draws a step list and bars. `-Protocol` prints machine-readable
@@ -66,9 +66,12 @@ The same progress shows in a console: `.\setup.ps1` draws a step list and bars. 
 `##VS progress step=gen-zdr pct=42 msg="..."`, `##VS step=gen-zdr state=done secs=12`. New switches:
 `-Mode Player|Dev` (default: Player when `bin\` holds the prebuilt plugin), `-Stance Regular|Goofy`.
 
-Release builds (developers): `tools\package-release.ps1` makes the player zip in `build\release\`. It refuses while
-the plugin compiles game-derived headers in (`generated\include\ramp_models_data.hpp`, `skate_previews_data.hpp`,
-`park_rails_data.hpp`): a distributed `.asi` must not carry converted game data.
+Release builds (developers): `tools\package-release.ps1` makes the player zip in `build\release\`. The plugin carries
+no game-derived data (since 2026-12-09 it reads the card thumbnails, ramp models and park rails at run time from the
+files the player's own setup generates, see below); the script checks that positively (no source includes a generated
+header; the built `.asi` holds no PNG and none of the ramp / rail archetype names) and puts nothing from `generated\`
+into the zip. It ships `bin\skate_rail_census.exe` (our tool, no game data) so the player setup can build the park
+rails without Rust.
 
 ## Setup (manual)
 
@@ -85,15 +88,22 @@ the plugin compiles game-derived headers in (`generated\include\ramp_models_data
       |---|---|---|
       | a | `gen_skateboard_zdr.py` | `mods/stream/vise_skate/mint_skateboards_dsp_01a.zdr`: the board model |
       | b | `gen_skate_board_models.py` | `data/board_models.json`: the board picker's models |
-      | c | `gen_skate_ramp_models.py` | `include/ramp_models_data.hpp`: placeable ramps with their collision |
-      | d | `gen_skate_previews.py` | `include/skate_previews_data.hpp`: card thumbnails |
-      | e | `gen_skate_park_rails.py` | `include/park_rails_data.hpp`: skate park rails |
+      | c | `gen_skate_ramp_models.py` | `data/ramp_models.bin`: placeable ramps with their collision |
+      | d | `gen_skate_previews.py` | `data/skate_previews.bin`: card thumbnails |
+      | e | `gen_skate_park_rails.py` | `data/park_rails.bin`: skate park rails |
 
-      Existing outputs are kept (`-Force` regenerates). The first run takes a few minutes.
+      Existing outputs are kept (`-Force` regenerates). The first run takes a few minutes. The `.bin` files are the
+      plugin's **runtime data files**: the plugin reads them at startup from `bin\plugins\skate\data\` (ini
+      `data_dir`); nothing game-derived is compiled into `vise-skate.asi`, so a clean checkout builds without them.
+      Missing or invalid files are logged (`[skate] data: ...`) and the plugin degrades: no thumbnails = the
+      skateboard icon, no ramp models = the Ramps page says "Ramp models not generated: run Setup", no park rails =
+      the park has no extra rails. The generators also write reference headers into `generated/include/` (used by
+      the tests and offline tools only). Format: `tools/gen/skate_datafile.py`.
    4. configures and builds the plugin with CMake: `build\Release\vise-skate.asi`.
 3. Install with the game closed: `.\install.ps1` (or `.\setup.ps1 -Install`). It copies into larp's `bin` folder:
    `plugins\vise-skate.asi` + `vise-skate.ini` (with `data_root` / `audio_cache` set from `SkateDataDir`),
-   `plugins\skate\SkateVRuntime.dll`, `mods\stream\vise_skate\*.zdr` and, after `-WorldData`, the world data. If the
+   `plugins\skate\SkateVRuntime.dll`, `plugins\skate\data\*.bin` (the runtime data files),
+   `mods\stream\vise_skate\*.zdr` and, after `-WorldData`, the world data. If the
    game is running, a dialog asks whether to close it, install and restart it; `-ForceClose [-Restart]` does that
    without asking. Replaced files are backed up first.
 
@@ -116,7 +126,7 @@ Pillow (`SkatePython`). A few minutes and about 1.5 GB. If you already converted
 
 Other switches: `-CheckOnly` (dependency check only), `-SkipGenerate`, `-SkipBuild`, `-Config <file>`.
 
-Building by hand once `generated/` is filled:
+Building by hand (no generated files needed to build; run the generators before installing):
 
 ```powershell
 cd runtime; cargo build --release; cd ..   # from runtime\, so rust-toolchain.toml (1.98.1) applies
@@ -124,8 +134,10 @@ cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DVISE_SDK_DIR=<VISE>\sdk\
 cmake --build build --config Release
 ```
 
-CMake stops with a message naming `setup.ps1` when a generated header is missing. `-DVISE_SKATE_TESTS=ON` adds the
-standalone tests (`object_rails_test`, `world_cache_test`, `ped_shapes_test`; no game needed).
+`-DVISE_SKATE_TESTS=ON` adds the standalone tests (`object_rails_test`, `world_cache_test`, `ped_shapes_test`,
+`skate_data_test`; no game needed). `ctest --test-dir build -C Release` runs `skate_data_test`: the loader on
+synthetic files and, when `generated/data` exists at configure time, on the real `.bin` files compared entry by entry
+with the generators' reference headers.
 
 ## Use
 

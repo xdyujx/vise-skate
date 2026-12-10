@@ -11,6 +11,8 @@
 #   plugins\vise-skate.asi, plugins\vise-skate.ini          build\Release (setup.ps1 step 4) + the repo's ini
 #   plugins\skate\SkateVRuntime.dll                        runtime\target\release (setup.ps1 step 2, cargo)
 #   mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr    generated\ (vise-vfs loose file: the board model)
+#   plugins\skate\data\skate_previews.bin, ramp_models.bin, park_rails.bin   generated\data (setup.ps1 step 3; the
+#                                                          plugin reads them at startup, ini data_dir; 2026-12-09)
 #   plugins\skate\worldcache\..., rails\prebake\..., cache\bounds\...   generated\world (only with setup.ps1 -WorldData)
 # Replaced files are backed up to <BackupDir>\vise-bin-<time>\; the last session's logs to <BackupDir>\logs\<time>\.
 # Agents: run it in the background; the dialog blocks until it is answered.
@@ -55,7 +57,11 @@ $entries = @(
     "$asi|plugins",
     "$ini|plugins",
     "$dll|plugins\skate",
-    "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate"
+    "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate",
+    # 2026-12-09 runtime-data: the plugin's game-derived tables (card thumbnails, ramp models, park rails)
+    "$gen\data\skate_previews.bin|plugins\skate\data",
+    "$gen\data\ramp_models.bin|plugins\skate\data",
+    "$gen\data\park_rails.bin|plugins\skate\data"
 )
 # Optional whole-map data (setup.ps1 -WorldData): folder trees copied as they are.
 $trees = @(

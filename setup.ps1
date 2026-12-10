@@ -1,5 +1,5 @@
 # vise-skate setup: rebuild the game-derived files from YOUR OWN GTA VI files, then build the plugin.
-# Easier: double-click Setup.cmd (the setup wizard, setup-gui.ps1: folder pickers, live checks, progress bars).
+# Easier: double-click "Setup - Developer.cmd" (or "Setup - Player.cmd"; the setup wizard, setup-gui.ps1: folder pickers, live checks, progress bars).
 #
 #   .\setup.ps1                     check dependencies, generate what is missing into generated\, build (Release)
 #   .\setup.ps1 -Force              regenerate every generated file even if it exists
@@ -36,9 +36,13 @@
 #   3. generators (tools\gen, Python, stdlib only), in this order:
 #        a. gen-zdr       gen_skateboard_zdr.py       -> generated\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr
 #        b. gen-boards    gen_skate_board_models.py   -> generated\data\board_models.json (board picker catalogue)
-#        c. gen-ramps     gen_skate_ramp_models.py    -> generated\include\ramp_models_data.hpp (+ data\ramp_models.json)
-#        d. gen-previews  gen_skate_previews.py       -> generated\include\skate_previews_data.hpp (needs b + c)
-#        e. gen-parkrails gen_skate_park_rails.py     -> generated\include\park_rails_data.hpp (+ data\park_assets.json)
+#        c. gen-ramps     gen_skate_ramp_models.py    -> generated\data\ramp_models.bin (+ ramp_models.json)
+#        d. gen-previews  gen_skate_previews.py       -> generated\data\skate_previews.bin (needs b + c)
+#        e. gen-parkrails gen_skate_park_rails.py     -> generated\data\park_rails.bin (+ park_assets.json; needs the
+#                                                        census tool: 2c, or bin\skate_rail_census.exe in a release)
+#      c-e are the plugin's runtime data files (2026-12-09 runtime-data: read at startup from plugins\skate\data\,
+#      nothing game-derived is compiled into vise-skate.asi); they also write reference headers into
+#      generated\include\ (tests, tools; the plugin does not include them). Both modes run them.
 #      (The old ss_24 park prebake cells, gen_skate_park_prebake.py, are retired 2026-12-09: they overrode the exact
 #      world cache. The module stays as a library of gen_skate_world_cache.py; the ini has bake_prebake=0.)
 #      -WorldData adds (the world cache is the world collision source; recommended):
@@ -47,7 +51,8 @@
 #        i. world-rails   gen_skate_map_rails.py           -> generated\world\rails_prebake\*.bin
 #        j. world-bounds  gen_skate_entity_bounds.py --vehicles -> generated\world\bounds\*.svwc / *.rails
 #   4. plugin: cmake configure + build: build\Release\vise-skate.asi (VISE_SDK_DIR from the configuration, runtime\include)
-#   5. install (-Install): install.ps1 (copies the .asi, ini, runtime\target\release\SkateVRuntime.dll and generated data)
+#   5. install (-Install): install.ps1 (copies the .asi, ini, runtime\target\release\SkateVRuntime.dll and generated data,
+#      generated\data\*.bin -> plugins\skate\data\)
 param(
     [switch]$Force, [switch]$WorldData, [switch]$SkateData, [switch]$Install, [switch]$ForceClose, [switch]$Restart,
     [switch]$CheckOnly, [switch]$SkipGenerate, [switch]$SkipBuild, [string]$Config = '', [string]$From = '',
@@ -78,6 +83,13 @@ if (-not $CheckOnly -and $Player) {
     if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 900 } }
     if (-not $SkipGenerate) {
         $plan += @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 40 }
+        # 2026-12-09 runtime-data: the plugin's data files (ramp models, card previews, park rails) come from the
+        # player's own game files too (the park rails need bin\skate_rail_census.exe, shipped in the release)
+        $plan += @(
+            @{ Id = 'gen-boards'; Title = 'Board catalogue'; Est = 60 },
+            @{ Id = 'gen-ramps'; Title = 'Ramp models'; Est = 60 },
+            @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 60 },
+            @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 120 })
         if ($WorldData) {
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = 300 },
@@ -176,7 +188,7 @@ try {
     if ($problems) {
         Write-Host "`n$($problems.Count) dependency problem(s):" -ForegroundColor Red
         $problems | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
-        Write-Host 'Fix them in setup.config.ps1 (see setup.config.example.ps1, or run Setup.cmd) and run setup.ps1 again.'
+        Write-Host 'Fix them in setup.config.ps1 (see setup.config.example.ps1, or run "Setup - Developer.cmd") and run setup.ps1 again.'
         throw "$($problems.Count) dependency problem(s): $(($problems | ForEach-Object { ($_ -split ' : ')[0] }) -join ', ')"
     }
     End-VsStep done 'all found'
@@ -331,8 +343,9 @@ try {
         # ---- 2c. rail census tool (our Rust code, depends on runtime\skatev-runtime) ------------------------------
         $census = Join-Path $Gen 'work\skate_rail_census'
         $censusExe = Join-Path $census 'target\release\skate_rail_census.exe'
+        # player mode: the release's prebuilt census tool (bin\), no cargo
+        if ($Player) { $censusExe = Join-Path $Bin 'skate_rail_census.exe' }
         $env:VISE_SKATE_CENSUS = $censusExe
-        # player mode: only what the plugin reads at run time (the census tool and the compiled-in tables are build inputs)
         if (-not $Player -and (Enter-Step 'census')) {
             if ((Test-Path $censusExe) -and -not $Force) { End-VsStep skip 'exists' }
             else {
@@ -350,11 +363,14 @@ try {
         # ---- 3. generators ----------------------------------------------------------------------------------------
         $inc = Join-Path $Gen 'include'; $data = Join-Path $Gen 'data'
         Invoke-Gen 'gen-zdr' @(Join-Path $Gen 'mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr') 'gen_skateboard_zdr.py' @()
-        if (-not $Player) {
-            Invoke-Gen 'gen-boards' @(Join-Path $data 'board_models.json') 'gen_skate_board_models.py' @()
-            Invoke-Gen 'gen-ramps' @((Join-Path $inc 'ramp_models_data.hpp'), (Join-Path $data 'ramp_models.json')) 'gen_skate_ramp_models.py' @('--check')
-            Invoke-Gen 'gen-previews' @(Join-Path $inc 'skate_previews_data.hpp') 'gen_skate_previews.py' @()
-            Invoke-Gen 'gen-parkrails' @((Join-Path $inc 'park_rails_data.hpp'), (Join-Path $data 'park_assets.json')) 'gen_skate_park_rails.py' @()
+        # 2026-12-09 runtime-data: generated\data\*.bin = the files the plugin loads (both modes)
+        Invoke-Gen 'gen-boards' @(Join-Path $data 'board_models.json') 'gen_skate_board_models.py' @()
+        Invoke-Gen 'gen-ramps' @((Join-Path $data 'ramp_models.bin'), (Join-Path $data 'ramp_models.json')) 'gen_skate_ramp_models.py' @('--check')
+        Invoke-Gen 'gen-previews' @(Join-Path $data 'skate_previews.bin') 'gen_skate_previews.py' @()
+        if (Test-Path $censusExe) {
+            Invoke-Gen 'gen-parkrails' @((Join-Path $data 'park_rails.bin'), (Join-Path $data 'park_assets.json')) 'gen_skate_park_rails.py' @()
+        } elseif (Enter-Step 'gen-parkrails') {
+            End-VsStep skip "no $censusExe: the park gets no extra rails (the plugin runs without park_rails.bin)"
         }
 
         if ($WorldData) {

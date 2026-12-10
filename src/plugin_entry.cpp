@@ -101,6 +101,7 @@
 #include "object_rails.hpp"   // 2026-12-09 rail-editor: user-authored rails / collision per world object
 #include "forge.hpp"          // 2026-12-09 forge: the park editor (notes/2026-12-09-park-editor.md)
 #include "ramps.hpp"          // 2026-12-09 ramps: placeable ramps / ledges / rails (notes/2026-12-09-ramps.md)
+#include "skate_data.hpp"     // 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir
 
 #include <algorithm>
 #include <atomic>
@@ -4799,6 +4800,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return VISE_OK;
         }
         p->pad.init(p->cfg.pad_source);
+        // 2026-12-09 runtime-data: the game-derived tables (card thumbnails, ramp models, park rails) are files the
+        // user's setup generates (plugins\skate\data\, ini data_dir), not compiled in. Read here, on the init thread,
+        // before any module or the overlay thread reads them (a few MB: tens of ms); missing / invalid = empty tables.
+        skate_data::load_all(skate_data::resolve_dir(dir, widen(ini_str(p->ini_path, "data_dir", "skate\\data"))),
+                             [](bool warn, const char* t) { logf(warn ? VISE_LOG_WARN : VISE_LOG_INFO, "%s", t); });
         board::init(host, p->ini_path);
         controls::init(host, p->ini_path);  // logs the final suppressed set
         camera::init(host, p->ini_path);

@@ -32,6 +32,8 @@ __pycache__/
 *.ilk
 .vs/
 .vscode/
+# Claude Code (agent worktrees, local settings)
+/.claude/
 
 # Portable Python downloaded by the player setup (tools/get-python.ps1)
 /python/

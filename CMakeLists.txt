@@ -1,6 +1,8 @@
 # vise-skate.asi: EXPERIMENTAL GTA VI host layer for the SK8V skate runtime (docs/port-overview.md).
 #
-# Normally built by setup.ps1 (generators first, then this). By hand, after the generators have filled generated/:
+# Normally built by setup.ps1. By hand (a clean checkout builds: the plugin compiles NO game-derived data; since
+# 2026-12-09 runtime-data it reads the card thumbnails, ramp models and park rails at run time from the files the
+# setup's generators write to generated/data/*.bin, installed to bin\plugins\skate\data\, src/skate_data.cpp):
 #   cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DVISE_SDK_DIR=<VISE>/sdk/include
 #   cmake --build build --config Release
 # Output: build\Release\vise-skate.asi (+ vise-skate.ini beside it).
@@ -29,15 +31,9 @@ if(NOT EXISTS "${SK8V_INCLUDE_DIR}/skatev_runtime.h")
     message(FATAL_ERROR "skatev_runtime.h not found in ${SK8V_INCLUDE_DIR} (runtime/include of this repository)")
 endif()
 
-# Game-derived headers are not in the repo: setup.ps1 generates them from your own game files into generated/include.
+# setup.ps1 output folder (game-derived, never committed). The plugin does not include anything from it (2026-12-09
+# runtime-data); only the tests read the generators' reference headers in generated/include (VISE_SKATE_REFERENCE_DIR).
 set(VISE_SKATE_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated" CACHE PATH "setup.ps1 output folder")
-foreach(_hdr ramp_models_data.hpp skate_previews_data.hpp park_rails_data.hpp)
-    if(NOT EXISTS "${VISE_SKATE_GENERATED_DIR}/include/${_hdr}")
-        message(FATAL_ERROR "${VISE_SKATE_GENERATED_DIR}/include/${_hdr} is missing. These headers hold data read from "
-                            "the game and are not in the repo: run .\\setup.ps1 (README.md, Setup) to generate them "
-                            "from your own GTA VI 1.0.2.1 files.")
-    endif()
-endforeach()
 
 if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -84,6 +80,7 @@ add_library(vise_skate_asi SHARED
     src/object_rails.cpp    # 2026-12-09 rail-editor: user-authored rails / collision per world object
     src/ramps.cpp           # 2026-12-09 ramps: placeable ramps / ledges / rails (static host-world triangles)
     src/forge.cpp           # 2026-12-09 forge: controller park editor (free camera, palette, grab / place)
+    src/skate_data.cpp      # 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir at startup
 )
 
 if(TARGET vise::sdk)
@@ -91,7 +88,7 @@ if(TARGET vise::sdk)
 else()
     target_include_directories(vise_skate_asi PRIVATE "${VISE_SDK_DIR}")
 endif()
-target_include_directories(vise_skate_asi PRIVATE "${SK8V_INCLUDE_DIR}" "${VISE_SKATE_GENERATED_DIR}/include")
+target_include_directories(vise_skate_asi PRIVATE "${SK8V_INCLUDE_DIR}")  # no generated/ include path (runtime-data)
 # 2026-12-09 worldcache: the tiles are compressed with the Windows Compression API (cabinet.dll, Windows 8+)
 target_link_libraries(vise_skate_asi PRIVATE Cabinet)
 
@@ -111,6 +108,25 @@ endif()
 # 2026-12-09 rail-editor: standalone checks of object_rails_core.hpp (no VISE, no game): -DVISE_SKATE_TESTS=ON
 option(VISE_SKATE_TESTS "Build vise-skate's standalone tests" OFF)
 if(VISE_SKATE_TESTS)
+    enable_testing()
+    # 2026-12-09 runtime-data: the plugin's data file loader (src/skate_data.cpp) on synthetic files and, with
+    # generated/data present, on the real files compared entry by entry with the generators' reference headers
+    set(VISE_SKATE_REFERENCE_DIR "${VISE_SKATE_GENERATED_DIR}/include" CACHE PATH
+        "generators' reference headers (*_data.hpp) for skate_data_test; never used by the plugin")
+    add_executable(skate_data_test tests/skate_data_test.cpp src/skate_data.cpp)
+    target_compile_features(skate_data_test PRIVATE cxx_std_20)
+    if(EXISTS "${VISE_SKATE_REFERENCE_DIR}/ramp_models_data.hpp" AND EXISTS "${VISE_SKATE_REFERENCE_DIR}/skate_previews_data.hpp"
+       AND EXISTS "${VISE_SKATE_REFERENCE_DIR}/park_rails_data.hpp")
+        target_include_directories(skate_data_test PRIVATE "${VISE_SKATE_REFERENCE_DIR}")
+        target_compile_definitions(skate_data_test PRIVATE VISE_SKATE_HAVE_REFERENCE=1)
+    endif()
+    if(MSVC)
+        target_compile_options(skate_data_test PRIVATE /W4 /permissive- /utf-8 /EHsc /bigobj)
+    endif()
+    add_test(NAME skate_data_selftest COMMAND skate_data_test)
+    if(EXISTS "${VISE_SKATE_GENERATED_DIR}/data/ramp_models.bin")
+        add_test(NAME skate_data_files COMMAND skate_data_test "${VISE_SKATE_GENERATED_DIR}/data")
+    endif()
     add_executable(object_rails_test tests/object_rails_test.cpp)
     target_compile_features(object_rails_test PRIVATE cxx_std_20)
     if(MSVC)

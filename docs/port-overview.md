@@ -52,11 +52,18 @@ everything except skating itself (sampling, pad, hold, menus) still runs.
 | File | Generator (tools/gen) | Used by |
 |---|---|---|
 | `generated/mods/stream/vise_skate/mint_skateboards_dsp_01a.zdr` | `gen_skateboard_zdr.py`: the shop rack's drawable rewritten in place into one deck + trucks + wheels | `board.cpp` (installed as a vise-vfs loose file) |
-| `generated/include/ramp_models_data.hpp` | `gen_skate_ramp_models.py`: ramp / ledge / rail props with their exact collision triangles | `ramps.cpp`, `forge.cpp` |
-| `generated/include/skate_previews_data.hpp` | `gen_skate_previews.py`: 128 px thumbnails rendered from each model's mesh + texture | `hud_overlay.cpp` card |
-| `generated/include/park_rails_data.hpp` | `gen_skate_park_rails.py` (+ `skate_rail_census`, SK8V's own rail finder): skate park rails, prop rail templates | `world_rails.cpp` |
+| `generated/data/ramp_models.bin` | `gen_skate_ramp_models.py`: ramp / ledge / rail props with their exact collision triangles | `ramps.cpp`, `forge.cpp` (loaded by `skate_data.cpp`) |
+| `generated/data/skate_previews.bin` | `gen_skate_previews.py`: 128 px thumbnails rendered from each model's mesh + texture | `hud_overlay.cpp` card (loaded by `skate_data.cpp`) |
+| `generated/data/park_rails.bin` | `gen_skate_park_rails.py` (+ `skate_rail_census`, SK8V's own rail finder): skate park rails, prop rail templates | `world_rails.cpp` (loaded by `skate_data.cpp`) |
 | `generated/world/worldcache/` (`setup.ps1 -WorldData`) | `gen_skate_world_cache.py`: the map's static collision (`.zbn`) as compact 64 m tiles: **the world collision source** | `world_cache.cpp` |
 | `generated/world/rails_prebake/`, `generated/world/bounds/` (`-WorldData`) | `gen_skate_map_rails.py` (map-wide grind rails), `gen_skate_entity_bounds.py` (vehicle / prop collision templates) | `world_rails.cpp`, `entity_bounds.cpp` |
+
+The three `.bin` files are **runtime data files** (2026-12-09): installed to `bin\plugins\skate\data\` (ini
+`data_dir`) and read at plugin startup, validated (magic, format version, game build 1.0.2.1, size, CRC-32; format in
+`tools/gen/skate_datafile.py`); the plugin compiles none of it in. Missing / invalid: logged, and the card shows the
+skateboard icon, the Ramps page says "Ramp models not generated: run Setup", the park has no extra rails. The same
+generators write reference headers into `generated/include/*_data.hpp` for `tests/skate_data_test.cpp` and offline
+tools (`tools/card_render`, `tools/automesh`, `gen_skate_map_rails.py`).
 
 The old ss_24 park prebake cells (`gen_skate_park_prebake.py`, `bake_prebake`) are retired: they overrode the exact
 world cache. The loader stays in `world_bake.cpp`, off by default (`bake_prebake=0`).
