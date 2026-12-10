@@ -21,9 +21,9 @@ Everything starts from **LB** (left bumper), the button that opens GTA's weapon 
 
 | Do this | Result |
 |---|---|
-| Hold **LB** (weapon wheel) + press **D-pad left** | Start skating. The skate card waits for your next LB press, so the wheel closes cleanly. |
-| Release LB, then hold **LB** again | While skating: opens the **skate card** instead of the weapon wheel |
-| Hold **LB** + **D-pad left** while skating | Stop skating; back on foot, LB opens the weapon wheel again |
+| Hold **LB** (weapon wheel) + press **D-pad left** | Start skating |
+| Hold **LB** while skating | Open the skate card |
+| Hold **LB** + **D-pad left** while skating | Stop skating |
 | Hold **LB** + **D-pad right** | Next card page: Marker, Boards, Teleport, Ramps, Debug |
 | Card list pages: **D-pad up / down**, **A**, **B** | Move, choose, back |
 | Marker page: **LB** + **D-pad down** / hold **D-pad up** | Place a marker / go to it |
