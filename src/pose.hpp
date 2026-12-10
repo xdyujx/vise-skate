@@ -49,6 +49,7 @@ void set_enabled(bool on);  // menu toggle (atomic only)
 // pose on top of Skate's hips and spine (kPoseFollow) instead of Skate's.
 void set_upper_gta(bool on);
 void set_spine_full(int d);  // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend)
+void set_one_arm(bool on);   // 2026-12-10: while aiming, the left arm stays Skate's (one-arm aim behind the board)
 void set_aim_look(bool on, float yaw_rel, float pitch);  // 2026-12-10: neck / head look (radians, rel. to the ped)
 bool enabled();
 void request_test();        // menu action (atomic only)

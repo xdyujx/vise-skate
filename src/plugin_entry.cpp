@@ -279,7 +279,8 @@ struct Config {
     float gun_face_max_deg = 110.0f; // 2026-12-10: while aiming the ped root turns toward the aim, at most this far from the board (0 = off)
     float gun_face_rate_dps = 540.0f; // how fast that root turn follows the aim, degrees per second
     bool gun_head_look = true;      // 2026-12-10: neck and head turn toward the aim while aiming
-    int gun_spine_full = 3;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend)
+    int gun_spine_full = 1;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend; 1 = waist)
+    float gun_one_arm_deg = 120.0f; // 2026-12-10: aiming further than this from the board: one-arm aim (0 = always two)
     bool gun_drop_board = true;     // 2026-12-10: aiming while standing (board in hand) drops the board (Skate 3 drop)
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
@@ -371,7 +372,8 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_face_max_deg = std::clamp(static_cast<float>(ini_num(path, "gun_face_max_deg", 110)), 0.0f, 170.0f);
     c.gun_face_rate_dps = std::max(30.0f, static_cast<float>(ini_num(path, "gun_face_rate_dps", 540)));
     c.gun_head_look = ini_num(path, "gun_head_look", 1) != 0;
-    c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 3)), 0, 9);
+    c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 1)), 0, 9);
+    c.gun_one_arm_deg = std::clamp(static_cast<float>(ini_num(path, "gun_one_arm_deg", 120)), 0.0f, 180.0f);
     c.gun_drop_board = ini_num(path, "gun_drop_board", 1) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
@@ -3764,6 +3766,7 @@ float face_aim(float board_hdg, float dt) {
     const float max = g->cfg.gun_face_max_deg * kDegToRad;
     if (!aiming) {
         pose::set_aim_look(false, 0.0f, 0.0f);
+        pose::set_one_arm(false);
         return off = 0.0f;
     }
     vise::NativeCall cr;
@@ -3780,6 +3783,14 @@ float face_aim(float board_hdg, float dt) {
     }
     // 2026-12-10 (user: the head did not match the aim): neck / head turn toward the camera ray, relative to the root
     pose::set_aim_look(g->cfg.gun_head_look && g->cfg.gun_upper_gta, wrap_pi(rot.z - (board_hdg + off)), rot.x);
+    // 2026-12-10 (user): aiming behind the board: one arm (the left arm stays Skate's); 15 deg hysteresis
+    static bool one = false;
+    const float behind = std::fabs(wrap_pi(rot.z - board_hdg)) * 180.0f / kPi;
+    const float lim = g->cfg.gun_one_arm_deg;
+    const bool now_one = lim > 0.0f && (one ? behind > lim - 15.0f : behind > lim);
+    if (now_one != one) LOGI("gun: %s-arm aim (aim %.0f deg from the board)", now_one ? "one" : "two", behind);
+    one = now_one;
+    pose::set_one_arm(one);
     return off;
 }
 

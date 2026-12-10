@@ -31,6 +31,7 @@ namespace pose {
 std::atomic<bool> g_upper_gta{false};  // 2026-12-10 gun aim: arms, neck, head from GTA (set_upper_gta)
 std::atomic<int> g_spine_full{3};       // 2026-12-10: SKEL_Spine<d> fully GTA's from this d (lower ones blend)
 std::atomic<bool> g_look{false};         // 2026-12-10: neck / head look at g_look_dir (model space) while aiming
+std::atomic<bool> g_one_arm{false};      // 2026-12-10: aiming behind the board: the left arm stays Skate's (one-arm aim)
 std::atomic<float> g_look_dir[3];
 namespace {
 
@@ -50,6 +51,7 @@ struct State {
     std::vector<int16_t> pslot;      // parent slot per bone (-1 root); -2 = parent not animated (not computable)
     std::vector<uint8_t> posed_name; // SKEL_* / RB_* (driven by the runtime)
     std::vector<uint8_t> upper;      // 2026-12-10 gun aim: under SKEL_Spine0, not spine (neck, head, arms): GTA's locals
+    std::vector<uint8_t> left_arm;   // 2026-12-10 gun aim: SKEL_L_Clavicle and below (Skate's again for one-arm aiming)
     std::vector<float> spine_w;      // 2026-12-10 gun aim: SKEL_Spine<d> -> d + 1 (0 = not spine); weight at frame time
     std::vector<float> look_fwd;     // 2026-12-10 gun aim: 3 per bone, the bone's forward in its object frame (bind: model +Y)
     int look_neck = -1, look_head = -1;
@@ -463,6 +465,13 @@ bool resolve(const TickIn& in, skel::Pose& p) {
                 break;
             }
     }
+    g_s.left_arm.assign(n, 0);
+    for (uint32_t i = 0; i < n; ++i)
+        for (int a = static_cast<int>(i), guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard)
+            if (std::strcmp(bones[a].name, "SKEL_L_Clavicle") == 0) {
+                g_s.left_arm[i] = 1;
+                break;
+            }
     {  // bind object rotation (parents first, by walking up) -> the look bones' forward in their own object frame
         g_s.look_fwd.assign(size_t(n) * 3, 0.0f);
         g_s.look_neck = g_s.look_head = -1;
@@ -1281,7 +1290,13 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         const skel::Bone& b = g_s.bones[i];
         if (b.slot < 0 || g_s.pslot[i] < -1) continue;
         const bool parent_ok = b.parent < 0 || done[b.parent] || !g_s.posed_name[b.parent];
-        const bool gta_upper = g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.upper.size()) && g_s.upper[i];
+        // 2026-12-10 gun aim: GTA's locals for the bones above the waist blend (the fully-GTA spine keeps GTA's shape:
+        // its positions too, not Skate's), minus the left arm when aiming one-armed
+        const bool up = g_upper_gta.load(std::memory_order_relaxed);
+        const bool spine_gta = up && i < static_cast<int>(g_s.spine_w.size()) && g_s.spine_w[i] > 0.0f &&
+                               static_cast<int>(g_s.spine_w[i]) - 1 >= g_spine_full.load(std::memory_order_relaxed);
+        const bool one_arm = g_one_arm.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.left_arm.size()) && g_s.left_arm[i];
+        const bool gta_upper = spine_gta || (up && i < static_cast<int>(g_s.upper.size()) && g_s.upper[i] && !one_arm);
         if (g_s.posed_name[i] && !gta_upper && parent_ok && g_s.rok[i]) {
             skel::PoseEntry& e = f.e[f.n++];
             e = skel::PoseEntry{};
@@ -2048,6 +2063,7 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
 void set_enabled(bool on) { g_s.enabled.store(on); }
 void set_upper_gta(bool on) { g_upper_gta.store(on); }
 void set_spine_full(int d) { g_spine_full.store(d); }
+void set_one_arm(bool on) { g_one_arm.store(on); }
 void set_aim_look(bool on, float yaw_rel, float pitch) {
     // model space: +Y forward, +Z up; yaw like the ped heading (forward = (-sin, cos))
     g_look_dir[0].store(-std::sin(yaw_rel) * std::cos(pitch));
