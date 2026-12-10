@@ -978,6 +978,7 @@ void update(const SvOutput& o) {
         start_render();  // 2026-12-09 transition: render once the camera has its first pose
     }
     s.last = p;
+    g_view_yaw.store(p.yaw), g_view_pitch.store(p.pitch), g_view_ok.store(true);
     s.have_last = true;
     ++s.frames;
     if (!yield && s.cfg.sync_gameplay && now >= s.next_sync) {  // 2026-12-09 gameplay-cam sync (not while aiming)

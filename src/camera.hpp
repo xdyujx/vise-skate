@@ -35,6 +35,10 @@ inline std::atomic<int> g_goofy{0};
 inline std::atomic<bool> g_gun{false};
 // 2026-12-10: gun aim (RB held): update() hands the view to GTA's gameplay camera (200 ms ease) and takes it back.
 inline std::atomic<bool> g_yield{false};
+// 2026-12-10: the skate camera's last yaw / pitch (radians), for the gun aim's first moments: GTA's rendered camera still
+// points where it was before the ride until the aim's sync takes hold (the first aim turned the body behind).
+inline std::atomic<float> g_view_yaw{0.0f}, g_view_pitch{0.0f};
+inline std::atomic<bool> g_view_ok{false};
 
 // Plugin entry (no natives): reads the ini camera* keys.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);

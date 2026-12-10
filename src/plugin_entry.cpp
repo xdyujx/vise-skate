@@ -3791,16 +3791,23 @@ void set_aim(bool on, const char* why) {
 // on (no jump at 180). Returns the offset added to the board heading (radians), 0 when not aiming.
 float face_aim(float board_hdg, float dt) {
     static float off = 0.0f;
+    static ULONGLONG t_aim = 0;  // first tick of this aim (0 = not aiming)
     const float max = g->cfg.gun_face_max_deg * kDegToRad;
     if (!aiming) {
         pose::set_aim_look(false, 0.0f, 0.0f);
         pose::set_one_arm(false);
+        t_aim = 0;
         return off = 0.0f;
     }
+    if (!t_aim) t_aim = GetTickCount64();
     vise::NativeCall cr;
     cr.push_i32(2);
     if (!nat(CAM_ROT, cr, "GET_FINAL_RENDERED_CAM_ROT")) return off;
-    const vise::Vec3 rot = cr.return_vec3(0);  // radians: x pitch, z yaw
+    vise::Vec3 rot = cr.return_vec3(0);  // radians: x pitch, z yaw
+    // 2026-12-10 (user: the first aim turned the body behind-left, where GTA's camera pointed before the ride): for the
+    // aim's first 300 ms GTA's rendered camera is not yet the synced one, so turn toward the skate camera's view.
+    if (GetTickCount64() - t_aim < 300 && camera::g_view_ok.load())
+        rot.x = camera::g_view_pitch.load(), rot.z = camera::g_view_yaw.load();
     if (max > 0.0f && g->cfg.gun_matrix_place) {
         const float rel = wrap_pi(rot.z - board_hdg);  // camera yaw and ped heading share the convention
         const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);
