@@ -3,6 +3,8 @@
 //! Python generators in tools/gen (which stay as the reference: setup.ps1 -PythonWorldData).
 //!
 //!   vise-skate-gen world-cache [options]      world collision tiles (gen_skate_world_cache.py)
+//!   vise-skate-gen placement-index            prop placement index: placements.sqlite + names.tsv under
+//!                                             generated/work/extracted/_analysis/objrails (gen_skate_object_rails.py index)
 //!   vise-skate-gen compare-tiles <a> <b>      two world-cache output folders: headers + decompressed payloads
 //!
 //! Common options / environment (as setup.ps1 sets them for the Python generators):
@@ -21,6 +23,7 @@
 
 mod compress;
 mod game;
+mod placement;
 mod pymath;
 mod simplify;
 mod worldcache;
@@ -232,6 +235,13 @@ fn real_main() -> Result<()> {
             };
             worldcache::run(game.as_ref(), &opts, &log, &prog)
         }
+        "placement-index" => {
+            a.done()?;
+            let an = gen.join("work").join("extracted").join("_analysis").join("objrails");
+            let log = Log::new(&an.join("placement-index.log"))?;
+            let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
+            placement::run(&game, &an, &log, &prog)
+        }
         "compare-tiles" => {
             let (x, y) = (a.v.first().cloned().context("compare-tiles <a> <b>")?, a.v.get(1).cloned().context("compare-tiles <a> <b>")?);
             a.v.drain(..2);
@@ -242,6 +252,6 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        _ => bail!("unknown command {cmd} (world-cache, compare-tiles; --help)"),
+        _ => bail!("unknown command {cmd} (world-cache, placement-index, compare-tiles; --help)"),
     }
 }

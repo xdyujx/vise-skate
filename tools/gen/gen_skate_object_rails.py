@@ -40,7 +40,7 @@ import subprocess
 import sys
 import time
 from array import array
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -162,36 +162,36 @@ def scan_meta(rpf, keys_path, refresh=False):
     shutil.rmtree(tmp, ignore_errors=True)
     run([VICERPF, 'extract', P.GAME + '/' + rpf, '-o', tmp])
     ents, nfiles, nbytes, cand = [], 0, 0, 0
-    for dp, _, fs in os.walk(tmp):
-        for f in fs:
-            p = os.path.join(dp, f)
-            d = open(p, 'rb').read()
-            nfiles += 1
-            nbytes += len(d)
-            n8 = len(d) // 8
-            if n8 < 8:
-                continue
-            a = array('Q')
-            a.frombytes(d[:n8 * 8])
-            hits = keys.intersection(a)
-            if not hits:
-                continue
-            ymap = os.path.relpath(p, tmp).replace('\\', '/')
-            for k in hits:
-                pk = struct.pack('<Q', k)
-                R = d.find(pk)
-                while R >= 0:
-                    if R % 8 == 0 and R >= 0x10 and R + 0x3C <= len(d):
-                        cand += 1
-                        q = struct.unpack_from('<4f', d, R - 0x10)
-                        pos = struct.unpack_from('<3f', d, R + 0x18)
-                        sxy, sz = struct.unpack_from('<2f', d, R + 0x34)
-                        if (all(math.isfinite(c) for c in q) and abs(sum(c * c for c in q) - 1) <= 1e-3 and
-                                all(math.isfinite(c) and abs(c) < 30000 for c in pos) and
-                                0.05 < sxy < 20 and 0.05 < sz < 20):
-                            ents.append([hexkey(k), round(pos[0], 4), round(pos[1], 4), round(pos[2], 4),
-                                         [round(c, 6) for c in q], round(sxy, 5), round(sz, 5), ymap])
-                    R = d.find(pk, R + 1)
+    # files by path and keys sorted: the record order (and so the dedupe in cmd_index) is deterministic (vise-skate-gen
+    # placement-index writes the same rows)
+    files = sorted(os.path.relpath(os.path.join(dp, f), tmp).replace('\\', '/') for dp, _, fs in os.walk(tmp) for f in fs)
+    for ymap in files:
+        d = open(os.path.join(tmp, ymap), 'rb').read()
+        nfiles += 1
+        nbytes += len(d)
+        n8 = len(d) // 8
+        if n8 < 8:
+            continue
+        a = array('Q')
+        a.frombytes(d[:n8 * 8])
+        hits = keys.intersection(a)
+        if not hits:
+            continue
+        for k in sorted(hits):
+            pk = struct.pack('<Q', k)
+            R = d.find(pk)
+            while R >= 0:
+                if R % 8 == 0 and R >= 0x10 and R + 0x3C <= len(d):
+                    cand += 1
+                    q = struct.unpack_from('<4f', d, R - 0x10)
+                    pos = struct.unpack_from('<3f', d, R + 0x18)
+                    sxy, sz = struct.unpack_from('<2f', d, R + 0x34)
+                    if (all(math.isfinite(c) for c in q) and abs(sum(c * c for c in q) - 1) <= 1e-3 and
+                            all(math.isfinite(c) and abs(c) < 30000 for c in pos) and
+                            0.05 < sxy < 20 and 0.05 < sz < 20):
+                        ents.append([hexkey(k), round(pos[0], 4), round(pos[1], 4), round(pos[2], 4),
+                                     [round(c, 6) for c in q], round(sxy, 5), round(sz, 5), ymap])
+                R = d.find(pk, R + 1)
     shutil.rmtree(tmp, ignore_errors=True)
     res = dict(rpf=rpf, files=nfiles, bytes=nbytes, candidates=cand, ents=ents)
     os.makedirs(os.path.dirname(out_p), exist_ok=True)
@@ -207,12 +207,12 @@ def cmd_index(args):
     with open(kp, 'w', encoding='utf-8') as f:
         f.write('\n'.join(hexkey(k) for k in sorted(keys)))
     r = run([VICERPF, 'find', GAME, '*_metadata.rpf'])
-    metas = [x.strip() for x in r.stdout.splitlines() if 'levels/americas/map/' in x]
+    metas = sorted(x.strip() for x in r.stdout.splitlines() if 'levels/americas/map/' in x)
     log('index: %d prop archetype keys, %d *_metadata.rpf containers' % (len(keys), len(metas)))
     rows, nfiles, nbytes, cand = [], 0, 0, 0
     with ProcessPoolExecutor(args.jobs) as ex:
         futs = [ex.submit(scan_meta, m, kp, args.refresh) for m in metas]
-        for i, f in enumerate(as_completed(futs)):
+        for i, f in enumerate(futs):  # container order: the dedupe below keeps the same record every run
             d = f.result()
             rows += [(d['rpf'],) + tuple(e) for e in d['ents']]
             nfiles += d['files']
