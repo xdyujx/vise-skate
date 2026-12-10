@@ -65,6 +65,9 @@ struct State {
     // matrix placement
     bool mtx_dead = false, mtx_verified = false, verify_pending = false, mtx_wrote_last = false;
     float mtx_last[3] = {};
+    float mtx_last_h = 0.0f;       // 2026-12-10: heading of our last matrix write (aim flicker readback)
+    uint64_t aim_t0 = 0;           // GetTickCount64 at aim start
+    int aim_moves_logged = 0;
     float verify_hdg = 0;
     uint64_t last_native_ms = 0;
     std::string mtx_why;
@@ -295,6 +298,19 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
             const float dx = e.t_world[0] - s.mtx_last[0], dy = e.t_world[1] - s.mtx_last[1], dz = e.t_world[2] - s.mtx_last[2];
             const float d = 100.0f * std::sqrt(dx * dx + dy * dy + dz * dz);
             if (d > 2.0f) ++c.mtx_moved, c.mtx_moved_cm.add(d);
+            // 2026-12-10 (user: the body flickers about every 0.5 s while aiming): did something else move or turn the
+            // ped between our writes? Logged per event while aiming (first 30 per aim), with ms since the aim began.
+            if (s.aim_hold.load(std::memory_order_relaxed)) {
+                float dh = std::atan2(e.r[0][1], e.r[0][0]) - s.mtx_last_h;
+                while (dh > 3.14159265f) dh -= 6.2831853f;
+                while (dh < -3.14159265f) dh += 6.2831853f;
+                dh *= 57.2957795f;
+                if ((d > 2.0f || std::fabs(dh) > 2.0f) && s.aim_moves_logged < 30) {
+                    ++s.aim_moves_logged;
+                    logf(VISE_LOG_INFO, "gun aim: ped moved by something else at +%llu ms: %.1f cm, heading %+.1f deg",
+                         static_cast<unsigned long long>(GetTickCount64() - s.aim_t0), d, dh);
+                }
+            }
         }
     }
     s.mtx_wrote_last = false;
@@ -312,6 +328,7 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
                 ++c.mtx_writes, ++s.r_mtx;
                 s.mtx_wrote_last = true;
                 std::memcpy(s.mtx_last, t, sizeof(t));
+                s.mtx_last_h = heading_rad;
             } else {
                 ++c.mtx_refused, ++s.r_ref;
                 s.mtx_why = why;
@@ -385,11 +402,11 @@ bool matrix_place_on() { return S().mtx_on.load() != 0; }
 void set_aim_hold(bool on) {
     State& s = S();
     static uint64_t m0 = 0, n0 = 0, r0 = 0;
-    if (on && !s.aim_hold.load()) m0 = s.r_mtx, n0 = s.r_nat, r0 = s.r_ref;
+    if (on && !s.aim_hold.load()) m0 = s.r_mtx, n0 = s.r_nat, r0 = s.r_ref, s.aim_t0 = GetTickCount64(), s.aim_moves_logged = 0;
     if (!on && s.aim_hold.load())
-        logf(VISE_LOG_INFO, "gun aim: matrix placement this aim: %llu matrix writes, %llu teleport-native ticks, %llu refused%s%s%s",
+        logf(VISE_LOG_INFO, "gun aim: matrix placement this aim: %llu matrix writes, %llu teleport-native ticks, %llu refused, %d moved by something else%s%s%s",
              static_cast<unsigned long long>(s.r_mtx - m0), static_cast<unsigned long long>(s.r_nat - n0),
-             static_cast<unsigned long long>(s.r_ref - r0), s.mtx_dead ? " (matrix placement DEAD: row check failed)" : "",
+             static_cast<unsigned long long>(s.r_ref - r0), s.aim_moves_logged, s.mtx_dead ? " (matrix placement DEAD: row check failed)" : "",
              s.mtx_why.empty() ? "" : ", last refusal: ", s.mtx_why.c_str());
     s.aim_hold.store(on ? 1 : 0);
 }
