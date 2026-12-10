@@ -18,6 +18,20 @@ pub fn py_round(x: f64) -> Option<i64> {
     Some(r as i64)
 }
 
+/// Python's `round(x, n)` of a float: the correctly rounded n-decimal value (ties to even on the exact binary value),
+/// as CPython does it (dtoa mode 3, then strtod). Rust's exact `{:.n}` formatting rounds the same way.
+pub fn py_round_n(x: f64, n: usize) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    let r: f64 = format!("{x:.n$}").parse().unwrap();
+    if r == 0.0 {
+        0.0f64.copysign(x) // round(-0.00001, 4) is -0.0
+    } else {
+        r
+    }
+}
+
 /// `max(a, b)` of Python: b only when b > a.
 #[inline]
 pub fn py_max(a: f64, b: f64) -> f64 {
@@ -156,6 +170,13 @@ mod tests {
         assert_eq!(py_round(1.5), Some(2));
         assert_eq!(py_round(-2.5), Some(-2));
         assert_eq!(py_round(f64::NAN), None);
+        // values from CPython 3.12 round(x, n)
+        assert_eq!(py_round_n(0.125, 2), 0.12);
+        assert_eq!(py_round_n(0.375, 2), 0.38);
+        assert_eq!(py_round_n(2.675, 2), 2.67);
+        assert_eq!(py_round_n(-1061.54699707031, 4), -1061.547);
+        assert_eq!(py_round_n(2.5, 0), 2.0);
+        assert!(py_round_n(-0.00001, 4).is_sign_negative());
     }
     #[test]
     fn hypot() {

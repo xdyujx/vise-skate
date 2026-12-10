@@ -43,7 +43,7 @@ import subprocess
 import sys
 import time
 from array import array
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -58,7 +58,7 @@ AN = os.path.join(ROOT, 'extracted', '_analysis', 'maprails')
 CACHE = os.path.join(AN, 'cache')
 TMP = os.path.join(AN, 'tmp')
 PARK_HPP = os.path.join(P.INCLUDE, 'park_rails_data.hpp')
-CACHE_VER = 7
+CACHE_VER = 8  # 8: files, containers and grid neighbours in a fixed order (vise-skate-gen map-rails writes the same cells)
 
 # ---- classification thresholds ----
 TUBE_R_MAX = 0.10        # capsule / cylinder radius
@@ -417,6 +417,7 @@ def do_container(rpf, refresh=False):
     files = []
     for dp, _, fs in os.walk(tmp):
         files += [os.path.join(dp, f) for f in fs if f.endswith('.zbn')]
+    files.sort()
     stats = dict(files=len(files), bytes=0, geos=0, polys=0, tris=0, capsules=0, cylinders=0, boxes=0, lines=0,
                  shape_ok=0, pieces=0, ground_tris=0, errors=0, bbox=None)
     loaded = []
@@ -611,27 +612,26 @@ def do_meta(rpf, keys_hex, refresh=False):
     shutil.rmtree(tmp, ignore_errors=True)
     run([VICERPF, 'extract', P.GAME + '/' + rpf, '-o', tmp])
     ents, nfiles, nbytes = [], 0, 0
-    for dp, _, fs in os.walk(tmp):
-        for f in fs:
-            p = os.path.join(dp, f)
-            d = open(p, 'rb').read()
-            nfiles += 1
-            nbytes += len(d)
-            for m in pat.finditer(d):
-                R = m.start()
-                if R < 0x10 or R + 0x3C > len(d) or R % 8:
-                    continue
-                q = struct.unpack_from('<4f', d, R - 0x10)
-                if not all(math.isfinite(c) for c in q) or abs(sum(c * c for c in q) - 1) > 1e-3:
-                    continue
-                pos = struct.unpack_from('<3f', d, R + 0x18)
-                if not all(math.isfinite(c) and abs(c) < 30000 for c in pos):
-                    continue
-                sxy, sz = struct.unpack_from('<2f', d, R + 0x34)
-                if not (0.05 < sxy < 20 and 0.05 < sz < 20):
-                    continue
-                ents.append(dict(n64='0x%016X' % struct.unpack_from('<Q', d, R)[0], pos=pos, quat=q, scale=(sxy, sz),
-                                 ymap=f))
+    for p in sorted(os.path.join(dp, f) for dp, _, fs in os.walk(tmp) for f in fs):  # path order: same records each run
+        f = os.path.basename(p)
+        d = open(p, 'rb').read()
+        nfiles += 1
+        nbytes += len(d)
+        for m in pat.finditer(d):
+            R = m.start()
+            if R < 0x10 or R + 0x3C > len(d) or R % 8:
+                continue
+            q = struct.unpack_from('<4f', d, R - 0x10)
+            if not all(math.isfinite(c) for c in q) or abs(sum(c * c for c in q) - 1) > 1e-3:
+                continue
+            pos = struct.unpack_from('<3f', d, R + 0x18)
+            if not all(math.isfinite(c) and abs(c) < 30000 for c in pos):
+                continue
+            sxy, sz = struct.unpack_from('<2f', d, R + 0x34)
+            if not (0.05 < sxy < 20 and 0.05 < sz < 20):
+                continue
+            ents.append(dict(n64='0x%016X' % struct.unpack_from('<Q', d, R)[0], pos=pos, quat=q, scale=(sxy, sz),
+                             ymap=f))
     shutil.rmtree(tmp, ignore_errors=True)
     res = dict(ver=CACHE_VER, keys=len(keys_hex), rpf=rpf, files=nfiles, bytes=nbytes, ents=ents)
     os.makedirs(os.path.dirname(out_p), exist_ok=True)
@@ -689,14 +689,14 @@ def prop_stage(args, jobs):
     keys_hex = sorted('0x%016X' % h[n] for n in with_r)
     by_key = {'0x%016X' % h[n]: n for n in with_r}
     r = run([VICERPF, 'find', GAME, '*_metadata.rpf'])
-    metas = [x.strip() for x in r.stdout.splitlines() if 'levels/americas/map/' in x]
+    metas = sorted(x.strip() for x in r.stdout.splitlines() if 'levels/americas/map/' in x)
     if args.only_meta:
         metas = [m for m in metas if args.only_meta in m]
     log('placements: scanning %d *_metadata.rpf containers for %d archetypes' % (len(metas), len(keys_hex)))
     ents, nfiles, nbytes = [], 0, 0
     with ProcessPoolExecutor(jobs) as ex:
         futs = [ex.submit(do_meta, m, keys_hex, args.refresh) for m in metas]
-        for k, f in enumerate(as_completed(futs)):
+        for k, f in enumerate(futs):  # container order: the dedupe below keeps the same record every run
             d = f.result()
             ents += d['ents']
             nfiles += d['files']
@@ -805,7 +805,7 @@ def merge(rails):
     dup = 0
     for r in rails:
         hit = None
-        for j in g.near(r, 0.1):
+        for j in sorted(g.near(r, 0.1)):
             if covered(r, kept[j]):
                 hit = kept[j]
                 break
@@ -913,7 +913,7 @@ def chain(rails):
     for i, r in enumerate(rails):
         for e, p in ((0, r['a']), (1, r['b'])):
             cand = None
-            for j in g.near(r, CHAIN_GAP):
+            for j in sorted(g.near(r, CHAIN_GAP)):
                 if j == i or rails[j]['kind'] != r['kind']:
                     continue
                 s_ = rails[j]
@@ -1149,7 +1149,7 @@ def main():
     done = 0
     with ProcessPoolExecutor(args.jobs) as ex:
         futs = {ex.submit(do_container, c, args.refresh): c for c in todo}
-        for f in as_completed(futs):
+        for f in futs:  # container order (merge sorts by length; equal lengths keep this order)
             d = f.result()
             done += 1
             P.progress(done, len(todo), 'geometry: containers %d / %d' % (done, len(todo)), 0, 80)
