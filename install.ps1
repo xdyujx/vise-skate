@@ -160,6 +160,12 @@ foreach ($t in $todo) {
     Copy-Item $t.Src $t.Dst -Force
     $i++
 }
+# 2026-12-10: 0.10.0-exp put the board on mint_counter_deli_04a.zdr (reverted: that counter is placed in the world)
+$old = "$bin\mods\stream\vise_skate\mint_counter_deli_04a.zdr"
+if (Test-Path $old) {
+    New-Item -ItemType Directory -Force $backup | Out-Null; Move-Item $old $backup -Force
+    Write-Host "Removed the deli-counter board override (moved to $backup): $old"
+}
 $shownTodo = @($todo | Where-Object { $_.Dst -notmatch '\\plugins\\skate\\(worldcache|rails\\prebake|cache\\bounds)\\' })
 if ($shownTodo) {
     Get-Item ($shownTodo.Dst) | Format-Table @{n='Installed'; e={$_.Name}}, @{n='Time'; e={$_.LastWriteTime.ToString('HH:mm:ss')}}, Length -AutoSize | Out-String  # a string: setup.ps1 re-formats each output object, which breaks Format-Table's objects
