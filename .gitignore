@@ -17,6 +17,7 @@
 /build*/
 /backups/
 /tools/gen/skate_rail_census/target/
+/tools/vise-skate-gen/target/
 /runtime/target/
 /runtime/skate/**/target/
 /runtime/skate/**/Cargo.lock

@@ -734,7 +734,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sp = ap.add_subparsers(dest='cmd', required=True)
     a = sp.add_parser('index')
-    a.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 8) - 4))
+    a.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 8) - 1))
     a.add_argument('--refresh', action='store_true')
     a = sp.add_parser('resolve')
     a.add_argument('--review', required=True)

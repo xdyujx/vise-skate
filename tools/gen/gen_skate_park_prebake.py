@@ -172,7 +172,10 @@ def retri(reg, T, verts, n0):
             nxt[a] = b
     if not nxt:
         return None
-    start = next(iter(nxt))
+    # canonical start (2026-12-09): the smallest boundary vertex id, not the first key of `nxt` (whose order is CPython
+    # set iteration order of int tuples): the triangulation, the collinear pass and the area sums all follow the loop's
+    # start, and the Rust port (tools/vise-skate-gen) must reproduce it byte for byte
+    start = min(nxt)
     loop, v = [start], nxt[start]
     while v != start:
         loop.append(v)

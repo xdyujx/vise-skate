@@ -1115,7 +1115,7 @@ def area_report(rails, box, title):
 # ======================================================================================================
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) - 4))
+    ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) - 1))
     ap.add_argument('--only', default='', help='substring of the zbn containers to process (test runs)')
     ap.add_argument('--only-meta', dest='only_meta', default='', help='substring of the metadata containers')
     ap.add_argument('--no-props', action='store_true')

@@ -1,0 +1,29 @@
+# vise-skate-gen: the world-data generators (world collision cache, ...) as one Rust CLI. A workspace of its own: it
+# does not touch the plugin runtime's build (runtime/) and links nothing of it. README.md "vise-skate-gen".
+[package]
+name = "vise-skate-gen"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+# vicerpf-core (MIT, Ethan Aldrich): RPF9 archives read in memory with the keys of the user's own executable. Pinned by
+# revision (NOTICE).
+vicerpf-core = { git = "https://github.com/0x000NULL/vicerpf", rev = "582b5abee574c5a748728199322627dd7914d8ef" }
+anyhow = "1"
+rayon = "1"
+flate2 = "1"
+regex = "1"
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_Compression"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 4
+debug = 1
