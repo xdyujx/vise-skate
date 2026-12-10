@@ -282,6 +282,7 @@ struct Config {
     int gun_spine_full = 1;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend; 1 = waist)
     float gun_one_arm_deg = 120.0f; // 2026-12-10: aiming further than this from the board: one-arm aim (0 = always two)
     bool gun_drop_board = true;     // 2026-12-10: aiming while standing (board in hand) drops the board (Skate 3 drop)
+    bool ped_heading_from_body = true;  // 2026-12-10: ped root faces the board nose (riding) / Skate's pelvis (walking)
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -375,6 +376,7 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 1)), 0, 9);
     c.gun_one_arm_deg = std::clamp(static_cast<float>(ini_num(path, "gun_one_arm_deg", 120)), 0.0f, 180.0f);
     c.gun_drop_board = ini_num(path, "gun_drop_board", 1) != 0;
+    c.ped_heading_from_body = ini_num(path, "ped_heading_body", 1) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -2999,8 +3001,26 @@ void skate_tick(const SvPad& pad, float dt) {
         // SK8V (no pose hook): GTA ped forward is opposite Skate's skater heading; degrees -> radians.
         // 2026-12-10 gun aim: the ped root turns toward the aim (pose bones stay world-true: they are built against
         // the ped's matrix), so a 360 under aim no longer twists GTA's aim pose through 180
-        const float hdg = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad +
-                                  gun::face_aim(wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad), dt));
+        // 2026-12-10 (user: the minimap arrow did not match the body, so the hand-off to GTA turned): riding = the board's
+        // nose (runtime board_rotation, long axis q*(0,-1,0)); walking (Biped / off the board) = Skate's pelvis facing.
+        // The pose is world-true, so only the ped root (minimap, GTA's hand-off) changes. ini ped_heading_body=0: as 0.9.
+        float base = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad);
+        if (g->cfg.ped_heading_from_body) {
+            const bool walking = life_off_board() || std::strncmp(o.state_utf8, "Biped", 5) == 0;
+            float body = 0.0f;
+            if (walking) {
+                if (pose::body_heading(body)) base = body;
+            } else {
+                const SvQuat& q = o.board_rotation;
+                const float v[3] = {0.0f, -1.0f, 0.0f};
+                // q * v * conj(q), q = (x, y, z, w)
+                const float tx = 2.0f * (q.y * v[2] - q.z * v[1]), ty = 2.0f * (q.z * v[0] - q.x * v[2]),
+                            tz = 2.0f * (q.x * v[1] - q.y * v[0]);
+                const float nx = v[0] + q.w * tx + (q.y * tz - q.z * ty), ny = v[1] + q.w * ty + (q.z * tx - q.x * tz);
+                if (std::isfinite(nx + ny) && nx * nx + ny * ny > 1e-4f) base = std::atan2(-nx, ny);
+            }
+        }
+        const float hdg = wrap_pi(base + gun::face_aim(base, dt));
         // 2026-12-09 anim-inject: diag + hook placement publish; ainj_matrix_place moves the ped by its matrix (then
         // no teleport natives this tick). 2026-12-09 anim-review: secmo_place_mode 1/2 place the ped (mode 0 = the two
         // calls below, as 0.9.1)

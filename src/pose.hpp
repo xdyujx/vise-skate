@@ -50,6 +50,7 @@ void set_enabled(bool on);  // menu toggle (atomic only)
 void set_upper_gta(bool on);
 void set_spine_full(int d);  // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend)
 void set_one_arm(bool on);   // 2026-12-10: while aiming, the left arm stays Skate's (one-arm aim behind the board)
+bool body_heading(float& rad);  // 2026-12-10: Skate's pelvis facing as a GTA heading (radians), false if stale (> 500 ms)
 void set_aim_look(bool on, float yaw_rel, float pitch);  // 2026-12-10: neck / head look (radians, rel. to the ped)
 bool enabled();
 void request_test();        // menu action (atomic only)

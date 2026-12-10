@@ -32,6 +32,8 @@ std::atomic<bool> g_upper_gta{false};  // 2026-12-10 gun aim: arms, neck, head f
 std::atomic<int> g_spine_full{3};       // 2026-12-10: SKEL_Spine<d> fully GTA's from this d (lower ones blend)
 std::atomic<bool> g_look{false};         // 2026-12-10: neck / head look at g_look_dir (model space) while aiming
 std::atomic<bool> g_one_arm{false};      // 2026-12-10: aiming behind the board: the left arm stays Skate's (one-arm aim)
+std::atomic<float> g_body_hdg{0.0f};     // 2026-12-10: Skate's pelvis facing, GTA heading (radians), set each pose tick
+std::atomic<unsigned long long> g_body_at{0};  // GetTickCount64 of that value (0 = none)
 std::atomic<float> g_look_dir[3];
 namespace {
 
@@ -54,7 +56,7 @@ struct State {
     std::vector<uint8_t> left_arm;   // 2026-12-10 gun aim: SKEL_L_Clavicle and below (Skate's again for one-arm aiming)
     std::vector<float> spine_w;      // 2026-12-10 gun aim: SKEL_Spine<d> -> d + 1 (0 = not spine); weight at frame time
     std::vector<float> look_fwd;     // 2026-12-10 gun aim: 3 per bone, the bone's forward in its object frame (bind: model +Y)
-    int look_neck = -1, look_head = -1;
+    int look_neck = -1, look_head = -1, pelvis = -1;  // pelvis: 2026-12-10 the walking body heading
     // test
     bool test_on = false;
     ULONGLONG test_t0 = 0, test_end = 0;
@@ -474,10 +476,11 @@ bool resolve(const TickIn& in, skel::Pose& p) {
             }
     {  // bind object rotation (parents first, by walking up) -> the look bones' forward in their own object frame
         g_s.look_fwd.assign(size_t(n) * 3, 0.0f);
-        g_s.look_neck = g_s.look_head = -1;
+        g_s.look_neck = g_s.look_head = g_s.pelvis = -1;
         for (uint32_t i = 0; i < n; ++i) {
             const bool neck = std::strcmp(bones[i].name, "SKEL_Neck0") == 0, head = std::strcmp(bones[i].name, "SKEL_Head") == 0;
-            if (!neck && !head) continue;
+            const bool pelvis = std::strcmp(bones[i].name, "SKEL_Pelvis") == 0;
+            if (!neck && !head && !pelvis) continue;
             float q[4] = {0, 0, 0, 1};
             for (int a = static_cast<int>(i), guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard) {
                 float t[4];
@@ -491,7 +494,7 @@ bool resolve(const TickIn& in, skel::Pose& p) {
             qmul(c, v, tmp);
             qmul(tmp, q, r);
             std::memcpy(&g_s.look_fwd[size_t(i) * 3], r, 3 * sizeof(float));
-            (neck ? g_s.look_neck : g_s.look_head) = static_cast<int>(i);
+            (pelvis ? g_s.pelvis : neck ? g_s.look_neck : g_s.look_head) = static_cast<int>(i);
             PLOG("gun look: %s forward in its frame (%.2f, %.2f, %.2f)", bones[i].name, r[0], r[1], r[2]);
         }
     }
@@ -1252,6 +1255,18 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         qnorm(&g_s.rq[i * 4]);
         std::memcpy(&g_s.rtr[i * 3], t, sizeof(t));
         g_s.rok[i] = 1;
+    }
+    // 2026-12-10 (user: the minimap arrow / GTA facing did not match the walking body): Skate's pelvis facing in the world
+    // (its face axis from the bind pose through its world axes), as a GTA heading for the walking placement
+    if (g_s.pelvis >= 0 && static_cast<size_t>(g_s.pelvis) < nb && g_s.rok[g_s.pelvis]) {
+        const float* m = &g_s.mats[size_t(g_s.pelvis) * 16];
+        const float* fl = &g_s.look_fwd[size_t(g_s.pelvis) * 3];
+        float fw[3];
+        for (int k = 0; k < 3; ++k) fw[k] = fl[0] * m[0 * 4 + k] + fl[1] * m[1 * 4 + k] + fl[2] * m[2 * 4 + k];
+        if (fw[0] * fw[0] + fw[1] * fw[1] > 1e-4f) {
+            g_body_hdg.store(std::atan2(-fw[0], fw[1]));  // GTA heading: forward = (-sin h, cos h)
+            g_body_at.store(GetTickCount64());
+        }
     }
     // GTA VI roll bones (the runtime moved them rigidly), measured always, replaced with pose_rolls=1
     apply_rolls();
@@ -2081,6 +2096,12 @@ void set_enabled(bool on) { g_s.enabled.store(on); }
 void set_upper_gta(bool on) { g_upper_gta.store(on); }
 void set_spine_full(int d) { g_spine_full.store(d); }
 void set_one_arm(bool on) { g_one_arm.store(on); }
+bool body_heading(float& rad) {
+    const unsigned long long at = g_body_at.load();
+    if (!at || GetTickCount64() - at > 500) return false;
+    rad = g_body_hdg.load();
+    return std::isfinite(rad);
+}
 void set_aim_look(bool on, float yaw_rel, float pitch) {
     // model space: +Y forward, +Z up; yaw like the ped heading (forward = (-sin, cos))
     g_look_dir[0].store(-std::sin(yaw_rel) * std::cos(pitch));
