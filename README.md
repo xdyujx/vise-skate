@@ -15,6 +15,23 @@ Xbox 360 as an ISO (`Skate3.iso`, a dump of your own disc).
 2. Double-click **Setup.cmd** and follow the wizard (15-25 minutes the first time).
 3. Start the game and hold **LB** for the skate card.
 
+### Controls
+
+Everything starts from **LB** (left bumper), the button that opens GTA's weapon wheel.
+
+| Do this | Result |
+|---|---|
+| Hold **LB** (weapon wheel) + press **D-pad left** | Start skating. The skate card waits for your next LB press, so the wheel closes cleanly. |
+| Release LB, then hold **LB** again | While skating: opens the **skate card** instead of the weapon wheel |
+| Hold **LB** + **D-pad left** while skating | Stop skating; back on foot, LB opens the weapon wheel again |
+| Hold **LB** + **D-pad right** | Next card page: Marker, Boards, Teleport, Ramps, Debug |
+| Card list pages: **D-pad up / down**, **A**, **B** | Move, choose, back |
+| Marker page: **LB** + **D-pad down** / hold **D-pad up** | Place a marker / go to it |
+| Marker page, riding: **LB** + **A** / **LB** + **X** | Speed boost / jump boost |
+
+Riding itself uses Skate 3's controls (flick-it tricks on the right stick, push with A, grab with the triggers). Every
+setting is in VISE Menu > Skate, and in `vise-skate.ini`.
+
 Everything below is for developers building from source.
 
 ---
