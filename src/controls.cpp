@@ -213,8 +213,8 @@ void add(uint32_t h, const std::string& name) {
     s.set.push_back(h);
     s.set_names.push_back(name);
     s.menu_family.push_back(name.rfind("INPUT_GAME_MENU_", 0) == 0 || name.rfind("INPUT_FRONTEND_", 0) == 0);
-    s.look_family.push_back(name.rfind("INPUT_LOOK_", 0) == 0 || name == "INPUT_AIM" || name == "INPUT_ATTACK" ||
-                            name == "INPUT_RELOAD" || name == "INPUT_AIM_IN_AIR");  // 2026-12-10 native aim
+    s.look_family.push_back(name.rfind("INPUT_LOOK_", 0) == 0 || name == "INPUT_AIM" ||
+                            name == "INPUT_AIM_IN_AIR");  // 2026-12-10 GTA reticle (forced aim)
 }
 
 std::string hex(uint32_t h) {
@@ -508,7 +508,7 @@ void probe_tick(const SvPad& pad) {
 }  // namespace controls
 
 namespace controls {
-// 2026-12-10 (user): gun aim; INPUT_LOOK_* (right stick turns GTA's camera) and INPUT_AIM / _ATTACK / _RELOAD /
-// _AIM_IN_AIR (GTA's own aim and fire) left enabled. Tick only.
+// 2026-12-10 (user): gun aim; INPUT_LOOK_* (right stick turns GTA's camera) and INPUT_AIM / _AIM_IN_AIR (forced:
+// GTA's reticle) left enabled. Tick only.
 void set_look_passthrough(bool on) { S().look_passthrough = on; }
 }  // namespace controls

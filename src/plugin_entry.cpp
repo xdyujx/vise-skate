@@ -271,7 +271,6 @@ struct Config {
     std::wstring runtime_dll, data_root, world_cache, runtime_log;
     uint32_t presentation_flags = 1;
     int gun_damage = 40, gun_interval_ms = 160, gun_reload_ms = 1500;  // 2026-12-10 (user): gun mode script shots
-    bool gun_native = true;  // 2026-12-10: try GTA's own aim and fire first (script shots if GTA does not fire)
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -354,7 +353,6 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_damage = std::clamp(static_cast<int>(ini_num(path, "gun_damage", 40)), 1, 1000);
     c.gun_interval_ms = std::clamp(static_cast<int>(ini_num(path, "gun_interval_ms", 160)), 30, 2000);
     c.gun_reload_ms = std::clamp(static_cast<int>(ini_num(path, "gun_reload_ms", 1500)), 0, 10000);
-    c.gun_native = ini_num(path, "gun_native", 1) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -3725,60 +3723,21 @@ void fire(const vise::NativeHandle& ped) {
              from.y, from.z, to.x, to.y, to.z, weapon, g->cfg.gun_damage);
 }
 
-// 2026-12-10 (user) native aim (SK8V's way, brain note section 4 step 2): while aiming, GTA's aim / attack / reload
-// actions are left enabled (controls look passthrough) and forced each tick with SET_CONTROL_VALUE_NEXT_FRAME (the
-// game's own scripts force INPUT_AIM this way). The first trigger pull decides: IS_PED_SHOOTING within 400 ms = GTA
-// fires (ammo, reticle, reload are GTA's), else script shots for the rest of the session. ini gun_native=0: script only.
+// 2026-12-10 (user): GTA's own weapon reticle while aiming. Forcing INPUT_AIM each tick with
+// SET_CONTROL_VALUE_NEXT_FRAME (as the game's scripts do), with INPUT_AIM left out of the suppressed set, showed the
+// reticle in game; GTA itself does not aim or fire on our held ped (_IS_PED_AIMING / IS_PED_SHOOTING stayed 0,
+// vise.log 2026-12-10 12:30), so the shots stay script shots.
 constexpr uint64_t SET_CONTROL_VALUE = 0x045C4FA1175DA798ull;  // PAD::SET_CONTROL_VALUE_NEXT_FRAME i32, u32, f32 -> b
-constexpr uint64_t IS_PED_SHOOTING = 0x32F80E5ECB9E97D7ull;    // h -> b [vrf]
-constexpr uint64_t IS_PED_AIMING = 0x4A3021953243129Dull;      // PED::_IS_PED_AIMING h -> b [scr: (PLAYER_PED_ID())]
-constexpr uint64_t IS_PED_RELOADING = 0x739BA6AEDB4EFF39ull;   // h -> b [name]
-constexpr uint32_t kInputAim = 0xF84FA74Fu, kInputAttack = 0x07CE1E61u, kInputReload = 0xE30CD707u;
-enum Native { kUnknown, kYes, kNo };
-Native native = kUnknown;
-ULONGLONG rt_since = 0;
+constexpr uint32_t kInputAim = 0xF84FA74Fu;
 
-void force(uint32_t action) {
+void force_aim() {
     vise::NativeCall c;
     c.push_i32(0);
-    c.push_u32(action);
+    c.push_u32(kInputAim);
     c.push_f32(1.0f);
     nat(SET_CONTROL_VALUE, c, "SET_CONTROL_VALUE_NEXT_FRAME");
 }
 
-bool ped_bool(uint64_t h, const char* what) {
-    vise::NativeCall c;
-    c.push_handle(player_ped());
-    return nat(h, c, what) && c.return_bool(0);
-}
-
-// While aiming. Returns true when GTA does the firing (the caller skips the script shots).
-bool native_tick(bool rt, bool b, ULONGLONG now) {
-    if (!g->cfg.gun_native || native == kNo) return false;
-    force(kInputAim);
-    if (rt) force(kInputAttack);
-    if (b) force(kInputReload);
-    const bool aim = ped_bool(IS_PED_AIMING, "_IS_PED_AIMING"), shoot = ped_bool(IS_PED_SHOOTING, "IS_PED_SHOOTING");
-    static ULONGLONG next_log = 0;
-    if (now >= next_log) {
-        next_log = now + 1000;
-        LOGI("gun native: GTA aiming %d, shooting %d, reloading %d, RT %d (%s)", aim, shoot,
-             ped_bool(IS_PED_RELOADING, "IS_PED_RELOADING"), rt, native == kYes ? "GTA fires" : "probing");
-    }
-    if (shoot && native != kYes) {
-        native = kYes;
-        LOGI("gun native: GTA fired itself (aiming %d): GTA aims, fires and reloads from now on", aim);
-    }
-    if (!rt) rt_since = 0;
-    else if (!rt_since) rt_since = now;
-    if (native == kUnknown && rt_since && now - rt_since > 400) {
-        native = kNo;
-        LOGW("gun native: no IS_PED_SHOOTING 400 ms into the trigger pull (GTA aiming %d): script shots for this "
-             "session", aim);
-        return false;
-    }
-    return native == kYes || (native == kUnknown && rt);  // probing: no script shot yet
-}
 
 // Tick, before skate_tick: changes the pad Skate gets.
 void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
@@ -3825,7 +3784,7 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
     }
     const ULONGLONG now = GetTickCount64();
     const bool rt = pad.right_trigger > 128;
-    if (native_tick(rt, (pad.buttons & kXB) && !(pad.buttons & kXLShoulder), now)) return;  // GTA aims and fires
+    force_aim();  // GTA's reticle
     if (rt && now >= next_shot && !reloading()) {
         next_shot = now + static_cast<ULONGLONG>(g->cfg.gun_interval_ms);
         if (clip <= 0) {
@@ -3889,7 +3848,7 @@ void view_compose_local() {
 void view_tick(const vise::NativeHandle& pp) {
     const bool full = g_view_on.load() || bake_tool::wants_view() || rails::wants_view();  // aim / bake / rails editor
     // 2026-12-09 dynobj: the Review page's aim cursor alone shows only the tool lines (no collision triangles)
-    const bool aim_only = !full && (aimmark::wants_view() || gun::aiming);  // 2026-12-10: gun crosshair
+    const bool aim_only = !full && aimmark::wants_view();
     const bool on = full || aim_only;
     const ULONGLONG now = GetTickCount64();
     if (on && aim_only != g_aim_only) {  // full <-> aim only: drop the triangle copy (set_active(false) frees it)
@@ -4045,14 +4004,6 @@ void view_tick(const vise::NativeHandle& pp) {
                 aimmark::view_lines([&](const float a[3], const float b[3], uint8_t col) { add(a, b, col, 0, cview::kTool); });
                 aimmark::view_screen(scr);
                 bake_tool::view_screen(scr);
-                if (gun::aiming) {  // 2026-12-10 (user): crosshair at the screen centre (shots aim there); gap = reloading
-                    const float a = 0.012f, b = gun::reloading() ? 0.03f : 0.035f, w = 0.004f;
-                    scr.push_back({-b, 0.0f, -a, 0.0f, 10, 1});
-                    scr.push_back({a, 0.0f, b, 0.0f, 10, 1});
-                    scr.push_back({0.0f, -b, 0.0f, -a, 10, 1});
-                    scr.push_back({0.0f, a, 0.0f, b, 10, 1});
-                    if (!gun::reloading()) scr.push_back({-w, 0.0f, w, 0.0f, 10, 1});  // centre dot
-                }
                 cview::FrameIn f;
                 f.cam[0] = cp.x, f.cam[1] = cp.y, f.cam[2] = cp.z;
                 f.rot[0] = rot.x, f.rot[1] = rot.y, f.rot[2] = rot.z;
