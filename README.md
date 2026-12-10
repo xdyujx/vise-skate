@@ -139,7 +139,7 @@ rails without Rust, and the bundled downloads (fetch them first: the wizard's Do
 
       | Step | Generator | Output |
       |---|---|---|
-      | a | `gen_skateboard_zdr.py` | `mods/stream/vise_skate/mint_counter_deli_04a.zdr`: the board model (the edited skateboard rack, on an archetype no map places) |
+      | a | `gen_skateboard_zdr.py` | `mods/stream/vise_skate/mint_skateboards_dsp_01a.zdr`: the board model |
       | b | `gen_skate_board_models.py` | `data/board_models.json`: the board picker's models |
       | c | `gen_skate_ramp_models.py` | `data/ramp_models.bin`: placeable ramps with their collision |
       | d | `gen_skate_previews.py` | `data/skate_previews.bin`: card thumbnails |

@@ -42,9 +42,7 @@ WORKROOT = os.path.join(GEN, 'work')            # stands in for the old workspac
 DATA = os.path.join(GEN, 'data')                # catalogues (was code/data/skate in the modding workspace)
 INCLUDE = os.path.join(GEN, 'include')
 PREBAKE = os.path.join(GEN, 'prebake')
-# The edited rack drawable ships under mint_counter_deli_04a, an archetype no map section places, so it is never
-# resident before vise-vfs binds (2026-12-10 board-archetype; the rack's own name raced the shop racks).
-ZDR = os.path.join(GEN, 'mods', 'stream', 'vise_skate', 'mint_counter_deli_04a.zdr')
+ZDR = os.path.join(GEN, 'mods', 'stream', 'vise_skate', 'mint_skateboards_dsp_01a.zdr')
 VICERPF = _env('VISE_SKATE_VICERPF', 'vicerpf.exe')
 CENSUS = _env('VISE_SKATE_CENSUS', os.path.join(WORKROOT, 'skate_rail_census', 'target', 'release',
                                                   'skate_rail_census.exe'))

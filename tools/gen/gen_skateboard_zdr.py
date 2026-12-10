@@ -5,12 +5,8 @@ GTA VI 1.0.2.1 has no skateboard model. `mint_skateboards_dsp_01a` (levels.rpf/l
 am_shop_fixings.rpf) is a wall rack of five decks standing side by side, decks only. This script rewrites that
 drawable IN PLACE (same size, same layout, same vertex and triangle counts) so it shows ONE deck at the model origin
 with two trucks and four wheels made from the vertices and triangle slots of the other four decks. Everything it
-does not reuse becomes degenerate triangles. The result is a loose RSC8 resource for vise-vfs (`mods/stream/`) named
-`mint_counter_deli_04a.zdr` (2026-12-10 board-archetype): it replaces the drawable of that deli counter, a prop
-archetype of the same am_shop_fixings archetype file that no map section places (vicerpf refs: only its _metadata
-and an audio table name it; same flags, LOD distance 60, no archetype txd), so the drawable is never resident before
-vise-vfs binds. Under the rack's own name 24 map sections streamed the stock rack first (`skipped_loaded`). The bytes
-are the same as before; the resource's debug name string still reads mint_skateboards_dsp_01a.#dr.
+does not reuse becomes degenerate triangles. The result is a loose RSC8 resource for vise-vfs (`mods/stream/`), which
+replaces the stock streamed drawable (shop racks then show one board too).
 
 Usage (from tools/gen; pure stdlib for the build, Pillow + numpy only for --render):
   python -I gen_skateboard_zdr.py                       # extract with vicerpf, build, verify, write the .zdr

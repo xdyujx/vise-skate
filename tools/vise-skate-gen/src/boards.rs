@@ -570,7 +570,6 @@ mod tests {
     #[test]
     fn hashes_and_json() {
         assert_eq!(name64("mint_skateboards_dsp_01a"), 0x6EFFD188BE34A35C);
-        assert_eq!(name64("mint_counter_deli_04a"), 0x79E50F5E32A4E886); // board.cpp kModel since 2026-12-10
         let mut s = String::new();
         dump(&J::Obj(vec![("a", J::Arr(vec![J::Num(0.5), J::Null])), ("b", J::Arr(vec![])), ("c", J::Bool(true))]), 0, &mut s);
         assert_eq!(s, "{\n \"a\": [\n  0.5,\n  null\n ],\n \"b\": [],\n \"c\": true\n}");

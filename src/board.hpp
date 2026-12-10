@@ -1,10 +1,9 @@
 // vise-skate: the visible skateboard (2026-12-08). A script-owned prop under the skater, placed every tick from the
 // runtime's board transform (SvOutput.board_position / board_rotation).
 //
-// Model: the shop rack drawable mint_skateboards_dsp_01a, rewritten by tools/gen/gen_skateboard_zdr.py into one deck
-// with trucks and wheels and installed as a vise-vfs stream override of mint_counter_deli_04a (an unplaced deli
-// counter archetype, 2026-12-10: bin\mods\stream\vise_skate\mint_counter_deli_04a.zdr). Without that file the stock
-// deli counter shows instead. Details: code/brain/world/skate/PORT.md "Board".
+// Model: mint_skateboards_dsp_01a (the shop rack prop), rewritten by code/tools/re/gen_skateboard_zdr.py
+// into one deck with trucks and wheels and installed as a vise-vfs stream override (bin\mods\stream\vise_skate\).
+// Without that file the stock rack (five decks) shows instead. Details: code/brain/world/skate/PORT.md "Board".
 //
 // Natives only from the tick (board::tick, board::on_start / on_stop when called from the tick). The object is
 // created through the task-token pattern (OBJECT::CREATE_OBJECT_NO_OFFSET returns a task; pin, poll, unpin only when

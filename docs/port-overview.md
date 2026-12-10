@@ -51,7 +51,7 @@ everything except skating itself (sampling, pad, hold, menus) still runs.
 
 | File | Generator (tools/gen) | Used by |
 |---|---|---|
-| `generated/mods/stream/vise_skate/mint_counter_deli_04a.zdr` | `gen_skateboard_zdr.py`: the shop rack's drawable rewritten in place into one deck + trucks + wheels, shipped under an unplaced deli counter archetype (2026-12-10) | `board.cpp` (installed as a vise-vfs loose file) |
+| `generated/mods/stream/vise_skate/mint_skateboards_dsp_01a.zdr` | `gen_skateboard_zdr.py`: the shop rack's drawable rewritten in place into one deck + trucks + wheels | `board.cpp` (installed as a vise-vfs loose file) |
 | `generated/data/ramp_models.bin` | `gen_skate_ramp_models.py`: ramp / ledge / rail props with their exact collision triangles | `ramps.cpp`, `forge.cpp` (loaded by `skate_data.cpp`) |
 | `generated/data/skate_previews.bin` | `gen_skate_previews.py`: 128 px thumbnails rendered from each model's mesh + texture | `hud_overlay.cpp` card (loaded by `skate_data.cpp`) |
 | `generated/data/park_rails.bin` | `gen_skate_park_rails.py` (+ `skate_rail_census`, SK8V's own rail finder): skate park rails, prop rail templates | `world_rails.cpp` (loaded by `skate_data.cpp`) |

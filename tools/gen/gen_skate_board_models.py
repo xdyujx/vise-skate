@@ -7,7 +7,7 @@ For each candidate model name this script:
   1. finds the drawable (.zdr) or fragment (.zft) entry with vicerpf (`find`, archives under game/, batch LODs and
      core_bvh4 copies left out) -> proves the archive entry exists;
   2. computes the model key = low 64 bits of MurmurHash3 x64_128 of the lowercase name (seed 0), checked against
-     mint_skateboards_dsp_01a = 0x6EFFD188BE34A35C (board.cpp kModel before 2026-12-10), and the joaat;
+     mint_skateboards_dsp_01a = 0x6EFFD188BE34A35C (board.cpp kModel), and the joaat;
   3. reads the archetype record from the archive's sibling `<archive>_metadata.rpf/<archive>` entry (vicerpf cat):
      the record holds the name64 twice (+0x00 and +0x20 for fragments, +0x18 for drawables), then bbMin (+0x38),
      bbMax (+0x44), bsCentre (+0x50), bsRadius (+0x5C) as f32 [static: the layout matches the drawable boxes of every candidate below]. A record in a props

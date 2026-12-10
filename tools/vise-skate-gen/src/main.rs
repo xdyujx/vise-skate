@@ -11,7 +11,7 @@
 //!                                             car / prop collision templates: <key64>.svwc + .rails, index.tsv,
 //!                                             names.tsv (gen_skate_entity_bounds.py; default --out: larp's
 //!                                             bin\plugins\skate\cache\bounds, VISE_SKATE_BIN)
-//!   vise-skate-gen board-zdr                  the board model generated/mods/stream/vise_skate/mint_counter_deli_04a.zdr
+//!   vise-skate-gen board-zdr                  the board model generated/mods/stream/vise_skate/mint_skateboards_dsp_01a.zdr
 //!                                             (gen_skateboard_zdr.py)
 //!   vise-skate-gen board-models               the board picker catalogue generated/data/board_models.json
 //!                                             (gen_skate_board_models.py)
@@ -296,7 +296,7 @@ fn real_main() -> Result<()> {
         "board-zdr" => {
             a.done()?;
             let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
-            zdr::run(&game, &gen.join("mods").join("stream").join("vise_skate").join("mint_counter_deli_04a.zdr"))
+            zdr::run(&game, &gen.join("mods").join("stream").join("vise_skate").join("mint_skateboards_dsp_01a.zdr"))
         }
         "board-models" => {
             a.done()?;
