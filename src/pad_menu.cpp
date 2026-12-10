@@ -274,7 +274,10 @@ void build(List& l, int page, int level, bool view_on) {
                             {cview::kStatic, "Show static objects"},
                             {cview::kDynObj, "Show dynamic objects"},
                             {cview::kRails, "Show rails"},
-                            {cview::kDyn, "Show cars and NPCs"}};
+                            {cview::kDyn, "Show cars and NPCs"},
+                            // 2026-12-09 (user): the runtime's own shapes (sv_get_collision_shapes) + axis gizmos
+                            {cview::kSkater, "Show skater collision"},
+                            {cview::kBoard, "Show board collision"}};
                 for (const auto& r : rows)
                     if (Item* it = add(l, Kind::dbg_layer, r.layer, cview::layer_on(r.layer) ? 1 : 0, "%s", r.text))
                         it->swatch = static_cast<int8_t>(cview::legend_colour(r.layer));
@@ -381,6 +384,10 @@ Host activate(const Item& it, bool view_on) {
                   it.arg == cview::kRails    ? "Rails"
                   : it.arg == cview::kStatic ? "Static objects"
                   : it.arg == cview::kDynObj ? "Dynamic objects"
+                  : it.arg == cview::kSkater ? "Skater collision"
+                  : it.arg == cview::kBoard  ? "Board collision"
+                  : it.arg == cview::kBaked  ? "World"
+                  : it.arg == cview::kAuto   ? "Auto-generated"
                                              : "Cars and NPCs",
                   on ? "shown" : "hidden");
             // the layers draw inside the collision view: showing one with the view off turns the view on
@@ -543,7 +550,13 @@ bool takes_next() {
 
 void request_next_page() { S().next_req = true; }
 
-bool review_open() { return S().active && S().page == kDebug && S().level[kDebug] == 0; }  // aim cursor (Debug)
+// aim cursor: 2026-12-09 (user) only while Debug's "Mark aimed object" row is selected (not every Debug row)
+bool review_open() {
+    const State& s = S();
+    if (!s.active || s.page != kDebug || s.level[kDebug] != 0) return false;
+    const int sel = s.sel[kDebug][0];
+    return sel >= 0 && sel < s.list.n && s.list.items[sel].kind == Kind::mark_review;
+}
 
 TickOut tick(const TickIn& in) {
     State& s = S();

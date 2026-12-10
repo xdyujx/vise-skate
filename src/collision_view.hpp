@@ -37,14 +37,17 @@ namespace cview {
 
 // 2026-12-09 debuglegend: kStatic = static object triangles (push kinds 9 object prims, 10 placed ramps; were in kAuto),
 // kDynObj = props sent as dynamic bodies (world_dynamic kind 2; kDyn = cars / peds only). Values kept (menu user data).
+// 2026-12-09 (user): kSkater / kBoard = the runtime's own collision primitives (sv_get_collision_shapes), off by default.
 enum Layer : uint8_t {
-    kBaked = 0, kAuto = 1, kRails = 2, kClear = 3, kDyn = 4, kTool = 5, kStatic = 6, kDynObj = 7, kLayerCount = 8
+    kBaked = 0, kAuto = 1, kRails = 2, kClear = 3, kDyn = 4, kTool = 5, kStatic = 6, kDynObj = 7, kSkater = 8,
+    kBoard = 9, kLayerCount = 10
 };
 // 2026-12-09 debuglegend: one legend colour per Debug row (hud_overlay kViewRgb index). With debug_view_legend_colours=1
 // (default) the view draws every layer in its legend colour: world (baked + auto) light blue, rails pink, static
 // objects amber, dynamic objects green, cars / NPCs red; 0 = the old per-kind palette (COLLISION.md section 6).
 constexpr uint8_t kColWorld = 21, kColRails = 4, kColStatic = 19, kColDynObj = 20, kColDyn = 6;
 constexpr uint8_t kColAuto = 17;  // 2026-12-09 (user): auto-generated collision deep orange, apart from the world
+constexpr uint8_t kColSkater = 7, kColBoard = 3;  // 2026-12-09 (user): skater white, board yellow (existing palette)
 uint8_t legend_colour(int layer);  // kViewRgb index (world = kBaked / kAuto); 0xFF = none (tools)
 bool legend_colours();
 

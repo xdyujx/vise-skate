@@ -140,6 +140,8 @@ pub struct Snapshot {
     pub assist_phase: u32,
     /// Hall of Meat broken-bone x-ray, GTA space triangle list (empty: none).
     pub xray: Arc<Vec<crate::xray::Vertex>>,
+    /// GTA VI port 2026-12-09 debug view: board + skater world-collision primitives, GTA space.
+    pub collision: Vec<skate_host::bridge::CollisionShape>,
 }
 
 /// What the host shows this frame: the latest tick blended back towards the
@@ -2274,6 +2276,17 @@ fn publish(
         tricks: tricks.clone(),
         assist_phase: 0,
         xray: Arc::new(xray),
+        // from_skate is the linear axis map: points and directions alike
+        collision: s
+            .collision_shapes()
+            .into_iter()
+            .map(|mut c| {
+                let g = |v: [f32; 3]| coords::from_skate(Vec3::from_array(v)).to_array();
+                c.center = g(c.center);
+                c.axes = c.axes.map(g);
+                c
+            })
+            .collect(),
         quirk: {
             let q = s.quirk_state();
             let g = |v: [f32; 3]| coords::basis() * Vec3::from_array(v);

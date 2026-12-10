@@ -56,7 +56,7 @@ struct StatsBox {
 
 struct State {
     Cfg cfg;
-    std::atomic<bool> on[kLayerCount] = {true, true, true, true, true, true, true, true};
+    std::atomic<bool> on[kLayerCount] = {true, true, true, true, true, true, true, true, false, false};
     std::atomic<bool> active{false};
     // tick side
     uint64_t snap_hash = 0;  // hash of the view's copy (0 = none)
@@ -204,7 +204,8 @@ void init(const vise_host_api_v1*, const std::wstring& ini_path) {
     c.hz = static_cast<int>(std::clamp(ini_num(ini_path, L"debug_view_hz", 15.0), 2.0, 60.0));
     const wchar_t* keys[kLayerCount] = {L"debug_view_baked",  L"debug_view_auto", L"debug_view_rails",
                                         L"debug_view_clearance", L"debug_view_dynamic", nullptr,
-                                        L"debug_view_static", L"debug_view_dynamic_objects"};  // 2026-12-09 debuglegend
+                                        L"debug_view_static", L"debug_view_dynamic_objects",  // 2026-12-09 debuglegend
+                                        nullptr, nullptr};  // skater / board: Debug rows only (off at start)
     for (int i = 0; i < kLayerCount; ++i)
         if (keys[i]) g.on[i].store(ini_num(ini_path, keys[i], 1.0) != 0.0);
     // 2026-12-09 debuglegend
@@ -220,6 +221,8 @@ uint8_t legend_colour(int layer) {
         case kStatic: return kColStatic;
         case kDynObj: return kColDynObj;
         case kDyn: return kColDyn;
+        case kSkater: return kColSkater;  // 2026-12-09 (user)
+        case kBoard: return kColBoard;
         case kClear: return 16;  // dim purple (no Debug row)
         default: return 0xFF;
     }
@@ -241,6 +244,8 @@ const char* layer_label(int layer) {
         case kDyn: return "View: cars/peds";
         case kStatic: return "View: static objects";     // 2026-12-09 debuglegend
         case kDynObj: return "View: dynamic objects";    // 2026-12-09 debuglegend
+        case kSkater: return "View: skater collision";   // 2026-12-09 (user)
+        case kBoard: return "View: board collision";
         default: return "View: tools";
     }
 }
@@ -261,6 +266,11 @@ const char* layer_desc(int layer) {
             return "Collision view: static object collision (object prims, placed ramps; amber with legend colours).";
         case kDynObj:
             return "Collision view: props sent as dynamic bodies (benches, bins, cones; green with legend colours).";
+        case kSkater:
+            return "Collision view: the skater's body parts the runtime collides with the world (spheres / capsules / "
+                   "boxes; white).";
+        case kBoard:
+            return "Collision view: the board's collision (deck shapes, truck capsules, wheel spheres; yellow).";
         default: return "";
     }
 }
@@ -440,11 +450,13 @@ std::string legend() {
         std::snprintf(b, sizeof(b),
                       "legend colours (debug_view_legend_colours=1): world [%s]: light blue | auto-generated [%s]: deep orange | rails [%s]: "
                       "pink (thick) | static objects [%s]: amber | dynamic objects [%s]: green | cars/peds [%s]: red | "
-                      "clearance volumes [%s]: dim purple | tools: region / marks mint, aim pink, editor draft azure",
+                      "clearance volumes [%s]: dim purple | skater collision [%s]: white | board collision [%s]: yellow | "
+                      "tools: region / marks mint, aim pink, editor draft azure",
                       g.on[kBaked].load() ? "on" : "off", g.on[kAuto].load() ? "on" : "off",
                       g.on[kRails].load() ? "on" : "off", g.on[kStatic].load() ? "on" : "off",
                       g.on[kDynObj].load() ? "on" : "off", g.on[kDyn].load() ? "on" : "off",
-                      g.on[kClear].load() ? "on" : "off");
+                      g.on[kClear].load() ? "on" : "off", g.on[kSkater].load() ? "on" : "off",
+                      g.on[kBoard].load() ? "on" : "off");
         return b;
     }
     std::snprintf(b, sizeof(b),

@@ -132,6 +132,13 @@ if(VISE_SKATE_TESTS)
     if(MSVC)
         target_compile_options(ped_shapes_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
     endif()
+    # 2026-12-09 (user): skater / board collision wireframes (shape_lines_core.hpp)
+    add_executable(shape_lines_test tests/shape_lines_test.cpp)
+    target_compile_features(shape_lines_test PRIVATE cxx_std_20)
+    target_include_directories(shape_lines_test PRIVATE "${SK8V_INCLUDE_DIR}")
+    if(MSVC)
+        target_compile_options(shape_lines_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    endif()
 endif()
 
 add_custom_command(TARGET vise_skate_asi POST_BUILD
