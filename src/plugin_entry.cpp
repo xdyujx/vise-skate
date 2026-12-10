@@ -276,6 +276,8 @@ struct Config {
     bool gun_force_aim = true;      // 2026-12-10 experiment: _SET_PED_FORCE_AIM(ped, 1) every tick while aiming
     int gun_free_controls = 0;      // 2026-12-10 experiment: GTA actions while aiming: 0 disabled, 1 all enabled, 2 alternate per aim (no effect seen 13:33)
     bool gun_matrix_place = true;   // 2026-12-10: move the ped by its matrix while aiming (the teleport natives end the gun task)
+    float gun_face_max_deg = 110.0f; // 2026-12-10: while aiming the ped root turns toward the aim, at most this far from the board (0 = off)
+    float gun_face_rate_dps = 540.0f; // how fast that root turn follows the aim, degrees per second
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -363,6 +365,8 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_force_aim = ini_num(path, "gun_force_aim", 1) != 0;
     c.gun_free_controls = std::clamp(static_cast<int>(ini_num(path, "gun_free_controls", 0)), 0, 2);
     c.gun_matrix_place = ini_num(path, "gun_matrix_place", 1) != 0;
+    c.gun_face_max_deg = std::clamp(static_cast<float>(ini_num(path, "gun_face_max_deg", 110)), 0.0f, 170.0f);
+    c.gun_face_rate_dps = std::max(30.0f, static_cast<float>(ini_num(path, "gun_face_rate_dps", 540)));
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -1886,6 +1890,9 @@ void hold_tick() {
 
 // 2026-12-08: the suppressed set (every on-foot action in the game's action table, pause / frontend kept) lives in
 // controls.cpp; the camera (Skate 3's runtime camera, else a host chase camera, on by default) in camera.cpp.
+namespace gun {
+float face_aim(float board_hdg, float dt);  // 2026-12-10: root yaw offset toward the aim while aiming (radians)
+}
 void suppress_controls(bool with_look) {
     (void)with_look;  // look (right stick) is always in the set now
     // 2026-12-10 experiment (RE note 3c, #2): ini gun_free_controls=1 leaves every GTA action enabled while aiming
@@ -2982,7 +2989,10 @@ void skate_tick(const SvPad& pad, float dt) {
     if (bail::check(o, ped, now)) return;  // 2026-12-09 bail handoff: Wipeout -> GTA ragdoll (skating stopped)
     if (std::isfinite(p.x + p.y + p.z)) {
         // SK8V (no pose hook): GTA ped forward is opposite Skate's skater heading; degrees -> radians.
-        const float hdg = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad);
+        // 2026-12-10 gun aim: the ped root turns toward the aim (pose bones stay world-true: they are built against
+        // the ped's matrix), so a 360 under aim no longer twists GTA's aim pose through 180
+        const float hdg = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad +
+                                  gun::face_aim(wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad), dt));
         // 2026-12-09 anim-inject: diag + hook placement publish; ainj_matrix_place moves the ped by its matrix (then
         // no teleport natives this tick). 2026-12-09 anim-review: secmo_place_mode 1/2 place the ped (mode 0 = the two
         // calls below, as 0.9.1)
@@ -3736,6 +3746,24 @@ void set_aim(bool on, const char* why) {
         nat(FORCED_AIM, c, "SET_PLAYER_FORCED_AIM");
     }
     LOGI("gun: aim %s (%s, weapon 0x%08X, %u shots so far)", on ? "ON" : "off", why, weapon, shots);
+}
+
+// 2026-12-10 (user: a 360 while aiming twists and glitches the body): GTA's aim pose is built relative to the ped root,
+// which faced the board, so the chest had to twist up to 180 deg (and flip side at 180). While aiming the root turns
+// toward the camera yaw, at most gun_face_max_deg from the board, rate-limited; past the limit it keeps the side it is
+// on (no jump at 180). Returns the offset added to the board heading (radians), 0 when not aiming.
+float face_aim(float board_hdg, float dt) {
+    static float off = 0.0f;
+    const float max = g->cfg.gun_face_max_deg * kDegToRad;
+    if (!aiming || max <= 0.0f || !g->cfg.gun_matrix_place) return off = 0.0f;
+    vise::NativeCall cr;
+    cr.push_i32(2);
+    if (!nat(CAM_ROT, cr, "GET_FINAL_RENDERED_CAM_ROT")) return off;
+    const float rel = wrap_pi(cr.return_vec3(0).z - board_hdg);  // camera yaw and ped heading share the convention
+    const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);
+    const float step = g->cfg.gun_face_rate_dps * kDegToRad * std::clamp(dt, 0.0f, 0.1f);
+    off += std::clamp(target - off, -step, step);
+    return off;
 }
 
 void fire(const vise::NativeHandle& ped) {
