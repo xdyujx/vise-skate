@@ -739,6 +739,8 @@ struct Hold {
     ULONGLONG check_at = 0, enforce_at = 0;
     uint32_t corrections = 0;
     bool ped_coll = false;  // 2026-12-09 (user): Debug "GTA ped" collision as last applied (skating / walking)
+    ULONGLONG verify_until = 0, verify_next = 0;  // 2026-12-11: re-check the release (stuck on foot)
+    uint32_t verify_fixes = 0;
 };
 
 enum class SkateState { off, activating, active };
@@ -1886,8 +1888,15 @@ bool hold_player(bool for_skate) {
         return false;
     }
     h.ped = ped;
-    h.was_frozen = frozen(ped);
-    h.was_coll_disabled = coll_disabled(ped);
+    h.verify_until = 0;
+    // 2026-12-11 stuck on foot: a freeze / collision-off found here is a leftover (a release that didn't take, then
+    // carried on by every later hold and the park teleport); only the park editor freezes the player on purpose.
+    const bool fz0 = frozen(ped), cd0 = coll_disabled(ped);
+    h.was_frozen = fz0 && forge::active();
+    h.was_coll_disabled = cd0 && forge::active();
+    if (fz0 != h.was_frozen || cd0 != h.was_coll_disabled)
+        LOGW("hold: player found frozen=%d collisionDisabled=%d with no park editor: a leftover, released to normal "
+             "(unfrozen, collision on) at the end", fz0 ? 1 : 0, cd0 ? 1 : 0);
     h.at = coords(ped);
     h.for_skate = for_skate;  // 2026-12-09 anim-review: before apply_hold (it reads for_skate)
     apply_hold(ped, true);
@@ -1921,11 +1930,44 @@ void release_player(const char* why) {
     LOGI("release (%s): frozen=%d collisionDisabled=%d (restored to %d / %d); %u re-asserts while held", why,
          frozen(h.ped) ? 1 : 0, coll_disabled(h.ped) ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0,
          h.corrections);
+    // 2026-12-11 stuck on foot: a release under the map read back frozen=1 collisionDisabled=1; re-check from the tick
+    // shortcut: a Luau free camera opened within 1.5 s of the release gets unfrozen, read world_labels.json if it matters
+    h.verify_until = GetTickCount64() + 1500;
+    h.verify_next = 0;
+    h.verify_fixes = 0;
+}
+
+// Re-applies the release while the readback differs (skipped during a park teleport, which freezes on purpose).
+void release_verify() {
+    Hold& h = g->hold;
+    const ULONGLONG now = GetTickCount64();
+    if (!h.verify_until || now < h.verify_next || skate_ui::park_busy() || forge::active()) return;
+    h.verify_next = now + 250;
+    if (!same(player_ped(), h.ped) || !exists(h.ped)) {
+        h.verify_until = 0;
+        return;
+    }
+    const bool fz = frozen(h.ped), cd = coll_disabled(h.ped);
+    if (fz != h.was_frozen || cd != h.was_coll_disabled) {
+        apply_hold(h.ped, false);
+        ++h.verify_fixes;
+        LOGW("release check: frozen=%d collisionDisabled=%d (want %d / %d): released again -> readback %d / %d", fz ? 1 : 0,
+             cd ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0, frozen(h.ped) ? 1 : 0,
+             coll_disabled(h.ped) ? 1 : 0);
+    }
+    if (now >= h.verify_until) {
+        LOGI("release check done: frozen=%d collisionDisabled=%d, %u re-releases", fz ? 1 : 0, cd ? 1 : 0,
+             h.verify_fixes);
+        h.verify_until = 0;
+    }
 }
 
 void hold_tick() {
     Hold& h = g->hold;
-    if (!h.held) return;
+    if (!h.held) {
+        release_verify();
+        return;
+    }
     const ULONGLONG now = GetTickCount64();
     const vise::NativeHandle ped = player_ped();
     if (!same(ped, h.ped)) {

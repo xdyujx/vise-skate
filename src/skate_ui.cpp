@@ -7,6 +7,7 @@
 #include "controls.hpp"
 #include "object_rails.hpp"  // 2026-12-09 rail-editor: "Mark for rail review" row
 #include "aim_mark.hpp"     // 2026-12-09 dynobj: the same row marks the model as solid
+#include "forge.hpp"        // 2026-12-11: park teleport keeps a freeze only while the park editor runs
 
 #ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
@@ -822,7 +823,9 @@ void park_begin(const vise::NativeHandle& ped, float origin_guess, const float* 
                                 "(%s) -> using %.2f m",
          at.x, at.y, at.z, heading_deg(ped), h, gok ? "measured" : "probe failed", s.pk_origin);
     s.pk_ped = ped;
-    s.pk_was_frozen = is_frozen(ped);
+    // 2026-12-11 stuck on foot: the skate release runs in this same tick and may still read frozen; adopting it latched
+    // the player frozen for good. Only the park editor freezes the player on purpose.
+    s.pk_was_frozen = is_frozen(ped) && forge::active();
     freeze(ped, true);  // no fall while the park's collision streams in
     set_coords(ped, s.tg[0], s.tg[1], s.tg[2] + 1.0f);
     set_heading(ped, s.tg_h * 0.0174532925f);
