@@ -34,6 +34,12 @@ var SAMPLE = {
     '[   30.000] host world: generation 3, 1300 triangles around (1, 2, 3)',
     '[   31.000] lifecycle Riding -> Released (off the board)',
   ].join('\n') + '\n',
+  // skate-stats.jsonl in the plugin's format (src/stats.cpp to_json): before the runtime is up, riding, on foot
+  stats: [
+    '{"t":1.00,"riding":0,"ticks":60,"skip":0,"dup":0,"frame_avg":16.60,"frame_max":17.00,"gap_avg":16.70,"gap_max":18.00,"tick_avg_us":200,"tick_max_us":500,"stats_us":0.5,"push":{"sent":0,"same":0,"deferred":0,"gen":0,"why":"","tris":0,"hf":0,"fine":0,"baked":0,"walls":0,"rails":0}}',
+    '{"t":8.00,"riding":1,"ticks":60,"skip":3,"dup":0,"frame_avg":16.60,"frame_max":40.00,"gap_avg":16.70,"gap_max":45.50,"tick_avg_us":900,"tick_max_us":3000,"stats_us":1.2,"push":{"sent":1,"same":2,"deferred":0,"gen":2,"why":"fine","tris":1200,"hf":10,"fine":220,"baked":900,"walls":0,"rails":70},"sk":{"rt":12.500,"steps":120,"step_avg":0.80,"step_max":4.50,"installs":1,"install_max":1.50,"builds":1,"build_ms":250,"walk_ms":7,"area_tris":5500,"stream_tris":5400,"stream_rails":1612,"pieces":40,"failed":1,"stale":0,"live_tris":5000,"host_tris":300,"tile_tris":200,"gen":2,"world_tris":1200},"rails":{"in_range":5,"total":100,"emitted":4,"tris":40},"dyn":{"scans":10,"veh":3,"peds":5,"tracked":8,"bodies":6.0,"props":2.0,"listed":12,"oscans":1,"ofail":0,"mreads":7,"mlost":0,"us_avg":40,"us_max":300}}',
+    '{"t":9.00,"riding":0,"ticks":60,"skip":0,"dup":0,"frame_avg":16.60,"frame_max":17.00,"gap_avg":16.70,"gap_max":18.00,"tick_avg_us":200,"tick_max_us":500,"stats_us":1.0,"push":{"sent":0,"same":0,"deferred":0,"gen":2,"why":"","tris":0,"hf":0,"fine":0,"baked":0,"walls":0,"rails":0},"sk":{"rt":13.500,"steps":120,"step_avg":0.80,"step_max":1.00,"installs":0,"install_max":0.00,"builds":0,"build_ms":250,"walk_ms":7,"area_tris":5500,"stream_tris":5400,"stream_rails":1612,"pieces":40,"failed":1,"stale":0,"live_tris":5000,"host_tris":300,"tile_tris":200,"gen":2,"world_tris":1200}}',
+  ].join('\n') + '\n',
   // expected event counts in the newest session view, plus alignment checks (see selftest() in app.js)
   expect: { rtSessions: 2, viseLoads: 1, gen: 3, push: 3, lean: 1, perf: 1, rtperf: 1, rails1s: 1, wcache: 1, mover: 3,
             fragment: 1, dyn1s: 1, safeguard: 1, csrc: 1, stream: 1, lsb: 1, lsbask: 1, bail: 1, lifecycle: 1 },

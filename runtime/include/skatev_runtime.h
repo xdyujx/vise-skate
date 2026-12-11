@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: sv_set_host_world (host-world triangles, ABI stays 8), sv_add_velocity (velocity boost), sv_get_collision_shapes (debug view) and sv_set_world_collision (diagnostics). Apache-2.0, LICENSE / NOTICE.
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: SvNotePropEntityFn (optional export sv_note_prop_entity, live prop shapes); SvNotePropInstanceFn (sv_note_prop_instance, damaged fragments).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: SvNotePropEntityFn (optional export sv_note_prop_entity, live prop shapes); SvNotePropInstanceFn (sv_note_prop_instance, damaged fragments); SvStats / SvGetStatsFn (sv_get_stats, live stats).
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -313,6 +313,29 @@ using SvSetSkitchStandoffFn = std::uint32_t(__cdecl*)(void*, float);
 // withdraws it. Returns 1 when queued.
 // Export: sv_set_physics_level.
 using SvSetPhysicsLevelFn = std::uint32_t(__cdecl*)(void*, std::uint64_t, std::uint64_t, std::uint64_t);
+
+// ---- live stats (optional export; vise-skate 2026-12-11; ABI stays 8) ----
+// sv_get_stats(rt, out): the runtime's counters for the host's once-a-second stats record (tools/debug-view).
+// Set out->size first. Counts and totals are since the DLL loaded (the host takes differences); the two *_ms_max are
+// since the previous call. log_time_s is the runtime log's clock (the "[  12.345]" stamps). Atomic reads only.
+// Returns 1, 0 on a size mismatch. Export: sv_get_stats. Mirrors stats::SvStats (runtime/skatev-runtime/src/stats.rs).
+struct SvStats {
+    std::uint32_t size, _pad;
+    double log_time_s;
+    std::uint64_t steps;      // Skate simulation steps
+    double step_ms_total, step_ms_max;
+    std::uint64_t installs;   // collision areas installed into the session (rebuilds applied)
+    double install_ms_total, install_ms_max;
+    std::uint64_t builds;     // collision areas built (background threads)
+    double build_ms_total, build_ms_last, walk_ms_last;
+    std::uint32_t area_tris;                 // triangles of the last built area
+    std::uint32_t stream_tris, stream_rails; // the last installed area: triangles, rails found
+    std::uint32_t live_pieces, live_failed, live_stale, live_tris, host_tris, tile_tris;  // last live_static_bounds area
+    std::uint32_t host_gen, host_world_tris; // last host world received
+    std::uint32_t _pad2;
+};
+static_assert(sizeof(SvStats) == 144);
+using SvGetStatsFn = std::uint32_t(__cdecl*)(const void*, SvStats*);
 
 // ---- host world (optional export; GTA VI port, gta6-port branch, 2026-12-08; ABI stays 8) ----
 // sv_set_host_world(rt, tris, count, center, generation): static collision the

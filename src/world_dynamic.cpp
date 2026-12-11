@@ -37,6 +37,7 @@
 #include "ped_shapes_core.hpp"  // 2026-12-09 dynbounds: ped body parts (capsules / rounded boxes) for sv_set_ped_parts
 #include "mover_core.hpp"       // 2026-12-10 (user): mover / fixed tiers, pose deltas, derived turn speed
 #include "board.hpp"            // 2026-12-11 live prop shapes: board::game_image (build-checked image base)
+#include "stats.hpp"            // 2026-12-11 live stats
 
 #include <skatev_runtime.h>
 
@@ -2122,6 +2123,14 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         s.next_log = now + 1000;
         const Sec& c = s.sec;
         const double tk = c.ticks ? c.ticks : 1;
+        {  // 2026-12-11 live stats: the same counters, with or without log_verbose
+            stats::Rec& r = stats::cur();
+            r.have_dyn = true;
+            r.d_scans = c.scans, r.d_veh = c.listed_veh, r.d_peds = c.listed_ped;
+            r.d_tracked = static_cast<uint32_t>(s.tracks.size()), r.d_listed = c.objects_listed;
+            r.d_oscans = c.o_scans, r.d_ofail = c.o_scan_fail, r.d_mreads = c.m_reads, r.d_mlost = c.m_lost;
+            r.d_bodies = c.bodies_sum / tk, r.d_props = c.obj_sum / tk, r.d_us_avg = c.us_sum / tk, r.d_us_max = c.us_max;
+        }
         if (s.cfg.log_verbose) {
         DLOGI("1 s: %u list reads (game listed %u vehicles, %u peds%s), %zu tracked | sent %u times, avg %.1f bodies "
               "(%.1f vehicles, %.1f peds), max %u; accepted %u, rejected %u (last %u -> %u) | skipped: %u in vehicles, "

@@ -94,7 +94,7 @@ void tick_sections_ms(double out[kCount]) {
 }
 const char* section_name(int i) { return i >= 0 && i < kCount ? kNames[i] : "?"; }
 
-bool due() {
+bool due(Window* w) {
     const ULONGLONG t = GetTickCount64();
     const bool on = g.on.load();
     if (on != g.was_on) {
@@ -112,6 +112,11 @@ bool due() {
     }
     if (t < g.next) return false;
     g.next = t + 1000;
+    if (w && g.ticks) {  // 2026-12-11 live stats: the window, on or off
+        const double n = g.ticks, us = 1e6 / g.freq;
+        *w = {g.ticks, g.frame_sum / n * 1000.0, g.frame_max * 1000.0, g.wall_n ? g.wall_sum / g.wall_n * 1000.0 : 0.0,
+              g.wall_max * 1000.0, static_cast<double>(g.tick_sum) * us / n, static_cast<double>(g.tick_max) * us};
+    }
     if (!on) {  // keep the windows bounded while off
         for (Acc& a : g.sub) a = Acc{};
         g.frame_sum = g.frame_max = g.wall_sum = g.wall_max = 0;

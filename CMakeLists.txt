@@ -83,6 +83,7 @@ add_library(vise_skate_asi SHARED
     src/forge.cpp           # 2026-12-09 forge: controller park editor (free camera, palette, grab / place)
     src/skate_data.cpp      # 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir at startup
     src/test_bridge.cpp     # 2026-12-10 test bridge: local pipe for test tools (ini test_bridge=1, default off)
+    src/stats.cpp           # 2026-12-11 live stats: one JSON record a second for tools/debug-view (writer thread)
 )
 
 if(TARGET vise::sdk)
@@ -177,6 +178,14 @@ if(VISE_SKATE_TESTS)
         target_compile_options(test_bridge_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
     endif()
     add_test(NAME test_bridge_test COMMAND test_bridge_test)
+    # 2026-12-11 live stats: the record's JSON, the writer's file, and what a submit costs the tick (stats.cpp)
+    add_executable(stats_test tests/stats_test.cpp src/stats.cpp)
+    target_compile_features(stats_test PRIVATE cxx_std_20)
+    target_include_directories(stats_test PRIVATE "${SK8V_INCLUDE_DIR}")
+    if(MSVC)
+        target_compile_options(stats_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    endif()
+    add_test(NAME stats_test COMMAND stats_test)
 endif()
 
 add_custom_command(TARGET vise_skate_asi POST_BUILD

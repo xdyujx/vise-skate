@@ -106,6 +106,7 @@
 #include "skate_data.hpp"     // 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir
 #include "test_bridge.hpp"    // 2026-12-10 test bridge: local pipe for test tools (ini test_bridge=1, default off)
 #include "test_bridge_core.hpp"
+#include "stats.hpp"          // 2026-12-11 live stats: one record a second for tools/debug-view
 
 #include <algorithm>
 #include <atomic>
@@ -1679,6 +1680,12 @@ void push_finish(const PushCtx& c, uint32_t clear_hits) {
     g_push_hash = h;
     g_push_last_ms = now_ms;
     walls::note_push(static_cast<uint32_t>(all.size()), c.wall_tris, queued);
+    {  // 2026-12-11 live stats: the last push of the second
+        stats::Rec& sr = stats::cur();
+        sr.push_gen = gen, sr.push_why = why, sr.push_tris = static_cast<uint32_t>(all.size());
+        sr.push_hf = static_cast<uint32_t>(c.coarse_kept), sr.push_fine = c.fine_tris, sr.push_baked = c.baked_tris;
+        sr.push_walls = c.wall_tris, sr.push_rails = rail_tris;
+    }
     LOGI("host world push %u (%s)%s: sv_set_host_world(%zu triangles = %zu heightfield g%u (%u covered by fine cells left "
          "out) + %u fine + %u baked (%u live triangles under baked cells left out) + %u walls + %u rails + %u marker "
          "tile + %u patch) -> %u | rail clearance: %u triangles clipped (%+lld net) | under the skater (%.1f, %.1f): %s "
@@ -4107,8 +4114,8 @@ void beat_tick(bool riding) {
     const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
     const int32_t frame_gap = last && frame ? frame - last : 1;
     last = frame;
-    if (frame_gap == 0) ++gap0;
-    else if (frame_gap >= 2) ++gap2;
+    if (frame_gap == 0) ++gap0, ++stats::cur().dup;  // 2026-12-11 live stats: per second as well
+    else if (frame_gap >= 2) ++gap2, ++stats::cur().skip;
     if (aiming && !was_aiming) logged = 0, aim_q = perf::now();
     was_aiming = aiming;
     if (aiming && frame_gap >= 2 && logged < 50) {
@@ -4547,6 +4554,37 @@ void view_tick(const vise::NativeHandle& pp) {
         g_vt.us_sum = g_vt.us_max = g_vt.local_us = 0;
         g_vt.runs = g_vt.locals = 0;
     }
+}
+
+// 2026-12-11 live stats (stats.hpp): the finished second's record, from counters only (one sv_get_stats call: atomic
+// reads in the runtime). The modules with their own 1 s blocks (rails, dynamic) and the push fill their parts.
+void stats_second(const perf::Window& w, bool riding) {
+    static const int64_t q0 = perf::now();
+    static PushStats prev{};
+    static SvStats sk_prev{};
+    static HMODULE mod = nullptr;
+    static SvGetStatsFn fn = nullptr;
+    const int64_t t0 = perf::now();
+    const double f = static_cast<double>(g->qpc_freq.QuadPart);
+    stats::Rec& r = stats::cur();
+    r.t = static_cast<double>(t0 - q0) / f;
+    r.riding = riding;
+    r.ticks = w.ticks, r.frame_avg_ms = w.frame_avg_ms, r.frame_max_ms = w.frame_max_ms, r.gap_avg_ms = w.gap_avg_ms;
+    r.gap_max_ms = w.gap_max_ms, r.tick_avg_us = w.tick_avg_us, r.tick_max_us = w.tick_max_us;
+    r.push_sent = static_cast<uint32_t>(g_push.sent - prev.sent), r.push_same = static_cast<uint32_t>(g_push.same - prev.same);
+    r.push_deferred = static_cast<uint32_t>(g_push.deferred - prev.deferred);
+    prev = g_push;
+    Runtime& rt = g->run;
+    if (rt.live()) {
+        if (mod != rt.mod) mod = rt.mod, fn = reinterpret_cast<SvGetStatsFn>(GetProcAddress(mod, "sv_get_stats"));
+        SvStats s{};
+        s.size = sizeof(s);
+        uint32_t ok = 0;
+        auto call = [&] { ok = fn(rt.rt, &s); };
+        if (fn && guarded(call) && ok) r.have_sk = true, r.sk = s, r.sk_prev = sk_prev, sk_prev = s;
+    }
+    r.stats_us = static_cast<double>(perf::now() - t0) * 1e6 / f;
+    stats::submit();
 }
 
 void perf_log_second(bool riding) {
@@ -5628,7 +5666,11 @@ void tick_body() {
     suppress_test_tick(pad);
     menu_status_tick();
     perf::tick_end();
-    if (perf::due()) perf_log_second(p.skate == SkateState::active && p.run.live());
+    const bool riding = p.skate == SkateState::active && p.run.live();
+    perf::Window w;
+    const bool log = perf::due(&w);
+    if (w.ticks) stats_second(w, riding);  // before perf_log_second (it takes the push counters' differences too)
+    if (log) perf_log_second(riding);
 }
 
 void VISE_CALL on_tick(void*, double) {
@@ -5699,6 +5741,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         }
         p->pad.init(p->cfg.pad_source);
         testbridge::init(host, p->ini_path);  // 2026-12-10: off unless ini test_bridge=1 (pipe worker, no natives)
+        if (stats::init(skate_dir() + L"\\skate-stats.jsonl"))  // 2026-12-11 live stats (writer thread, no natives)
+            LOGI("live stats: one record a second in plugins\\skate\\skate-stats.jsonl (tools/debug-view)");
+        else
+            LOGW("live stats: skate-stats.jsonl could not be opened (error %lu): off", GetLastError());
         // 2026-12-09 runtime-data: the game-derived tables (card thumbnails, ramp models, park rails) are files the
         // user's setup generates (plugins\skate\data\, ini data_dir), not compiled in. Read here, on the init thread,
         // before any module or the overlay thread reads them (a few MB: tens of ms); missing / invalid = empty tables.
@@ -5781,6 +5827,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         skate_ui::shutdown();    // logs a list menu / hint left up (no natives at unload)
         hud_overlay::shutdown();  // 0.7.0: join the legend window thread
         testbridge::shutdown();   // 2026-12-10: join the pipe worker
+        stats::shutdown();        // 2026-12-11 live stats: join the writer
         quickmenu::shutdown();    // 2026-12-09 quickmenu
         pad_menu::shutdown();     // 2026-12-09 padmenu
         bake_clean::shutdown();   // 0.8.5: join the cleanup worker (file IO only)

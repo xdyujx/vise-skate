@@ -61,7 +61,12 @@ const char* section_name(int i);
 
 // Once per second (enabled only): true when the line was due; `riding` labels it; `extra` lines are logged after it
 // (each prefixed "[skate] perf: ").
-bool due();
+// 2026-12-11 live stats: `w` gets the finished second (ticks 0: none), whether the profile is on or not.
+struct Window {
+    uint32_t ticks = 0;
+    double frame_avg_ms = 0, frame_max_ms = 0, gap_avg_ms = 0, gap_max_ms = 0, tick_avg_us = 0, tick_max_us = 0;
+};
+bool due(Window* w = nullptr);
 void log_second(bool riding, const std::string* extra, int n_extra);
 
 }  // namespace perf

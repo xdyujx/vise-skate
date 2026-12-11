@@ -1,5 +1,7 @@
 // vise-skate debug view: replays / follows bin\vise.log ([skate] lines) and plugins\skate\skatev-runtime.log
 // on one time axis, to find stutter causes. No build step: open index.html in Chrome / Edge.
+// While following, the newest session's numbers come from plugins\skate\skate-stats.jsonl (one record a second from
+// the plugin, parseStat below); the logs still give the events, the raw lines and every older session.
 //
 // Time axis = seconds since the runtime started (skatev-runtime.log "[  12.345]" stamps). vise.log has no per-line
 // time, so its lines are placed by anchors: the plugin's "runtime ... loaded: ABI" line = runtime t 0, and each
@@ -61,9 +63,39 @@ const RULES = [
 const RULES_BY = { vl: RULES.filter(r => r.src === 'vl'), rt: RULES.filter(r => r.src === 'rt') };
 const MARKS = new Set(RULES.filter(r => r.mark).map(r => r.k));
 
+// ---- live stats: plugins\skate\skate-stats.jsonl, one record a second written by the plugin (src/stats.cpp) ----
+// A record becomes events of the kinds the log rules make, so the charts and panels are shared. It carries the runtime
+// log's clock (sk.rt), so it sits on the same axis as the logs. The file holds the newest session only; while it has
+// records, the log lines of these kinds are left out of that session's view (they would be the same numbers twice).
+const STAT_KINDS = new Set(['perf', 'lean', 'rtperf', 'gen', 'push', 'lsb', 'csrc', 'stream', 'rails1s', 'dyn1s', 'exact1s']);
+function parseStat(S, line, n) {
+  let r;
+  try { r = JSON.parse(line); } catch { return; }
+  const k = r.sk, p = r.push || {}, t = k ? k.rt : r.t;
+  const add = (kind, o) => { o.k = kind; o.n = n; o.t = t; S.ev.push(o); };
+  add('perf', { riding: !!r.riding, frameAvg: r.frame_avg, frameMax: r.frame_max, gapAvg: r.gap_avg, gapMax: r.gap_max,
+    ourAvg: r.tick_avg_us, ourMax: r.tick_max_us, statsUs: r.stats_us });
+  if (r.riding) add('lean', { ticks: r.ticks, skip: r.skip, skipPct: r.ticks ? 100 * r.skip / r.ticks : 0 });
+  if (p.sent) add('push', { gen: p.gen, why: p.why, tris: p.tris, hf: p.hf, fine: p.fine, baked: p.baked, walls: p.walls, rails: p.rails });
+  if (k) {
+    add('rtperf', { tickAvg: k.step_avg, tickMax: k.step_max, installMax: k.install_max });
+    add('gen', { gen: k.gen, tris: k.world_tris });
+    if (k.builds) add('lsb', { pieces: k.pieces, failed: k.failed, stale: k.stale, live: k.live_tris, host: k.host_tris,
+      tile: k.tile_tris, walk: k.walk_ms, built: k.build_ms });
+    if (k.installs) add('stream', { count: k.installs, tris: k.stream_tris, rails: k.stream_rails });
+  }
+  if (r.rails) add('rails1s', { inRange: r.rails.in_range, total: r.rails.total, emitted: r.rails.emitted, tris: r.rails.tris });
+  const d = r.dyn;
+  if (d) {
+    add('dyn1s', { reads: d.scans, veh: d.veh, peds: d.peds, tracked: d.tracked, bodies: d.bodies });
+    add('exact1s', { props: d.props, listed: d.listed });
+    add('movers1s', { reads: d.mreads, lost: d.mlost, scans: d.oscans, failed: d.ofail, usAvg: d.us_avg, usMax: d.us_max });
+  }
+}
+
 // ---- parse state (numbers only; raw text is re-read from the file by byte offset on click) ----
 function newSource() { return { offs: [], times: [], n: 0, groups: [], ev: [] }; }  // groups = runtime sessions / vise.log loads
-function newState() { return { vl: newSource(), rt: newSource() }; }
+function newState() { return { vl: newSource(), rt: newSource(), st: newSource() }; }
 
 // bytes: a Uint8Array that ends right after a '\n'; base: its byte offset in the file
 function ingest(st, src, bytes, base) {
@@ -81,6 +113,7 @@ function ingest(st, src, bytes, base) {
 
 function parseLine(S, src, line, n) {
   let body, t;
+  if (src === 'st') return parseStat(S, line, n);
   if (src === 'rt') {
     const m = /^\[\s*([\d.]+)\] (.*)$/.exec(line);
     if (!m) { S.times[n] = S.times[n - 1] || 0; return; }
@@ -115,6 +148,7 @@ function views(st) {
   const R = st.rt.groups.length, K = st.vl.groups.length, out = [];
   for (let k = 0; k < K - R; k++) out.push({ rt: -1, vl: k });
   for (let r = 0; r < R; r++) out.push({ rt: r, vl: r - (R - K) >= 0 ? r - (R - K) : -1 });
+  if (!out.length && st.st.ev.length) out.push({ rt: -1, vl: -1 });  // a stats file alone
   return out;
 }
 
@@ -159,11 +193,18 @@ function pooledRate(st) {
 function collect(st, v) {
   const tl = timeline(st, v), by = {};
   const add = e => (by[e.k] || (by[e.k] = [])).push(e);
-  if (v.rt >= 0) for (const e of st.rt.ev) if (e.g === v.rt) add(e);
-  if (v.vl >= 0) for (const e of st.vl.ev) if (e.g === v.vl) { e.t = tl.at(e.n); add(e); }
+  // live stats belong to the newest session; there they replace the log lines of the same kinds
+  const live = st.st.ev.length > 0 && v.rt === st.rt.groups.length - 1 && v.vl === st.vl.groups.length - 1;
+  const keep = e => !live || !STAT_KINDS.has(e.k);
+  if (v.rt >= 0) for (const e of st.rt.ev) if (e.g === v.rt && keep(e)) add(e);
+  if (v.vl >= 0) for (const e of st.vl.ev) if (e.g === v.vl && keep(e)) { e.t = tl.at(e.n); add(e); }
+  if (live) {
+    st.st.ev.forEach(add);
+    for (const k in by) by[k].sort((a, b) => a.t - b.t);  // the clock changes from t to sk.rt once the runtime is up
+  }
   let tEnd = tl.tMax;
   for (const k in by) { const l = by[k]; if (l.length && l[l.length - 1].t > tEnd) tEnd = l[l.length - 1].t; }
-  return { by, tl, tEnd };
+  return { by, tl, tEnd, live };
 }
 
 const lastAt = (list, t) => {  // last event with e.t <= t
@@ -208,6 +249,19 @@ function selftest(sample) {
   const r = lineRange(st, 'rt', v, c.tl, 12, 13);
   check('runtime raw lines in second 12', r && r[1] - r[0], 1);
   check('byte offsets end at file size', st.vl.offs[st.vl.n], enc.encode(sample.vise).length);
+  // live stats: the records replace the log lines of their kinds and sit on the runtime clock
+  ingest(st, 'st', enc.encode(sample.stats), 0);
+  const s = collect(st, v), n = k => (s.by[k] || []).length;
+  check('stats: view is live', s.live, true);
+  check('stats: perf from the 3 records, not the log line', n('perf'), 3);
+  check('stats: skipped frames from riding records', s.by.lean.reduce((a, e) => a + e.skip, 0), 3);
+  check('stats: push only when one was sent', n('push'), 1);
+  check('stats: record at the runtime clock', s.by.rtperf[0].t, 12.5);
+  check('stats: record without the runtime at its own clock', s.by.perf[0].t, 1);
+  check('stats: rebuild installed', s.by.stream[0].rails, 1612);
+  check('stats: movers', s.by.movers1s[0].reads, 7);
+  check('stats: log-only kinds stay', n('mover'), 3);
+  check('stats: an older session stays log-only', collect(st, vs[0]).live, false);
   return out;
 }
 
@@ -247,8 +301,8 @@ if (typeof document !== 'undefined') (() => {
   const $ = id => document.getElementById(id);
   const PAL = ['#4e79a7', '#f28e2b', '#e15759', '#76b7b2', '#59a14f', '#edc948', '#b07aa1', '#ff9da7', '#9c755f', '#bab0ac'];
   const CHUNK = 8 << 20;
-  const NAMES = { vl: 'vise.log', rt: 'plugins/skate/skatev-runtime.log' };
-  let st = newState(), files = { vl: null, rt: null }, follow = null, view = null, data = null, scrub = 0, pinned = false;
+  const NAMES = { vl: 'vise.log', rt: 'plugins/skate/skatev-runtime.log', st: 'plugins/skate/skate-stats.jsonl' };
+  let st = newState(), files = { vl: null, rt: null, st: null }, follow = null, view = null, data = null, scrub = 0, pinned = false;
   let viewKey = 'latest', dirty = true;
 
   // ---- reading ----
@@ -267,10 +321,10 @@ if (typeof document !== 'undefined') (() => {
   }
 
   async function openFiles(list) {
-    stopFollow(); st = newState(); files = { vl: null, rt: null };
+    stopFollow(); st = newState(); files = { vl: null, rt: null, st: null };
     for (const f of list) {
       const head = await f.slice(0, 64).text();
-      const src = /^\[\s*[\d.]+\] /.test(head) || /runtime/i.test(f.name) ? 'rt' : 'vl';
+      const src = head.startsWith('{') ? 'st' : /^\[\s*[\d.]+\] /.test(head) || /runtime/i.test(f.name) ? 'rt' : 'vl';
       files[src] = f;
       await readInto(src, f, 0);
     }
@@ -295,8 +349,8 @@ if (typeof document !== 'undefined') (() => {
   async function startFollow(dir) {
     stopFollow();
     st = newState();
-    follow = { dir, off: { vl: 0, rt: 0 }, busy: false, timer: 0 };
-    $('files').textContent = dir.name + '\\' + NAMES.vl + ' + ' + NAMES.rt;
+    follow = { dir, off: { vl: 0, rt: 0, st: 0 }, busy: false, timer: 0 };
+    $('files').textContent = dir.name + '\\' + NAMES.vl + ' + ' + NAMES.rt + ' + ' + NAMES.st;
     $('badge').hidden = false;
     await poll();
     follow.timer = setInterval(poll, 1000);
@@ -306,15 +360,18 @@ if (typeof document !== 'undefined') (() => {
     if (!follow || follow.busy) return;
     follow.busy = true;
     try {
-      for (const src of ['vl', 'rt']) {
+      for (const src of ['vl', 'rt', 'st']) {
         let f;
-        try { f = await fileIn(follow.dir, NAMES[src]); } catch { continue; }  // not there yet
+        try { f = await fileIn(follow.dir, NAMES[src]); } catch { files[src] = null; continue; }  // not there (yet)
         files[src] = f;
         // shortcut: "shrank" is the only rewrite test; a rewrite that outgrows the old size within 1 s is missed
         if (f.size < follow.off[src]) { st[src] = newSource(); follow.off[src] = 0; dirty = true; }
         follow.off[src] = await readInto(src, f, follow.off[src]);
       }
-      $('status').textContent = 'following: ' + new Date().toLocaleTimeString();
+      // the plugin writes a record a second while the game ticks: the file's age is how live the page is
+      $('status').textContent = 'following: ' + new Date().toLocaleTimeString() + (files.st
+        ? `, live stats ${((Date.now() - files.st.lastModified) / 1000).toFixed(1)} s old`
+        : ', no skate-stats.jsonl (older plugin): numbers from the logs');
     } catch (e) { $('status').textContent = 'follow error: ' + e.message; }
     follow.busy = false;
     if (dirty) render();
@@ -330,12 +387,13 @@ if (typeof document !== 'undefined') (() => {
   // series: k = event kind, y = value, label, or group = split into one dataset per key
   const CHARTS = [
     { id: 'c-tick', title: 'Tick gap and Skate step (ms)', series: [
-      { k: 'perf', label: 'tick interval max (Perf profile)', y: e => e.gapMax },
-      { k: 'perf', label: 'game frame max (Perf profile)', y: e => e.frameMax },
-      { k: 'rtperf', label: 'Skate step tick max (runtime)', y: e => e.tickMax },
+      { k: 'perf', label: 'tick interval max', y: e => e.gapMax },
+      { k: 'perf', label: 'game frame max', y: e => e.frameMax },
+      { k: 'perf', label: 'our tick max', y: e => e.ourMax / 1000 },
+      { k: 'rtperf', label: 'Skate step max (runtime)', y: e => e.tickMax },
       { k: 'rtperf', label: 'Skate install max (runtime)', y: e => e.installMax },
-      { k: 'lean', label: 'pose tick max (lean 5 s)', y: e => e.poseMax / 1000 } ] },
-    { id: 'c-skip', title: 'Skipped frames: ticks after 2+ game frames (% of ticks, 5 s windows)', series: [
+      { k: 'lean', label: 'pose tick max (log only, 5 s)', y: e => e.poseMax / 1000 } ] },
+    { id: 'c-skip', title: 'Skipped frames: ticks after 2+ game frames (% of ticks; live 1 s, logs 5 s windows)', series: [
       { k: 'lean', label: 'skipped %', y: e => e.skipPct } ] },
     { id: 'c-rebuild', title: 'Rebuild duration (ms)', type: 'bar', series: [
       { k: 'lsb', label: 'live static bounds built', y: e => e.built },
@@ -431,11 +489,16 @@ if (typeof document !== 'undefined') (() => {
     $('scrub-t').textContent = t.toFixed(1) + ' s';
     // KPIs
     const lean = b.lean || [], sumT = lean.reduce((a, e) => a + e.ticks, 0), sumS = lean.reduce((a, e) => a + e.skip, 0);
-    const rebuilds = (b.lsb || []).length + (b.csrc || []).length, gen = lastAt(b.gen, t);
+    // rebuilds = areas installed (lsb and csrc lines describe the same build: counted only when nothing better is there)
+    const rebuilds = (b.stream || []).reduce((a, e) => a + (e.count || 1), 0) || (b.lsb || []).length || (b.csrc || []).length;
+    const gen = lastAt(b.gen, t), pf = lastAt(b.perf, t);
     const mv = movers(t), active = [...mv.values()].filter(m => m.state !== 'STOPPED').length;
-    const kpi = [['Skipped frames', sumT ? (100 * sumS / sumT).toFixed(1) + ' %' : 'no lean lines'],
+    const kpi = [['Skipped frames', sumT ? (100 * sumS / sumT).toFixed(1) + ' %' : 'no riding ticks'],
+      ['Our tick avg / max (us)', pf ? `${fmt(pf.ourAvg)} / ${fmt(pf.ourMax)}` : 'Perf profile off'],
+      ['Stats cost (us per second)', pf && pf.statsUs !== undefined ? pf.statsUs.toFixed(1) : '-'],
       ['Rebuilds / min', data.tEnd ? (rebuilds / (data.tEnd / 60)).toFixed(1) : '-'],
-      ['Host world triangles', gen ? fmt(gen.tris) : '-'], ['Movers active', String(active)]];
+      ['Host world triangles', gen ? fmt(gen.tris) : '-'], ['Movers active', String(active)],
+      ['Source', data.live ? 'live stats' : 'logs']];
     $('kpis').textContent = '';
     for (const [a, v] of kpi) { const d = document.createElement('div'); d.className = 'kpi'; const s1 = document.createElement('span'); s1.textContent = a; const s2 = document.createElement('b'); s2.textContent = v; d.append(s2, s1); $('kpis').append(d); }
     // collision inventory
@@ -449,21 +512,24 @@ if (typeof document !== 'undefined') (() => {
       ['  live / host / tile tris', l ? `${fmt(l.live)} / ${fmt(l.host)} / ${fmt(l.tile)}` : null],
       ['  dropped tris', l ? fmt(l.dropped) : null],
       ['tiles (wcache)', w ? `${w.loaded} loaded, ${w.pending} pending, ${w.absent} absent, ${w.pushed} pushed = ${fmt(w.tris)} tris` : null],
-      ['streamed', s ? `${fmt(s.tris)} tris, ${s.rails} rails, ${s.lat} ms after request${s.inactive ? ' (inactive)' : ''}` : null],
+      ['last rebuild', l ? `walk ${fmt(l.walk)} ms, built ${fmt(l.built)} ms` : null],
+      ['streamed', s ? `${fmt(s.tris)} tris, ${s.rails} rails${s.lat !== undefined ? `, ${s.lat} ms after request` : ''}${s.inactive ? ' (inactive)' : ''}${ago(s)}` : null],
     ]);
     const r = lastAt(b.rails1s, t), rn = lastAt(b.railsnear, t), pr = lastAt(b.propsrails, t);
     kv('inv-rails', 'Rails', [
       ['streamed (runtime)', s ? String(s.rails) : null],
-      ['in range / total', r ? `${r.inRange} / ${r.total} (map ${r.map}, capped ${r.capped})` : null],
+      ['in range / total', r ? `${r.inRange} / ${r.total}${r.map !== undefined ? ` (map ${r.map}, capped ${r.capped})` : ''}` : null],
       ['emitted', r ? `${r.emitted} (${fmt(r.tris)} tris)` : null],
       ['found near', rn ? `${rn.near} of ${rn.total} within ${rn.r} m${ago(rn)}` : null],
       ['props scan', pr ? `+${pr.added} added, -${pr.dropped} dropped${ago(pr)}` : null],
       ['collision streams so far', String(countIn(b.stream, -1, t))],
     ]);
-    const d = lastAt(b.dyn1s, t), x = lastAt(b.exact1s, t);
+    const d = lastAt(b.dyn1s, t), x = lastAt(b.exact1s, t), m1 = lastAt(b.movers1s, t);
     const rows = [
-      ['cars / peds listed', d ? `${d.veh} / ${d.peds} (${d.tracked} tracked, ${d.bodies} bodies)` : 'needs log_verbose=1'],
+      ['cars / peds listed', d ? `${d.veh} / ${d.peds} (${d.tracked} tracked, ${d.bodies} bodies, ${d.reads} list reads / s)` : 'needs log_verbose=1'],
       ['props', x ? `${x.props} (object scan listed ${x.listed})` : 'needs log_verbose=1'],
+      ['prop scans / mover reads (per s)', m1 ? `${m1.scans} (${m1.failed} failed) / ${m1.reads} (${m1.lost} lost)` : 'live stats only'],
+      ['cars / peds / props tick (us)', m1 ? `${fmt(m1.usAvg)} avg, ${fmt(m1.usMax)} max` : 'live stats only'],
       ['fragments / dropped (last 10 s)', `${countIn(b.fragment, t - 10, t)} / ${countIn(b.objdrop, t - 10, t)}`],
       ['hits / impulses (last 10 s)', `${countIn(b.hit, t - 10, t)} / ${countIn(b.impulse, t - 10, t)}`]];
     for (const [id, m] of mv) rows.push([`mover #${id} ${m.name}`, `${m.state}${m.hinge !== null ? ', hinge ' + m.hinge.toFixed(1) + ' deg' : ''}, ${m.lines} lines${ago(m)}`]);
@@ -527,7 +593,8 @@ if (typeof document !== 'undefined') (() => {
     box.className = ok ? 'pass' : 'fail';
     const enc = new TextEncoder();
     ingest(st, 'vl', enc.encode(SAMPLE.vise), 0); ingest(st, 'rt', enc.encode(SAMPLE.runtime), 0);
-    files = { vl: new Blob([SAMPLE.vise]), rt: new Blob([SAMPLE.runtime]) };
+    ingest(st, 'st', enc.encode(SAMPLE.stats), 0);
+    files = { vl: new Blob([SAMPLE.vise]), rt: new Blob([SAMPLE.runtime]), st: null };
     $('files').textContent = 'sample/sample.js';
     render();
     return;
