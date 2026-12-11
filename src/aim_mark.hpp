@@ -32,8 +32,10 @@ namespace aimmark {
 // Plugin entry (no natives): ini dyn_aim* keys.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 
-// Any thread: the next tick marks the aimed object as solid.
-void request_mark();
+// Any thread: the next tick marks the aimed object. 2026-12-10 (user) verdict: kSolidOk (A: solid, right shape),
+// kSolidBadShape (X: solid, wrong shape), kNotSolid (B: should not collide). Notes: cache\bounds\review_notes.tsv.
+enum Verdict : int { kSolidOk = 0, kSolidBadShape = 1, kNotSolid = 2 };
+void request_mark(int verdict = kSolidOk);
 
 // Tick (script thread). `review_open`: the LB card is up on its Review page.
 void tick(const vise::NativeHandle& ped, bool review_open);

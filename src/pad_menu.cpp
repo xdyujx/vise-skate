@@ -308,7 +308,7 @@ void build(List& l, int page, int level, bool view_on) {
             }
             // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
             // aim cursor shows while this page is open, its info rows under the action
-            add(l, Kind::mark_review, 0, -1, "Mark aimed object");
+            add(l, Kind::mark_review, 0, -1, "Mark aimed  A: OK  X: bad shape  B: not solid");  // 2026-12-10 (user)
             char info[3][48] = {};
             const int ni = aimmark::card_rows(info, 3);
             for (int i = 0; i < ni; ++i)
@@ -399,8 +399,8 @@ Host activate(const Item& it, bool view_on) {
         case Kind::mark_review:
             logf(VISE_LOG_INFO, "Review: mark aimed object (rails\\review.json + solid: cache\\bounds\\marked.tsv)");
             orails::request_mark();   // atomic; object_rails tick captures the camera ray hit
-            aimmark::request_mark();  // 2026-12-09 dynobj: atomic; aim_mark tick marks the model as solid
-            flash("Marked: rail review + solid (see the log)");
+            aimmark::request_mark(aimmark::kSolidOk);  // 2026-12-10 (user): A = solid, right shape (X / B: tick)
+            flash("Marked: solid, right shape");
             return Host::none;
         case Kind::dbg_view:
             logf(VISE_LOG_INFO, "Debug: Show Skate collision -> %s", view_on ? "off" : "on");
@@ -646,6 +646,13 @@ TickOut tick(const TickIn& in) {
             build(s.list, s.page, s.level[s.page], in.view_on);  // a sub-list opened / a state changed
             int& sel2 = cur_sel();
             sel2 = s.list.n > 0 ? std::clamp(sel2, 0, s.list.n - 1) : 0;
+        } else if ((rise & (kXX | kXB)) && n > 0 && s.list.items[sel].kind == Kind::mark_review) {
+            // 2026-12-10 (user): X = solid but the wrong shape, B = should not be solid (notes; B does not go back here)
+            const int v = rise & kXX ? aimmark::kSolidBadShape : aimmark::kNotSolid;
+            logf(VISE_LOG_INFO, "Review: mark aimed object -> %s", v == aimmark::kNotSolid ? "not solid" : "solid, wrong shape");
+            orails::request_mark();
+            aimmark::request_mark(v);
+            flash("Marked: %s", v == aimmark::kNotSolid ? "not solid" : "solid, wrong shape");
         } else if ((rise & (kXX | kXB | kXY)) && n > 0 && s.list.items[sel].kind == Kind::dbg_coll) {
             // 2026-12-10 (user): on the collision rows X = skating, B = walking collision; B does not go back here
             // (Debug's collision rows are on level 0 anyway); B goes back on every other row

@@ -118,6 +118,9 @@ size_t marked_count();
 // Appends the model (once). Returns 1 newly marked, 0 already marked, -1 the file write failed (marked for this
 // session anyway). lo / hi: GET_MODEL_DIMENSIONS (logged into the file for the generator / the user).
 int mark(uint64_t key, const float lo[3], const float hi[3], const char* source);
+// 2026-12-10 (user): a review verdict for the model (Mark aimed object: A solid + right shape, X solid + wrong
+// shape, B not solid), appended to cache\bounds\review_notes.tsv with where it was aimed. false: write failed.
+bool note(uint64_t key, const char* name, const char* verdict, const float at[3], const char* shape);
 // Model name from index.tsv or names.tsv (the generator writes names for wanted / marked keys); "" when unknown.
 const char* name_of(uint64_t key);
 // Template bbox from index.tsv (model space). False when the model has no template.

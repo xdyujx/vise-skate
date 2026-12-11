@@ -105,7 +105,7 @@ struct Verify {
 struct State {
     const vise_host_api_v1* host = nullptr;
     Cfg cfg;
-    std::atomic<bool> mark_req{false};
+    std::atomic<int> mark_req{-1};  // 2026-12-10: the verdict (aim_mark.hpp Verdict), -1 = none
     bool open = false;
     ULONGLONG next = 0, next_log = 0;
     Aim aim;
@@ -397,7 +397,11 @@ void text(std::vector<hud_overlay::ViewSeg>& out, float x, float y, float h, con
     }
 }
 
-void do_mark(const vise::NativeHandle& ped) {
+const char* verdict_name(int v) {
+    return v == kNotSolid ? "not solid" : v == kSolidBadShape ? "solid, WRONG SHAPE" : "solid, right shape";
+}
+
+void do_mark(const vise::NativeHandle& ped, int verdict) {
     State& s = S();
     Aim h;
     cast(ped, h);  // fresh: the request may come from the skate list menu with the review page closed
@@ -410,7 +414,7 @@ void do_mark(const vise::NativeHandle& ped) {
     }
     if (h.type == 0) {  // 2026-12-10 (user): static map geometry (bridge decks...) goes to the bake marks for diagnosis
         const float at[3] = {h.at.x, h.at.y, h.at.z}, n[3] = {h.n.x, h.n.y, h.n.z};
-        const int id = bake_tool::add_map_mark(at, n, "Mark aimed object");
+        const int id = bake_tool::add_map_mark(at, n, verdict_name(verdict));  // 2026-12-10: the verdict as the note
         ALOGI("mark map geometry: (%.2f, %.2f, %.2f) normal (%.2f, %.2f, %.2f) material %08X: %s", h.at.x, h.at.y,
               h.at.z, h.n.x, h.n.y, h.n.z, h.mat,
               id ? "added to plugins\\skate\\bake\\marks.json (Bake all marks bakes it)" : "bake mark NOT added");
@@ -423,6 +427,13 @@ void do_mark(const vise::NativeHandle& ped) {
                           : "always solid; nothing marked");
         return;
     }
+    {  // 2026-12-10 (user): the verdict note for every object, whatever it does to the model
+        const float at[3] = {h.at.x, h.at.y, h.at.z};
+        const bool ok = ebounds::note(h.model, h.name, verdict_name(verdict), at, h.status);
+        ALOGI("review note: %s (%016llX) -> %s (shown as: %s)%s", h.name, static_cast<unsigned long long>(h.model),
+              verdict_name(verdict), h.status, ok ? " (cache\\bounds\\review_notes.tsv)" : "; review_notes.tsv write FAILED");
+    }
+    if (verdict == kNotSolid) return;  // B: a note only; the model is not marked solid
     static const float z3[3] = {0, 0, 0};
     const int r = ebounds::mark(h.model, h.dims.ok ? h.dims.lo : z3, h.dims.ok ? h.dims.hi : z3, "Review page");
     const bool listed = ebounds::listed(h.model);
@@ -473,14 +484,14 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
           c.on ? "ON" : "off (ini dyn_aim=0)", c.ms, c.range, c.flags, c.options, c.text ? "on" : "off", c.text_size);
 }
 
-void request_mark() { S().mark_req.store(true); }
+void request_mark(int verdict) { S().mark_req.store(verdict); }
 
 void tick(const vise::NativeHandle& ped, bool review_open) {
     State& s = S();
     if (!s.host) return;
     const ULONGLONG now = GetTickCount64();
-    if (s.mark_req.exchange(false)) {
-        if (ped.valid()) do_mark(ped);
+    if (const int verdict = s.mark_req.exchange(-1); verdict >= 0) {
+        if (ped.valid()) do_mark(ped, verdict);
         else ALOGW("mark as solid: no player ped");
         s.next = now + static_cast<ULONGLONG>(s.cfg.ms);
     }

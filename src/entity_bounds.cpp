@@ -595,3 +595,26 @@ void log_stats(const char* why) {
 }
 
 }  // namespace ebounds
+
+namespace ebounds {
+bool note(uint64_t key, const char* name, const char* verdict, const float at[3], const char* shape) {
+    State& s = S();
+    CreateDirectoryW(s.dir.c_str(), nullptr);
+    const std::wstring path = s.dir + L"\\review_notes.tsv";
+    const bool fresh = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
+    std::ofstream f(path, std::ios::app);
+    if (!f) return false;
+    if (fresh)
+        f << "# vise-skate: object review verdicts (pad card > Debug > Mark aimed object: A solid + right shape, X solid + "
+             "wrong shape, B not solid)\n# key64\tname\tverdict\tat x y z\tcollision shown then\twhen\n";
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char line[400];
+    std::snprintf(line, sizeof(line), "%016llX\t%s\t%s\t%.2f %.2f %.2f\t%s\t%04u-%02u-%02u %02u:%02u:%02u\n",
+                  static_cast<unsigned long long>(key), name && name[0] ? name : "?", verdict, at[0], at[1], at[2],
+                  shape ? shape : "", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    f << line;
+    f.flush();
+    return true;
+}
+}  // namespace ebounds
