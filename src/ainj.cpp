@@ -35,6 +35,7 @@ struct Acc {
     float max() const { return n ? mx : NAN; }
 };
 
+constexpr uint32_t kAimRefuseTicks = 5;  // ~150 ms at ~34 ticks/s
 constexpr int kPhaseBins = 5;  // [0,.25) [.25,.5) [.5,.75) [.75,1) [1,inf) of a tick period
 
 struct Sec {  // one log second
@@ -69,6 +70,7 @@ struct State {
     uint64_t aim_t0 = 0;           // GetTickCount64 at aim start
     int aim_moves_logged = 0;
     float verify_hdg = 0;
+    uint32_t aim_refusals = 0;  // consecutive matrix refusals while aiming (review H3)
     uint64_t last_native_ms = 0;
     std::string mtx_why;
     // per second + ride totals
@@ -315,9 +317,12 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
     }
     s.mtx_wrote_last = false;
     const bool aim = s.aim_hold.load(std::memory_order_relaxed) != 0;
-    if ((aim || s.mtx_on.load(std::memory_order_relaxed)) && !s.mtx_dead && !secmo_owns && have_ent) {
-        // while aiming no timed resync: the teleport natives end GTA's gun task 0x152 (2026-12-10 log)
-        const bool resync = !s.mtx_verified || s.last_native_ms == 0 || (!aim && s.native_ms && now_ms - s.last_native_ms >= s.native_ms);
+    const bool matrix = (aim || s.mtx_on.load(std::memory_order_relaxed)) && !s.mtx_dead && !secmo_owns && have_ent;
+    if (matrix) {
+        // 2026-12-10 review H2: while aiming no resync once the row formula is verified (on ordinary native ticks,
+        // below): the teleport natives end GTA's gun task 0x152 (2026-12-10 log: the first aim of every ride did)
+        const bool timed = s.native_ms && now_ms - s.last_native_ms >= s.native_ms;
+        const bool resync = !s.mtx_verified || (!aim && (s.last_native_ms == 0 || timed));
         if (!resync) {
             float r[3][3];
             rows_from_heading(heading_rad, r);
@@ -325,6 +330,7 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
             std::string why;
             if (skel::write_entity_at(ent, r, t, s.mtx_max_m, why)) {
                 placed = true;
+                s.aim_refusals = 0;
                 ++c.mtx_writes, ++s.r_mtx;
                 s.mtx_wrote_last = true;
                 std::memcpy(s.mtx_last, t, sizeof(t));
@@ -332,11 +338,21 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
             } else {
                 ++c.mtx_refused, ++s.r_ref;
                 s.mtx_why = why;
+                // review H3: a refusal while aiming (move > ainj_matrix_max_m after a hitch, or past 96 m from the
+                // sector) skips placement for this tick instead of the flushing natives; only a refusal that persists
+                // kAimRefuseTicks ticks (the gap would only grow) runs the natives once, which also re-sectors the ped
+                if (aim && ++s.aim_refusals < kAimRefuseTicks) placed = true;
+                else if (aim)
+                    logf(VISE_LOG_WARN, "gun aim: matrix write refused %u ticks in a row (%s): teleport natives once",
+                         s.aim_refusals, why.c_str());
             }
         }
-        if (!placed) {  // the caller runs the natives now: check our row formula against their result next tick
-            ++c.mtx_natives, ++s.r_nat;
-            s.last_native_ms = now_ms;
+    }
+    if (!placed && !secmo_owns) {  // the caller runs the natives now: check our row formula against their result next tick
+        if (matrix) ++c.mtx_natives, ++s.r_nat;
+        s.aim_refusals = 0;
+        s.last_native_ms = now_ms;
+        if (matrix || !s.mtx_verified) {
             s.verify_pending = true;
             s.verify_hdg = heading_rad;
         }
