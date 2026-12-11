@@ -20,6 +20,7 @@ the games, on your PC.
 ## Play
 
 Start the game from larp, then hold **LB** for the skate card (or VISE Menu > Skate).
+Controls and known issues: <https://github.com/xdyujx/vise-skate#readme>.
 
 To change an option or reinstall, run Setup.cmd again (finished steps are kept). Settings: `vise-skate.ini` in larp's
 `bin\plugins\`. Logs: larp's `bin\vise.log`; the setup log is in `files\build\setup-logs\`.

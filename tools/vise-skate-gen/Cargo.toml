@@ -1,5 +1,5 @@
 # vise-skate-gen: the world-data generators (world collision cache, ...) as one Rust CLI. A workspace of its own: it
-# does not touch the plugin runtime's build (runtime/) and links nothing of it. README.md "vise-skate-gen".
+# does not touch the plugin runtime's build (runtime/) and links nothing of it. docs/building.md "vise-skate-gen".
 [package]
 name = "vise-skate-gen"
 version = "0.1.0"
