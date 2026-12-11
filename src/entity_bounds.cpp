@@ -461,13 +461,17 @@ bool note_dims(uint64_t key, const float lo[3], const float hi[3]) {
           static_cast<unsigned long long>(key), m->name.c_str(), m->lo[0], m->lo[1], m->lo[2], lo[0], lo[1], lo[2], m->hi[0],
           m->hi[1], m->hi[2], hi[0], hi[1], hi[2], dl, dh,
           dl < 0.3f && dh < 0.3f ? "same model space" : "DIFFERENT (check the template's origin)");
-    // 2026-12-10: a wrong template (generator merged extra fragment parts) is worse than the game's box
+    // 2026-12-10: the dims are the drawable's bbox, which holds the collision; only a template sticking OUT of it is
+    // wrong (type-13 shapes read as cylinders: 49 of the 63 DIFFERENT). Smaller is normal (buried posts, foliage, roll
+    // bars without collision: the other 14).
+    float out = 0;
+    for (int k = 0; k < 3; ++k) out = std::max({out, lo[k] - m->lo[k], m->hi[k] - hi[k]});
     const float lim = s.cfg.mismatch_m;
-    if (lim > 0 && (dl > lim || dh > lim)) {
+    if (lim > 0 && out > lim) {
         m->rejected = true;
-        BLOGW("model %016llX %s: template rejected: bbox off GET_MODEL_DIMENSIONS by %.2f m (> bnd_mismatch_m %.2f): "
-              "the game's dimension box is used instead (no exact shape, no template rails)",
-              static_cast<unsigned long long>(key), m->name.c_str(), std::max(dl, dh), lim);
+        BLOGW("model %016llX %s: template rejected: it sticks out of the GET_MODEL_DIMENSIONS box by %.2f m (> "
+              "bnd_mismatch_m %.2f): the game's dimension box is used instead (no exact shape, no template rails)",
+              static_cast<unsigned long long>(key), m->name.c_str(), out, lim);
     }
     return !m->rejected;
 }
