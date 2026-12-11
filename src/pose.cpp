@@ -160,6 +160,7 @@ struct State {
     std::vector<uint8_t> done;
     LARGE_INTEGER qf{};
     double t_tick = 0, t_tick_max = 0, t_getpose = 0, t_build = 0, t_resolve = 0;
+    double t_read = 0, t_pass = 0, t_pub = 0;  // 2026-12-10 review S2: the "rest" split (entity/root reads, passes, publish)
     uint64_t n_tick = 0, n_skate = 0, n_resolve = 0, n_cached = 0, n_entries = 0;
     // 2026-12-09 transition (PORT.md section 33): the character is sent once per (model, scale, runtime handle) and
     // kept across rides (the runtime's presenter keeps it through sv_deactivate / sv_request_activate); the
@@ -1154,7 +1155,11 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         g_s.diag_start_pending = true;
     }
     skel::Entity ent{};
-    if (!skel::read_entity(p, ent)) return;
+    LARGE_INTEGER tr;
+    QueryPerformanceCounter(&tr);
+    const bool ent_ok = skel::read_entity(p, ent);
+    g_s.t_read += qpc_us_since(tr);
+    if (!ent_ok) return;
     // 2026-12-09 transition: the character stays with the runtime across rides; re-sent only for another model, a
     // changed entity scale or a new runtime handle (recovery). Pre-warmed while idle when possible (prewarm_tick).
     const float sc = entity_scale(ent);
@@ -1228,6 +1233,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         return;
     }
     // pass 1: the runtime's world matrices -> model space, for every bone it poses
+    LARGE_INTEGER tp;
+    QueryPerformanceCounter(&tp);
     const size_t nb = g_s.total;
     g_s.rq.assign(nb * 4, 0.0f);
     g_s.rtr.assign(nb * 3, 0.0f);
@@ -1297,7 +1304,10 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     // helper parent (SKEL_*_Scapula / Acromion under BM_*_Clavicle, SKEL_*_Collarbone under MH_Sternum) are only
     // posed after the writer (their parent's object is not known before it).
     skel::Rec root{};
+    QueryPerformanceCounter(&tr);
     const bool root_ok = skel::read_rec(p.root_at(), root);
+    const double root_us = qpc_us_since(tr);
+    g_s.t_read += root_us;
     std::vector<uint8_t>& done = g_s.done;  // 0.8.0: reused scratch (no per-tick allocation)
     done.assign(g_s.total, 0);
     g_s.inject_planned = 0;
@@ -1406,6 +1416,12 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         }
     }
     g_s.n_entries += f.n;
+    g_s.t_pass += qpc_us_since(tp) - root_us;
+    QueryPerformanceCounter(&tp);
+    struct PubTimer {  // every return below
+        LARGE_INTEGER t;
+        ~PubTimer() { g_s.t_pub += qpc_us_since(t); }
+    } pub_timer{tp};
     // 2026-12-09 garments: coverage of the full-skeleton write, once per ride: every animated bone of all parts should
     // be in the frame (set object / follow / bind local); "unreached" = no posed ancestor (free roots such as
     // PH_GroundReference, OH_*: left to the game)
@@ -2157,12 +2173,15 @@ void perf(Perf& o) {
     o.tick_max_us = g_s.t_tick_max;
     o.getpose_us = g_s.t_getpose;
     o.resolve_us = g_s.t_resolve;
+    o.read_us = g_s.t_read;
+    o.pass_us = g_s.t_pass;
+    o.pub_us = g_s.t_pub;
     o.resolves = g_s.n_resolve;
     o.cached = g_s.n_cached;
     o.entries = g_s.n_entries;
     o.bones = g_s.total;
     g_s.n_tick = g_s.n_skate = g_s.n_resolve = g_s.n_cached = g_s.n_entries = 0;
-    g_s.t_tick = g_s.t_tick_max = g_s.t_getpose = g_s.t_resolve = 0;
+    g_s.t_tick = g_s.t_tick_max = g_s.t_getpose = g_s.t_resolve = g_s.t_read = g_s.t_pass = g_s.t_pub = 0;
 }
 
 void shutdown() {

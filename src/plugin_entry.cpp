@@ -4480,9 +4480,11 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
     const double pt = pf.ticks ? static_cast<double>(pf.ticks) : 1.0;
     logf(VISE_LOG_INFO,
          "lean (5 s) split: pose tick = resolve %.0f + sv_get_character_pose %.0f + rest (frame build, publish) %.0f us "
-         "avg over %llu ticks (%llu resolves, %llu cached); cloth hook per path: other peds %.1f us avg / %.0f max (%llu), "
-         "player A %.1f / %.0f (%llu), player B (left to GTA) %.1f / %.0f (%llu), player other %.1f / %.0f (%llu)",
-         pf.resolve_us / pt, pf.getpose_us / pt, (pf.tick_us - pf.resolve_us - pf.getpose_us) / pt,
+         "[entity/root reads %.0f, pass 1+2 %.0f, publish+siblings %.0f] avg over %llu ticks (%llu resolves, %llu "
+         "cached); cloth hook per path: other peds %.1f us avg / %.0f max (%llu), player A %.1f / %.0f (%llu), player B "
+         "(left to GTA) %.1f / %.0f (%llu), player other %.1f / %.0f (%llu)",
+         pf.resolve_us / pt, pf.getpose_us / pt, (pf.tick_us - pf.resolve_us - pf.getpose_us) / pt, pf.read_us / pt,
+         pf.pass_us / pt, pf.pub_us / pt,
          static_cast<unsigned long long>(pf.ticks), static_cast<unsigned long long>(pf.resolves),
          static_cast<unsigned long long>(pf.cached), lp.path_avg_us[0], lp.path_max_us[0],
          static_cast<unsigned long long>(lp.path_n[0]), lp.path_avg_us[1], lp.path_max_us[1],
