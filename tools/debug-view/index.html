@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>vise-skate debug view</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="sample/sample.js"></script>
+</head>
+<body>
+<header>
+  <h1>vise-skate debug view</h1>
+  <button id="live" title="Pick %LOCALAPPDATA%\CNF-Larp-Community\bin">Follow bin folder live</button>
+  <button id="resume" hidden></button>
+  <label class="file">Open log files <input id="open" type="file" multiple accept=".log,.txt"></label>
+  <select id="session" aria-label="session"></select>
+  <span id="badge" class="badge" hidden>Following live</span>
+  <span id="files" class="dim"></span>
+  <span id="status" class="dim"></span>
+</header>
+<div id="selftest" hidden></div>
+<div id="kpis"></div>
+<div class="scrub">
+  <label for="scrub">Scrub</label>
+  <input id="scrub" type="range" min="0" max="1" step="0.1" value="0">
+  <span id="scrub-t"></span>
+  <span class="dim">Click a chart to jump there and show that second's raw lines.</span>
+</div>
+<div id="timelines"></div>
+<div class="panels">
+  <section id="inv-collision" class="panel"></section>
+  <section id="inv-rails" class="panel"></section>
+  <section id="inv-entities" class="panel"></section>
+  <section class="panel"><h3>Events (30 s before the scrub time)</h3><ul id="events"></ul></section>
+</div>
+<section class="panel raw"><h3 id="raw-title">Raw lines</h3><div id="raw"></div></section>
+<script src="app.js"></script>
+</body>
+</html>
