@@ -3863,23 +3863,12 @@ struct SimHook {
     alignas(64) std::atomic<uint64_t> calls{0}, player{0}, injected{0}, stale{0}, busy{0}, frozen{0}, same_src{0},
         zeroed{0}, zero_read{0}, restored{0}, items{0}, after_writer{0}, before_writer{0}, faults{0}, skipped{0}, bad{0},
         inj_src{0}, sk_layout{0}, sk_lag{0}, sk_table{0}, clipped{0};
-    std::atomic<uintptr_t> layout_a{0}, b_layout{0};
-    std::atomic<uint64_t> frame_bytes{0}, tab_bytes{0}, b_bytes{0}, b_tracks{0}, b_mapped_r{0}, b_mapped_t{0};
-    alignas(64) std::atomic<uint64_t> injected_b{0}, b_channels{0}, sk_map{0}, maps_built{0}, b_room{0}, b_val_q{0},
-        b_val_t{0};
-    // 2026-12-09 result 17: why a B job wrote nothing. no_overlap = none of our posed bones has a B track (jobs);
-    // per channel: mapped but not posed by us (no_pose), all-ones marker left alone (nan), unset pose entry (unset)
-    alignas(64) std::atomic<uint64_t> b_no_overlap{0}, b_no_pose{0}, b_nan{0}, b_unset{0}, b_cand{0};
-    std::atomic<int> b_lo{-1}, b_hi{-1};  // lowest / highest bone index with a B track (last map built)
+    std::atomic<uintptr_t> layout_a{0};
+    std::atomic<uint64_t> frame_bytes{0}, tab_bytes{0};
+    alignas(64) std::atomic<uint64_t> b_jobs{0};  // player jobs on another layout (B): left to GTA, see sim_inject
     // lean: our cost per path (QPC ticks): 0 other peds' jobs, 1 player layout A, 2 player layout B, 3 player other
     alignas(64) std::atomic<uint64_t> p_sum[4] = {}, p_max[4] = {}, p_n[4] = {};
-    std::atomic<uint32_t> b_src{0}, dumps_left{0};
-    std::atomic<int> s_bone[2] = {-1, -1};
-    std::atomic<uint64_t> next_dump_ms{0};
-    std::atomic<bool> dump_ready{false}, dump_every{false};
     alignas(64) std::atomic<uint64_t> t_sum{0}, t_max{0}, t_n{0};  // lean: player cloth-job path (QPC ticks)
-    float a_r[2][4] = {}, a_t[2][3] = {};
-    char dump[900] = {};
     std::atomic<const char*> bad_field{nullptr};
     std::atomic<uintptr_t> bad_value{0};
     std::atomic<int64_t> dt_min{INT64_MAX}, dt_max{INT64_MIN};
@@ -3998,320 +3987,11 @@ void sim_weights(uintptr_t owner, bool zero) noexcept {
 // feed: our pose into the frame the cloth job reads.
 // 2026-12-09 result 13: frames live in the batch scratch right before the job records (0x048AA100), one frame =
 // [layout+0x34] bytes (0x055D4450 stride; job+0x30 = the frame layout), so every write is bounds-checked against it.
-// 2026-12-09 result 14 (cloth slips: about half of the player's cloth jobs read a second, compact layout of 3632 B
-// that the writer's index table does not describe). [ghidra] A frame layout L (0x04E62960 / 0x00047E70): *(L+0) =
-// tracks, 12 bytes each {u32 bone id, u32 track type, ..., u16 float offset at +10}, sorted by type; u32 count at
-// L+0x30, u32 frame bytes at L+0x34; types 0xF791A95F translation, 0x98E1750C rotation, 0x7AAA9F60 scale. The writer's
-// index table (12 bytes per bone: u16 translation, rotation, scale offsets; bit 15 = no track) is built for the
-// director's own layout dir+8 (0x04E29FA0; 0x05089470 caches it at *(dir+0x88), table = that + 0x20). So: layout A =
-// dir+8 of the director whose table is the player's writer table; any other layout B gets its own bone -> offset map
-// (B track (type, id) -> A track with the same (type, id) -> A offset -> bone through the inverted writer table),
-// cached per layout pointer, and is fed with the same value rules and bounds checks.
-// 2026-12-09 result 15: every layout-B job was refused with 0 channels written. The log showed layout B = dir+8 of the
-// cloth job's own director (00000001101E4A68 -> B ...A70): the player has a second director on the same S whose own
-// layout is the compact one, and 0x05089470 has already built that director's own index table for it (*(dir+0x88)
-// + 0x20, same 12-byte format, bit 15 = no track). The map now comes from that engine-built table (fallback: the
-// track match through layout A). Write rules for B: no "offset % 4" rule (the compact layout packs its tracks, so a
-// rotation need not start on a 4-float boundary: the likely cause of the refusals) but every channel must fit before
-// the next track's offset in B's sorted track offsets (rotation 4 floats, translation 3) and inside the frame; the value
-// rules stay. Refusals are counted per reason and a few raw B frames are dumped (rate-limited) next to the same bones in
-// the last A frame and our pose.
+// Layout A = dir+8 of the director whose cached index table (0x05089470: *(dir+0x88) + 0x20) is the player's writer
+// table. 2026-12-09 results 14-17: about half of the player's cloth jobs read a second, compact layout B (the face rig,
+// bones 234..689). It was fed through its own bone map for a day: every B job wrote nothing ("none of our posed bones
+// in B") and cost 1.6-2.9 ms per job (two VirtualQuery per job). 2026-12-10 review S1: B jobs are left to GTA.
 constexpr uint32_t kSimMaxLagMs = 40;
-constexpr uint32_t kTrT = 0xF791A95Fu, kTrR = 0x98E1750Cu;
-constexpr uint32_t kSimMaps = 4, kSimMaxTracks = 0x8000;
-struct SimMap {
-    uintptr_t layout = 0, A = 0, idx = 0, etab = 0;
-    uint32_t n = 0, bytes = 0, total = 0, mapped_r = 0, mapped_t = 0, src = 0;  // src 1 engine table, 2 track match
-    uint64_t used = 0;
-    uint16_t r[kMaxBones], t[kMaxBones];
-    uint8_t fit[kMaxBones];  // bit 0 rotation fits before the next track, bit 1 translation
-    int16_t sample[2] = {-1, -1};
-};
-SimMap g_maps[kSimMaps];
-uint64_t g_map_clock = 0;
-uint16_t g_inv_r[kMaxFrameFloats], g_inv_t[kMaxFrameFloats];  // A float offset -> bone + 1 (0 = none)
-uint16_t g_offs[kSimMaxTracks];
-struct IdBone {
-    uint32_t id;
-    uint16_t bone;
-};
-IdBone g_ida_r[kSimMaxTracks], g_ida_t[kSimMaxTracks];
-
-bool sim_layout(uintptr_t L, uintptr_t& arr, uint32_t& n, uint32_t& bytes) {
-    std::memcpy(&arr, reinterpret_cast<const void*>(L), 8);
-    std::memcpy(&n, reinterpret_cast<const void*>(L + 0x30), 4);
-    std::memcpy(&bytes, reinterpret_cast<const void*>(L + 0x34), 4);
-    return sim_ptr(arr, 4) && n > 0 && n <= kSimMaxTracks && bytes >= 64 && bytes <= 4 * (kMaxFrameFloats - 4) &&
-           region_ok(arr, size_t(n) * 12, false);
-}
-
-const IdBone* sim_find(const IdBone* a, uint32_t n, uint32_t id) {
-    const IdBone* p = std::lower_bound(a, a + n, id, [](const IdBone& x, uint32_t v) { return x.id < v; });
-    return p != a + n && p->id == id ? p : nullptr;
-}
-
-// B's map from the engine's own table for B (etab) or, without one, by track match through layout A
-bool sim_map_fill(SimMap& m, uintptr_t arrB, uint32_t nB, uintptr_t A, uintptr_t idx, uintptr_t etab, uint32_t total) {
-    std::memset(m.r, 0xFF, sizeof(m.r));
-    std::memset(m.t, 0xFF, sizeof(m.t));
-    m.mapped_r = m.mapped_t = 0;
-    if (etab) {
-        for (uint32_t b = 0; b < total; ++b) {
-            uint16_t e[3];
-            std::memcpy(e, reinterpret_cast<const void*>(etab + uintptr_t(b) * 12), 6);
-            if (!(e[0] & 0x8000u)) m.t[b] = e[0], ++m.mapped_t;
-            if (!(e[1] & 0x8000u)) m.r[b] = e[1], ++m.mapped_r;
-        }
-        m.src = 1;
-        return true;
-    }
-    uintptr_t arrA = 0;
-    uint32_t nA = 0, bytesA = 0;
-    if (!sim_layout(A, arrA, nA, bytesA) || !region_ok(idx, size_t(total) * 12, false)) return false;
-    std::memset(g_inv_r, 0, sizeof(g_inv_r));
-    std::memset(g_inv_t, 0, sizeof(g_inv_t));
-    for (uint32_t b = 0; b < total; ++b) {
-        uint16_t e[3];
-        std::memcpy(e, reinterpret_cast<const void*>(idx + uintptr_t(b) * 12), 6);
-        if (!(e[0] & 0x8000u) && e[0] < kMaxFrameFloats) g_inv_t[e[0]] = static_cast<uint16_t>(b + 1);
-        if (!(e[1] & 0x8000u) && e[1] < kMaxFrameFloats) g_inv_r[e[1]] = static_cast<uint16_t>(b + 1);
-    }
-    uint32_t nr = 0, nt = 0;
-    for (uint32_t i = 0; i < nA; ++i) {
-        uint32_t id = 0, ty = 0;
-        uint16_t off = 0;
-        const uintptr_t at = arrA + uintptr_t(i) * 12;
-        std::memcpy(&id, reinterpret_cast<const void*>(at), 4);
-        std::memcpy(&ty, reinterpret_cast<const void*>(at + 4), 4);
-        std::memcpy(&off, reinterpret_cast<const void*>(at + 10), 2);
-        if (off >= kMaxFrameFloats) continue;
-        if (ty == kTrR && g_inv_r[off]) g_ida_r[nr++] = {id, static_cast<uint16_t>(g_inv_r[off] - 1)};
-        else if (ty == kTrT && g_inv_t[off]) g_ida_t[nt++] = {id, static_cast<uint16_t>(g_inv_t[off] - 1)};
-    }
-    auto by_id = [](const IdBone& x, const IdBone& y) { return x.id < y.id; };
-    std::sort(g_ida_r, g_ida_r + nr, by_id);
-    std::sort(g_ida_t, g_ida_t + nt, by_id);
-    for (uint32_t i = 0; i < nB; ++i) {
-        uint32_t id = 0, ty = 0;
-        uint16_t off = 0;
-        const uintptr_t at = arrB + uintptr_t(i) * 12;
-        std::memcpy(&id, reinterpret_cast<const void*>(at), 4);
-        std::memcpy(&ty, reinterpret_cast<const void*>(at + 4), 4);
-        std::memcpy(&off, reinterpret_cast<const void*>(at + 10), 2);
-        const IdBone* p = ty == kTrR ? sim_find(g_ida_r, nr, id) : ty == kTrT ? sim_find(g_ida_t, nt, id) : nullptr;
-        if (!p) continue;
-        uint16_t* slot = ty == kTrR ? &m.r[p->bone] : &m.t[p->bone];
-        if (*slot == 0xFFFF) ++(ty == kTrR ? m.mapped_r : m.mapped_t);
-        *slot = off;
-    }
-    m.src = 2;
-    return true;
-}
-
-// the map of layout B (built under g_h.reading, in a guarded caller); nullptr = cannot be built
-const SimMap* sim_map_for(uintptr_t B, uintptr_t A, uintptr_t idx, uintptr_t etab, uint32_t total) {
-    uintptr_t arrB = 0;
-    uint32_t nB = 0, bytesB = 0;
-    if (!sim_layout(B, arrB, nB, bytesB)) return nullptr;
-    if (total == 0 || total > kMaxBones) return nullptr;
-    if (etab) {  // the engine table must cover every bone (its byte size sits 8 bytes before it, as the writer's)
-        uint32_t tb = 0;
-        if (!region_ok(etab - 8, 8 + size_t(total) * 12, false)) etab = 0;
-        else if (std::memcpy(&tb, reinterpret_cast<const void*>(etab - 8), 4), tb < total * 12u) etab = 0;
-    }
-    ++g_map_clock;
-    for (SimMap& m : g_maps)
-        if (m.layout == B && m.A == A && m.idx == idx && m.etab == etab && m.total == total && m.n == nB &&
-            m.bytes == bytesB) {
-            m.used = g_map_clock;
-            return &m;
-        }
-    SimMap* m = &g_maps[0];
-    for (SimMap& c : g_maps)
-        if (c.used < m->used) m = &c;
-    m->layout = 0;
-    if (!sim_map_fill(*m, arrB, nB, A, idx, etab, total)) return nullptr;
-    // room per track: B's track offsets sorted; a channel fits when the next track starts at least 4 (rotation) or 3
-    // (translation) floats later and the channel ends inside the frame
-    for (uint32_t i = 0; i < nB; ++i) std::memcpy(&g_offs[i], reinterpret_cast<const void*>(arrB + uintptr_t(i) * 12 + 10), 2);
-    std::sort(g_offs, g_offs + nB);
-    const uint32_t nu = static_cast<uint32_t>(std::unique(g_offs, g_offs + nB) - g_offs);
-    const uint32_t end = bytesB / 4;
-    auto room = [&](uint32_t off) -> uint32_t {
-        const uint16_t* p = std::upper_bound(g_offs, g_offs + nu, static_cast<uint16_t>(off));
-        const uint32_t next = p != g_offs + nu ? *p : end;
-        return next > off ? next - off : 0;
-    };
-    m->sample[0] = m->sample[1] = -1;
-    uint32_t ns = 0;
-    int lo = -1, hi = -1;
-    for (uint32_t b = 0; b < total; ++b)
-        if (m->r[b] != 0xFFFF || m->t[b] != 0xFFFF) {
-            if (lo < 0) lo = static_cast<int>(b);
-            hi = static_cast<int>(b);
-        }
-    g_sim.b_lo.store(lo, std::memory_order_relaxed);
-    g_sim.b_hi.store(hi, std::memory_order_relaxed);
-    for (uint32_t b = 0; b < total; ++b) {
-        uint8_t fit = 0;
-        if (m->r[b] != 0xFFFF && m->r[b] + 4u <= end && room(m->r[b]) >= 4) fit |= 1;
-        if (m->t[b] != 0xFFFF && m->t[b] + 3u <= end && room(m->t[b]) >= 3) fit |= 2;
-        m->fit[b] = fit;
-        if (fit == 3 && ns < 2) m->sample[ns++] = static_cast<int16_t>(b);
-    }
-    m->layout = B;
-    m->A = A;
-    m->idx = idx;
-    m->etab = etab;
-    m->total = total;
-    m->n = nB;
-    m->bytes = bytesB;
-    m->used = g_map_clock;
-    g_sim.maps_built.fetch_add(1, std::memory_order_relaxed);
-    g_sim.b_layout.store(B, std::memory_order_relaxed);
-    g_sim.b_tracks.store(nB, std::memory_order_relaxed);
-    g_sim.b_mapped_r.store(m->mapped_r, std::memory_order_relaxed);
-    g_sim.b_mapped_t.store(m->mapped_t, std::memory_order_relaxed);
-    g_sim.b_src.store(m->src, std::memory_order_relaxed);
-    g_sim.s_bone[0].store(m->sample[0], std::memory_order_relaxed);
-    g_sim.s_bone[1].store(m->sample[1], std::memory_order_relaxed);
-    g_sim.dumps_left.store(3, std::memory_order_relaxed);
-    return m;
-}
-
-void sim_fmt4(char*& p, const char* end, const float* v, int n) {
-    for (int k = 0; k < n && p < end; ++k) {
-        uint32_t u = 0;
-        std::memcpy(&u, &v[k], 4);
-        p += std::snprintf(p, static_cast<size_t>(end - p), "%s%.4g(%08X)", k ? " " : "", v[k], u);
-    }
-}
-
-// a few raw B channels next to the same bones in the last A frame and our pose (rate-limited, read before writing)
-void sim_dump(uintptr_t F, const SimMap& m, const PoseFrame& f) {
-    const uint64_t now = GetTickCount64();
-    if (g_sim.dump_ready.load(std::memory_order_acquire)) return;
-    if (g_sim.dumps_left.load(std::memory_order_relaxed) == 0) {
-        if (!g_sim.dump_every.load(std::memory_order_relaxed)) return;  // lean: 3 per map build, then garm_sim_dump=1
-        if (now < g_sim.next_dump_ms.load(std::memory_order_relaxed)) return;
-    } else {
-        g_sim.dumps_left.fetch_sub(1, std::memory_order_relaxed);
-    }
-    g_sim.next_dump_ms.store(now + 10000, std::memory_order_relaxed);
-    // result 17: sample the bones we pose that B carries (the A values follow from the next A job); else the map's
-    int smp[2] = {m.sample[0], m.sample[1]};
-    {
-        int ns = 0;
-        for (uint32_t i = 0; i < f.n && ns < 2; ++i) {
-            const int b = f.e[i].bone;
-            if (f.e[i].inject && b >= 0 && static_cast<uint32_t>(b) < m.total && m.fit[b] == 3) smp[ns++] = b;
-        }
-        if (ns) {
-            if (ns == 1) smp[1] = -1;
-            g_sim.s_bone[0].store(smp[0], std::memory_order_relaxed);
-            g_sim.s_bone[1].store(smp[1], std::memory_order_relaxed);
-        }
-    }
-    char* p = g_sim.dump;
-    const char* end = g_sim.dump + sizeof(g_sim.dump) - 1;
-    p += std::snprintf(p, static_cast<size_t>(end - p), "B frame %p (%u B, map %s, B bones %d..%d):",
-                       reinterpret_cast<void*>(F), m.bytes, m.src == 1 ? "engine table" : "track match",
-                       g_sim.b_lo.load(std::memory_order_relaxed), g_sim.b_hi.load(std::memory_order_relaxed));
-    for (int s = 0; s < 2 && p < end; ++s) {
-        const int b = smp[s];
-        if (b < 0) continue;
-        float rb[4] = {}, tb[3] = {}, ra[4] = {}, ta[3] = {}, oq[4] = {}, ot[3] = {};
-        std::memcpy(rb, reinterpret_cast<const void*>(F + uintptr_t(m.r[b]) * 4), 16);
-        std::memcpy(tb, reinterpret_cast<const void*>(F + uintptr_t(m.t[b]) * 4), 12);
-        std::memcpy(ra, g_sim.a_r[s], 16);
-        std::memcpy(ta, g_sim.a_t[s], 12);
-        for (uint32_t i = 0; i < f.n; ++i)
-            if (f.e[i].bone == b) {
-                std::memcpy(oq, f.e[i].lq, 16);
-                std::memcpy(ot, f.e[i].lt, 12);
-                break;
-            }
-        p += std::snprintf(p, static_cast<size_t>(end - p), " | bone %d: B r@%u ", b, m.r[b]);
-        sim_fmt4(p, end, rb, 4);
-        if (p < end) p += std::snprintf(p, static_cast<size_t>(end - p), " t@%u ", m.t[b]);
-        sim_fmt4(p, end, tb, 3);
-        if (p < end) p += std::snprintf(p, static_cast<size_t>(end - p), "; A r ");
-        sim_fmt4(p, end, ra, 4);
-        if (p < end) p += std::snprintf(p, static_cast<size_t>(end - p), " t ");
-        sim_fmt4(p, end, ta, 3);
-        if (p < end) p += std::snprintf(p, static_cast<size_t>(end - p), "; ours r ");
-        sim_fmt4(p, end, oq, 4);
-        if (p < end) p += std::snprintf(p, static_cast<size_t>(end - p), " t ");
-        sim_fmt4(p, end, ot, 3);
-    }
-    *p = 0;
-    g_sim.dump_ready.store(true, std::memory_order_release);
-}
-
-// our locals into a layout-B frame through its map: the value rules of inject(), every channel inside its own track
-// 2026-12-09 result 17 (simlayers6): only bones our pose sets are written (every other B track keeps GTA's value); an
-// all-ones "not set" marker is never overwritten in B (pose_inject_over_bind applies to layout A only); an entry with
-// an exact identity rotation and a zero translation is treated as unset and skipped. cand = our posed bones B carries.
-uint32_t sim_inject_mapped(uintptr_t F, const SimMap& m, const PoseFrame& f, uint32_t& clipped, uint32_t& cand) {
-    uint32_t wrote = 0, no_pose = 0, nan = 0, unset = 0;
-    cand = 0;
-    for (uint32_t i = 0; i < f.n; ++i) {
-        const PoseEntry& e = f.e[i];
-        if (e.bone < 0 || static_cast<uint32_t>(e.bone) >= m.total) continue;
-        const uint32_t r = m.r[e.bone], t = m.t[e.bone];
-        if (r == 0xFFFF && t == 0xFFFF) continue;
-        if (!e.inject) {
-            ++no_pose;
-            continue;
-        }
-        if (e.lq[0] == 0.0f && e.lq[1] == 0.0f && e.lq[2] == 0.0f && e.lq[3] == 1.0f && e.lt[0] == 0.0f &&
-            e.lt[1] == 0.0f && e.lt[2] == 0.0f) {
-            ++unset;
-            continue;
-        }
-        ++cand;
-        const uint8_t fit = m.fit[e.bone];
-        if (r != 0xFFFF) {
-            if (!(fit & 1)) {
-                ++clipped;
-                g_sim.b_room.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                float* q = reinterpret_cast<float*>(F + uintptr_t(r) * 4);
-                const float qq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-                if (!std::isfinite(qq) || qq > 3.0f) {
-                    ++nan;
-                } else if (qq >= 0.8f && qq <= 1.2f) {
-                    for (int k = 0; k < 4; ++k) q[k] = e.lq[k];
-                    ++wrote;
-                } else {
-                    g_sim.b_val_q.fetch_add(1, std::memory_order_relaxed);
-                }
-            }
-        }
-        if (t != 0xFFFF) {
-            if (!(fit & 2)) {
-                ++clipped;
-                g_sim.b_room.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                float* v = reinterpret_cast<float*>(F + uintptr_t(t) * 4);
-                const float tl = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-                if (!std::isfinite(tl)) {
-                    ++nan;
-                } else if (tl <= 2500.0f) {
-                    for (int k = 0; k < 3; ++k) v[k] = e.lt[k];
-                    ++wrote;
-                } else {
-                    g_sim.b_val_t.fetch_add(1, std::memory_order_relaxed);
-                }
-            }
-        }
-    }
-    if (no_pose) g_sim.b_no_pose.fetch_add(no_pose, std::memory_order_relaxed);
-    if (nan) g_sim.b_nan.fetch_add(nan, std::memory_order_relaxed);
-    if (unset) g_sim.b_unset.fetch_add(unset, std::memory_order_relaxed);
-    if (cand) g_sim.b_cand.fetch_add(cand, std::memory_order_relaxed);
-    return wrote;
-}
 
 thread_local int tl_sim_path = 0;  // lean: the path of the current job (see g_sim.p_sum)
 
@@ -4343,6 +4023,11 @@ void sim_inject(uintptr_t F, uintptr_t fd, uintptr_t dir, bool is_src, int64_t l
         g_sim.sk_layout.fetch_add(1, std::memory_order_relaxed);  // the writer table's layout is not known yet
         return;
     }
+    if (fd != A) {  // layout B: none of our posed bones (see above); never takes g_h.reading
+        tl_sim_path = 2;
+        g_sim.b_jobs.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     // 2026-12-09 lean (garments result 16): no lag gate any more. A cloth step left unfed because the writer ran
     // more than kSimMaxLagMs earlier solved against GTA's standing pose for that step: the "lag 1-4" a second of the
     // simlayers3/4 logs, a likely source of the ~1 Hz reset. Our pose is at most kStaleMs old (checked below), always
@@ -4359,19 +4044,9 @@ void sim_inject(uintptr_t F, uintptr_t fd, uintptr_t dir, bool is_src, int64_t l
         const PoseFrame& f = g_h.frames[g_h.front];
         if (!S || !idx || f.skel != S || f.n == 0 || GetTickCount64() - f.made_ms > kStaleMs) {
             g_sim.stale.fetch_add(1, std::memory_order_relaxed);
-        } else if (fd == A) {
+        } else {
             tl_sim_path = 1;
             g_sim.frame_bytes.store(fsize, std::memory_order_relaxed);
-            for (int k = 0; k < 2; ++k) {  // the dump's A values: GTA's, read before our write
-                const int b = g_sim.s_bone[k].load(std::memory_order_relaxed);
-                if (b < 0 || static_cast<uint32_t>(b) >= f.total) continue;
-                uint16_t e[3];
-                std::memcpy(e, reinterpret_cast<const void*>(idx + uintptr_t(b) * 12), 6);
-                if (!(e[1] & 0x8000u) && (size_t(e[1]) + 4) * 4 <= fsize)
-                    std::memcpy(g_sim.a_r[k], reinterpret_cast<const void*>(F + uintptr_t(e[1]) * 4), 16);
-                if (!(e[0] & 0x8000u) && (size_t(e[0]) + 3) * 4 <= fsize)
-                    std::memcpy(g_sim.a_t[k], reinterpret_cast<const void*>(F + uintptr_t(e[0]) * 4), 12);
-            }
             uint32_t clipped = 0;
             const bool ok = inject(S, F, idx, f, fsize, &clipped);
             g_sim.tab_bytes.store(uint64_t(g_h.tab_floats) * 4, std::memory_order_relaxed);
@@ -4383,23 +4058,6 @@ void sim_inject(uintptr_t F, uintptr_t fd, uintptr_t dir, bool is_src, int64_t l
                 g_sim.tab_bytes.store(uint64_t(g_h.tab_floats) * 4, std::memory_order_relaxed);
             }
             if (clipped) g_sim.clipped.fetch_add(clipped, std::memory_order_relaxed);
-        } else {
-            tl_sim_path = 2;
-            g_sim.b_bytes.store(fsize, std::memory_order_relaxed);
-            const uintptr_t etab = fd == dir + 8 && sim_ptr(table) ? table + 0x20 : 0;  // B's own engine table
-            const SimMap* m = sim_map_for(fd, A, idx, etab, f.total);
-            if (!m) {
-                g_sim.sk_map.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                sim_dump(F, *m, f);
-                uint32_t clipped = 0, cand = 0;
-                const uint32_t w = sim_inject_mapped(F, *m, f, clipped, cand);
-                if (w) g_sim.injected_b.fetch_add(1, std::memory_order_relaxed);
-                else g_sim.sk_map.fetch_add(1, std::memory_order_relaxed);
-                if (!cand) g_sim.b_no_overlap.fetch_add(1, std::memory_order_relaxed);  // result 17: the job reason
-                g_sim.b_channels.fetch_add(w, std::memory_order_relaxed);
-                if (clipped) g_sim.clipped.fetch_add(clipped, std::memory_order_relaxed);
-            }
         }
         g_h.reading.store(0, std::memory_order_release);
     } __except (sim_filter(GetExceptionInformation())) {
@@ -4568,8 +4226,6 @@ uint32_t sim_restore() noexcept {
     return n;
 }
 
-void sim_set_dump_every(bool on) { g_sim.dump_every.store(on); }
-
 void lean_perf(LeanPerf& o) {
     LARGE_INTEGER fq;
     QueryPerformanceFrequency(&fq);
@@ -4586,13 +4242,6 @@ void lean_perf(LeanPerf& o) {
     o.writer_n = g_h.l_n.exchange(0);
     o.writer_avg_us = o.writer_n ? static_cast<double>(g_h.l_sum.exchange(0)) * us / static_cast<double>(o.writer_n) : 0;
     o.writer_max_us = static_cast<double>(g_h.l_max.exchange(0)) * us;
-}
-
-bool sim_take_dump(std::string& out) {
-    if (!g_sim.dump_ready.load(std::memory_order_acquire)) return false;
-    out = g_sim.dump;
-    g_sim.dump_ready.store(false, std::memory_order_release);
-    return true;
 }
 
 void sim_hook_uninstall() {
@@ -4632,26 +4281,7 @@ void sim_stats(SimStats& o) {
     o.frame_bytes = g_sim.frame_bytes.load();
     o.tab_bytes = g_sim.tab_bytes.load();
     o.layout_a = g_sim.layout_a.load();
-    o.b_layout = g_sim.b_layout.load();
-    o.b_bytes = g_sim.b_bytes.load();
-    o.b_tracks = g_sim.b_tracks.load();
-    o.b_mapped_r = g_sim.b_mapped_r.load();
-    o.b_mapped_t = g_sim.b_mapped_t.load();
-    o.injected_b = g_sim.injected_b.exchange(0);
-    o.b_channels = g_sim.b_channels.exchange(0);
-    o.sk_map = g_sim.sk_map.exchange(0);
-    o.maps_built = g_sim.maps_built.load();
-    o.b_src = g_sim.b_src.load();
-    o.b_room = g_sim.b_room.exchange(0);
-    o.b_val_q = g_sim.b_val_q.exchange(0);
-    o.b_val_t = g_sim.b_val_t.exchange(0);
-    o.b_no_overlap = g_sim.b_no_overlap.exchange(0);
-    o.b_no_pose = g_sim.b_no_pose.exchange(0);
-    o.b_nan = g_sim.b_nan.exchange(0);
-    o.b_unset = g_sim.b_unset.exchange(0);
-    o.b_cand = g_sim.b_cand.exchange(0);
-    o.b_lo = g_sim.b_lo.load();
-    o.b_hi = g_sim.b_hi.load();
+    o.b_jobs = g_sim.b_jobs.exchange(0);
     o.skipped = g_sim.skipped.exchange(0);
     o.bad = g_sim.bad.exchange(0);
     o.bad_field = g_sim.bad_field.load(std::memory_order_acquire);

@@ -431,26 +431,15 @@ struct SimStats {
     // feed (result 13): injected into the writer's own src; skipped: layout not the writer src's / bad size, writer
     // older than 40 ms, index table larger than the frame; track channels refused past the frame end; sizes in bytes
     uint64_t inj_src = 0, sk_layout = 0, sk_lag = 0, sk_table = 0, clipped = 0, frame_bytes = 0, tab_bytes = 0;
-    // result 14: layout A = the writer table's (dir+8); layout B = the other (compact) layout: frames fed through its own
-    // bone map (built maps, B tracks, bones mapped per channel), channels written, B frames refused (no map / nothing)
-    uintptr_t layout_a = 0, b_layout = 0;
-    uint64_t b_bytes = 0, b_tracks = 0, b_mapped_r = 0, b_mapped_t = 0, injected_b = 0, b_channels = 0, sk_map = 0,
-             maps_built = 0;
-    // result 15: B map source (1 engine table of B's own director, 2 track match); B channels refused: no room before
-    // the next track / implausible rotation / implausible translation
-    uint64_t b_src = 0, b_room = 0, b_val_q = 0, b_val_t = 0;
-    // result 17: B jobs with none of our posed bones (job reason); channels: B track but bone not posed by us, all-ones
-    // marker left, unset entry skipped; our posed bones B carries (sum over jobs); B's bone index range
-    uint64_t b_no_overlap = 0, b_no_pose = 0, b_nan = 0, b_unset = 0, b_cand = 0;
-    int b_lo = -1, b_hi = -1;
+    // layout A = the writer table's (dir+8); b_jobs = the player's jobs on another layout, left to GTA (review S1)
+    uintptr_t layout_a = 0;
+    uint64_t b_jobs = 0;
     const char* bad_field = nullptr;  // the first bad field seen (sticky), with its value
     uintptr_t bad_value = 0;
     double dt_min_us = -1, dt_max_us = -1;  // cloth job time minus the player's last writer call (-1 = none)
     const char* fault = nullptr;
 };
 void sim_stats(SimStats& o);  // counters reset
-bool sim_take_dump(std::string& out);  // tick: a pending raw B-frame dump (rate-limited), once
-void sim_set_dump_every(bool on);      // lean: after the first 3 dumps per map, one every 10 s only when on
 // 2026-12-09 lean: our cost in the two hooks since the last call (player calls only): pose writer detour (pre + post)
 // and the cloth job detour (match + feed, every job)
 struct LeanPerf {

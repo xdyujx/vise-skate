@@ -433,7 +433,6 @@ void init(const vise_host_api_v1* host, const std::wstring& ini_path) {
     s.sim_feed.store(I(L"garm_sim_feed", 1) != 0 ? 1 : 0);
     s.sim_freeze.store(I(L"garm_sim_freeze", 0) != 0 ? 1 : 0);
     s.sim_weight0.store(I(L"garm_sim_weight0", 0) != 0 ? 1 : 0);
-    skel::sim_set_dump_every(I(L"garm_sim_dump", 0) != 0);  // 2026-12-09 lean: 3 dumps per map, then only with 1
     logf(VISE_LOG_INFO, "garm_sim_hook %d, garm_sim_feed %d, garm_sim_freeze %d, garm_sim_weight0 %d (2026-12-09 cloth job "
          "0x048B0590, garments note section 8; NOT run in game)", s.sim_hook ? 1 : 0, s.sim_feed.load(), s.sim_freeze.load(),
          s.sim_weight0.load());
@@ -573,10 +572,8 @@ void tick(bool skating) {
         logf(VISE_LOG_INFO,
              "cloth job: hook %s%s, feed %s, freeze %s, weight0 %s; jobs %llu (all peds), player's %llu (director %p), "
              "frame = writer src %llu; layout A %p: injected %llu (into the writer src %llu), table refused %llu (table %llu "
-             "B, frame %llu B); layout B %p (%llu B, %llu tracks, bones mapped rot %llu / tr %llu, maps built %llu): "
-             "map %s, injected %llu (%llu channels), refused %llu (channels: no room %llu, rotation value %llu, translation "
-             "value %llu; job reason: none of our posed bones in B %llu; B bones %d..%d, our posed bones in B %.1f per job, "
-             "B tracks not posed by us %llu, all-ones markers left %llu, unset entries %llu); skipped: layout unknown %llu, lag %llu; clipped %llu; stale %llu, busy %llu, frozen %llu; after the player's writer by "
+             "B, frame %llu B); layout B jobs left to GTA %llu; skipped: layout unknown %llu, lag %llu; clipped %llu; "
+             "stale %llu, busy %llu, frozen %llu; after the player's writer by "
              "%.0f..%.0f us; items %llu, weights zeroed %llu / read back 0 %llu, restored %llu; faults %llu (jobs skipped "
              "%llu), bad fields %llu%s%s%s%s%s",
              ss.installed ? "on" : "off", ss.off ? " (switched off after a fault)" : "", s.sim_feed.load() ? "ON" : "off",
@@ -586,17 +583,7 @@ void tick(bool skating) {
              reinterpret_cast<void*>(ss.layout_a), static_cast<unsigned long long>(ss.injected),
              static_cast<unsigned long long>(ss.inj_src), static_cast<unsigned long long>(ss.sk_table),
              static_cast<unsigned long long>(ss.tab_bytes), static_cast<unsigned long long>(ss.frame_bytes),
-             reinterpret_cast<void*>(ss.b_layout), static_cast<unsigned long long>(ss.b_bytes),
-             static_cast<unsigned long long>(ss.b_tracks), static_cast<unsigned long long>(ss.b_mapped_r),
-             static_cast<unsigned long long>(ss.b_mapped_t), static_cast<unsigned long long>(ss.maps_built),
-             ss.b_src == 1 ? "engine table" : ss.b_src == 2 ? "track match" : "none",
-             static_cast<unsigned long long>(ss.injected_b), static_cast<unsigned long long>(ss.b_channels),
-             static_cast<unsigned long long>(ss.sk_map), static_cast<unsigned long long>(ss.b_room),
-             static_cast<unsigned long long>(ss.b_val_q), static_cast<unsigned long long>(ss.b_val_t),
-             static_cast<unsigned long long>(ss.b_no_overlap), ss.b_lo, ss.b_hi,
-             ss.injected_b + ss.sk_map ? static_cast<double>(ss.b_cand) / static_cast<double>(ss.injected_b + ss.sk_map) : 0.0,
-             static_cast<unsigned long long>(ss.b_no_pose), static_cast<unsigned long long>(ss.b_nan),
-             static_cast<unsigned long long>(ss.b_unset), static_cast<unsigned long long>(ss.sk_layout),
+             static_cast<unsigned long long>(ss.b_jobs), static_cast<unsigned long long>(ss.sk_layout),
              static_cast<unsigned long long>(ss.sk_lag), static_cast<unsigned long long>(ss.clipped),
              static_cast<unsigned long long>(ss.stale),
              static_cast<unsigned long long>(ss.busy), static_cast<unsigned long long>(ss.frozen), ss.dt_min_us,
@@ -610,10 +597,6 @@ void tick(bool skating) {
                  return static_cast<const char*>(v);
              }() : "",
              ss.fault ? "; last fault: " : "", ss.fault ? ss.fault : "");
-    }
-    if (s.sim_hook) {  // 2026-12-09 result 15: raw layout-B frame dump (rate-limited in the hook)
-        static std::string dump;
-        if (skel::sim_take_dump(dump)) logf(VISE_LOG_INFO, "cloth job dump: %s", dump.c_str());
     }
     if (s.clone.load() != 0 && now >= s.next_clone_log) {  // 2026-12-09 garments2: one line a second
         s.next_clone_log = now + 1000;

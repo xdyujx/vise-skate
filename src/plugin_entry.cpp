@@ -4481,7 +4481,7 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
     logf(VISE_LOG_INFO,
          "lean (5 s) split: pose tick = resolve %.0f + sv_get_character_pose %.0f + rest (frame build, publish) %.0f us "
          "avg over %llu ticks (%llu resolves, %llu cached); cloth hook per path: other peds %.1f us avg / %.0f max (%llu), "
-         "player A %.1f / %.0f (%llu), player B %.1f / %.0f (%llu), player other %.1f / %.0f (%llu)",
+         "player A %.1f / %.0f (%llu), player B (left to GTA) %.1f / %.0f (%llu), player other %.1f / %.0f (%llu)",
          pf.resolve_us / pt, pf.getpose_us / pt, (pf.tick_us - pf.resolve_us - pf.getpose_us) / pt,
          static_cast<unsigned long long>(pf.ticks), static_cast<unsigned long long>(pf.resolves),
          static_cast<unsigned long long>(pf.cached), lp.path_avg_us[0], lp.path_max_us[0],
