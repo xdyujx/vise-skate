@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-10: SK8V overlay patch 0054 (last_wipeout_reasons for the host bail log). Apache-2.0, see runtime/NOTICE.
 //! SkateV bail recovery (overlay patch 0030). The host's replacement for the
 //! automatic-reset time limit, and the WipeoutGround recovery state the host
 //! reads to report why a bail ended.
@@ -32,6 +33,11 @@ impl Session {
     /// value; f32::INFINITY removes the limit.
     pub fn set_bail_maximum_time(&mut self, maximum_time: Option<f32>) {
         self.skater.skatev_bail_maximum_time = maximum_time.filter(|t| !t.is_nan() && *t > 0.0);
+    }
+    /// SkateV 0054: the request reasons (index 0-33, value) of the last frame that asked for a
+    /// wipeout; empty when only the engine flag (2480 bit 3) asked.
+    pub fn last_wipeout_reasons(&self) -> &[(u8, f32)] {
+        &self.skater.skatev_last_wipeout
     }
     /// The recovery state of the current (or last) wipeout.
     pub fn bail_recovery(&self) -> BailRecovery {

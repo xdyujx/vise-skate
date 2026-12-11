@@ -1,0 +1,73 @@
+diff --git a/crates/skate-host/src/physics/bridge/bail.rs b/crates/skate-host/src/physics/bridge/bail.rs
+index 1f6168d..313b753 100644
+--- a/crates/skate-host/src/physics/bridge/bail.rs
++++ b/crates/skate-host/src/physics/bridge/bail.rs
+@@ -1,3 +1,4 @@
++// Modified by xdyujx for GTA VI (vise-skate), 2026-12-10: SK8V overlay patch 0054 (last_wipeout_reasons for the host bail log). Apache-2.0, see runtime/NOTICE.
+ //! SkateV bail recovery (overlay patch 0030). The host's replacement for the
+ //! automatic-reset time limit, and the WipeoutGround recovery state the host
+ //! reads to report why a bail ended.
+@@ -33,6 +34,11 @@ impl Session {
+     pub fn set_bail_maximum_time(&mut self, maximum_time: Option<f32>) {
+         self.skater.skatev_bail_maximum_time = maximum_time.filter(|t| !t.is_nan() && *t > 0.0);
+     }
++    /// SkateV 0054: the request reasons (index 0-33, value) of the last frame that asked for a
++    /// wipeout; empty when only the engine flag (2480 bit 3) asked.
++    pub fn last_wipeout_reasons(&self) -> &[(u8, f32)] {
++        &self.skater.skatev_last_wipeout
++    }
+     /// The recovery state of the current (or last) wipeout.
+     pub fn bail_recovery(&self) -> BailRecovery {
+         let runtime = &self.skater.wipeout_state;
+diff --git a/crates/skate-host/src/physics/player_state/selection.rs b/crates/skate-host/src/physics/player_state/selection.rs
+index 8bcf7f7..9caaded 100644
+--- a/crates/skate-host/src/physics/player_state/selection.rs
++++ b/crates/skate-host/src/physics/player_state/selection.rs
+@@ -1,3 +1,4 @@
++// Modified by xdyujx for GTA VI (vise-skate), 2026-12-10: SK8V overlay patch 0054 (wipeout reasons for the host bail log). Apache-2.0, see runtime/NOTICE.
+ //! CalcSuggestedState82D8ADE8 gets actual contacts, line distances and pose.
+ use super::*;
+ use skate_core::player::selector::{
+@@ -52,6 +53,14 @@ pub(super) fn advance(
+         skater.player_input.player.ground_history_frames_1304 = 100;
+         super::transition::set(physics, skater, requested)?;
+     }
++    //SkateV 0054: keep what asked for this wipeout before the clear (host bail log).
++    if skater.wipeout.requests_wipeout(&skater.player_input.processed) {
++        let s = &skater.wipeout.state;
++        skater.skatev_last_wipeout = (0..s.reasons.len())
++            .filter(|&i| s.reasons[i])
++            .map(|i| (i as u8, s.values[i]))
++            .collect();
++    }
+     //SystemLogic82DB6000 clears the per-frame Wipeout request accumulator.
+     skater.wipeout.state.clear_after_selection();
+     Ok(())
+diff --git a/crates/skate-host/src/physics/skater.rs b/crates/skate-host/src/physics/skater.rs
+index 55ea32a..4bdeff3 100644
+--- a/crates/skate-host/src/physics/skater.rs
++++ b/crates/skate-host/src/physics/skater.rs
+@@ -1,4 +1,4 @@
+-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port). Apache-2.0, see runtime/NOTICE.
++// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); 2026-12-10: patch 0054 (wipeout reasons). Apache-2.0, see runtime/NOTICE.
+ //! The game's single skater: stock graph animation and its physical skeleton.
+ //! Loading creates the real bodies from the animator's initial evaluated pose.
+ use super::{
+@@ -126,6 +126,9 @@ pub(crate) struct SkaterRuntime {
+     /// time limit, so a bail ends when the body settles or on the player's
+     /// WipeOutRecover).
+     pub skatev_bail_maximum_time: Option<f32>,
++    /// SkateV 2026-12-10 (overlay 0054): the wipeout request reasons (index, value) of the last
++    /// frame that requested a wipeout, kept past the per-frame clear for the host's bail log.
++    pub skatev_last_wipeout: Vec<(u8, f32)>,
+     /// SkateV: one-shot start velocity (Skate world) for the next off-board
+     /// (centre-of-mass branch) launch; armed by RetailQuirk::BackwardsMan.
+     pub skatev_launch_override: Option<[f32; 3]>,
+@@ -350,6 +353,7 @@ impl SkaterRuntime {
+             skatev_hall_of_meat: false,
+             skatev_broken_bone_duration: 0.0,
+             skatev_bail_maximum_time: None,
++            skatev_last_wipeout: Vec::new(),
+             skatev_launch_override: None,
+             skatev_boost: None,
+             skatev_boost_report: None,

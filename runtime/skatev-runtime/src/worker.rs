@@ -1631,8 +1631,11 @@ fn run(
                     ));
                 }
                 if snap.state.starts_with("Wipeout") && !last_state.starts_with("Wipeout") {
+                    // 2026-12-10 (patch 0054): which of the 34 request reasons asked (index=value)
+                    let reasons: Vec<String> =
+                        s.last_wipeout_reasons().iter().map(|(i, v)| format!("{i}={v:.2}")).collect();
                     log(&format!(
-                        "bail tick={} pos=({:.2}, {:.2}, {:.2}) speed {:.2} -> {:.2} from={} to={}",
+                        "bail tick={} pos=({:.2}, {:.2}, {:.2}) speed {:.2} -> {:.2} from={} to={} reasons=[{}]",
                         snap.tick,
                         snap.root.x,
                         snap.root.y,
@@ -1640,7 +1643,8 @@ fn run(
                         last_speed,
                         snap.velocity.length(),
                         last_state,
-                        snap.state
+                        snap.state,
+                        if reasons.is_empty() { "engine flag".to_string() } else { reasons.join(" ") }
                     ));
                 }
                 if last_state.starts_with("Wipeout") && !snap.state.starts_with("Wipeout") {

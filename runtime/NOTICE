@@ -15,6 +15,8 @@ Modified by xdyujx for GTA VI (vise-skate), 2026-12-09:
       f6a62c7  Skate engine patch 0052 (GTA-style vertical look): .../physics/camera_output.rs
       3dbbc01  Skate engine patch 0053 (SKATEV_HULK host contacts): .../physics/host_bodies.rs, skeleton_feedback.rs
     Each changed file starts with a "Modified by xdyujx for GTA VI (vise-skate), 2026-12-09" line.
+  - 2026-12-10: Skate engine patch 0054 (wipeout request reasons kept for the host's bail log):
+    .../physics/skater.rs, player_state/selection.rs, bridge/bail.rs; skatev-runtime/src/worker.rs (bail line).
   - vendoring: skate/ holds the Skate engine already patched (the mashup's skate/ at ab43b8a + patches/skate
     0001-0053, as SK8V's tools/prepare-skate-overlay.ps1 materialises it into build/overlay/skate; the patches are
     kept in patches/skate for reference and are NOT to be applied again); Cargo.toml is SK8V's rust/Cargo.toml without
