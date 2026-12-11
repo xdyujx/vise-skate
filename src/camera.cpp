@@ -900,6 +900,7 @@ void update(const SvOutput& o) {
     constexpr ULONGLONG kAimWaitMs = 250;
     static ULONGLONG aim_t0 = 0;
     static int aim_ticks = 0, aim_syncs = 0;
+    static ULONGLONG resync_until = 0;
     if (yield && s.render_on) {
         const ULONGLONG t = GetTickCount64();
         if (!aim_t0) aim_t0 = t, aim_ticks = 0, aim_syncs = 0;
@@ -910,6 +911,7 @@ void update(const SvOutput& o) {
             s.render_on = false;
             yielded = true;
             g_gta_cam_at.store(t + kAimEaseMs);
+            resync_until = t + kAimEaseMs + 500;  // re-sync window below (bounded: the right stick turns it after)
             CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease %d ms)) after %llu ms, %d tick(s) of GTA "
                   "aiming, %d gameplay-cam sync(s)%s",
                   kAimEaseMs, t - aim_t0, aim_ticks, aim_syncs, late ? " (wait timed out)" : "");
@@ -917,6 +919,23 @@ void update(const SvOutput& o) {
         } else if (aim_ticks == 1 || (late && !aim_syncs)) {
             if (s.have_last) sync_gameplay(s.last, "gun aim");
             ++aim_syncs;
+        }
+    } else if (yield && yielded && s.have_last && GetTickCount64() < resync_until) {
+        // 2026-12-10 (user: the first aim still snapped; trace 17:49): on a session's first aim GTA's aim camera starts
+        // after our sync with its own heading (asked rel -19, got -152). Re-sync while it is off by > 10 deg; the body
+        // turn waits (g_gta_cam_at moves on) until it holds.
+        vise::NativeCall pc, hc, rc;
+        if (nat(nh::PLAYER_PED_ID, pc, "PLAYER_PED_ID")) {
+            hc.push_handle(pc.return_handle(0));
+            if (nat(nh::GET_ENTITY_HEADING, hc, "GET_ENTITY_HEADING") &&
+                nat(0xFB7667553B540AC9ull, rc, "GET_GAMEPLAY_CAM_RELATIVE_HEADING")) {
+                const float want = wrap(s.last.yaw - hc.return_f32(0)), got = rc.return_f32(0);
+                if (std::isfinite(got) && std::fabs(wrap(want - got)) > 10.0f * kDeg) {
+                    static int fixes = 0;
+                    sync_gameplay(s.last, ++fixes <= 20 ? "gun aim re-sync" : nullptr);
+                    g_gta_cam_at.store(GetTickCount64() + 100);
+                }
+            }
         }
     } else if (!yield) {
         aim_t0 = 0;
