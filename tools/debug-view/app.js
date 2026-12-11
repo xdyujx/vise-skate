@@ -610,9 +610,11 @@ if (typeof document !== 'undefined') (() => {
     $('status').textContent = 'Live follow needs Chrome or Edge (File System Access API). "Open log files" still replays.';
     return;
   }
-  idb('readonly', s => s.get('dir')).then(dir => {
+  // the folder picked last time: follow it at once when Chrome still grants it, else one click (it needs a gesture)
+  idb('readonly', s => s.get('dir')).then(async dir => {
     if (!dir) return;
-    const b = $('resume'); b.hidden = false; b.textContent = 'Resume following ' + dir.name;
+    if ((await dir.queryPermission({ mode: 'read' })) === 'granted') return startFollow(dir);
+    const b = $('resume'); b.hidden = false; b.textContent = 'Reconnect to ' + dir.name;
     b.onclick = async () => { if ((await dir.requestPermission({ mode: 'read' })) === 'granted') { b.hidden = true; startFollow(dir); } };
   }).catch(() => {});
 })();
