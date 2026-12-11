@@ -14,7 +14,7 @@ var SAMPLE = {
     '[INFO] [skate] dynamic: mover #7 prop_test_bridge moving at (1.00, 2.00, 3.00): moved 0.100 m; hinge bone 3 at 40.50 deg, tip bone 4 drift 0.10 m',
     '[INFO] [skate] dynamic: fragment prop_test_cone #9 at (1.0, 2.0, 3.0): 0 of 4 parts broken (own bound) -> collision from the model\'s shape',
     '[INFO] [skate] dynamic: 1 s: 10 list reads (game listed 3 vehicles, 5 peds), 8 tracked | sent 10 times, avg 6.0 bodies (2.0 vehicles, 4.0 peds), max 7',
-    '[WARN] [skate] safeguard: fell through at (1.0, 2.0, 3.0) state \'BipedAir\' -> respawn',
+    '[WARN] [skate] safeguard: fell through at (1.0, 2.0, 3.0) state \'BipedAir\' -> respawn at (4.0, 5.0, 6.5) heading 90.0 deg (#1)',
     '[INFO] [skate] host world push 3 (deferred) [AUTO COLLISION OFF]: sv_set_host_world(1300 triangles = 10 heightfield g2 (0 covered by fine cells left out) + 320 fine + 900 baked (0 live triangles under baked cells left out) + 0 walls + 70 rails + 0 marker tile + 0 patch) -> 1',
     '[INFO] [skate] dynamic: mover #7 prop_test_bridge STOPPED at (1.00, 2.00, 3.00): moved 0.200 m; hinge bone 3 at 80.00 deg, tip bone 4 drift 0.20 m',
   ].join('\n') + '\n',

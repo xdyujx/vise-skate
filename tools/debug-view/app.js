@@ -53,7 +53,9 @@ const RULES = [
   { src: 'vl', k: 'fine', re: /^fine: pass done in (\d+) ms \/ (\d+) ticks/, f: m => ({ ms: +m[1], ticks: +m[2] }) },
   { src: 'vl', k: 'transition', re: /^transition: (start|stop): worst tick ([\d.]+) ms.*?worst gap before a tick ([\d.]+) ms/, mark: true,
     f: m => ({ worst: +m[2], gap: +m[3] }) },
-  { src: 'vl', k: 'safeguard', re: /^safeguard: fell through/, mark: true },
+  // a fall and its reset are one line (the respawn is the reset); positions optional so older line formats still count
+  { src: 'vl', k: 'safeguard', re: /^safeguard: fell through(?: at \(([-\d.]+), ([-\d.]+), ([-\d.]+)\))?(?:.*?respawn at \(([-\d.]+), ([-\d.]+), ([-\d.]+)\))?/, mark: true,
+    f: m => ({ pos: m[1] && [+m[1], +m[2], +m[3]], to: m[4] && [+m[4], +m[5], +m[6]] }) },
   { src: 'vl', k: 'bailp', re: /^bail \(/, mark: true },
   { src: 'vl', k: 'release', re: /^release \(/, mark: true },
   { src: 'vl', k: 'hold', re: /^hold \(/, mark: true },
@@ -131,10 +133,13 @@ function parseLine(S, src, line, n) {
     body = m[1];
     if (/^runtime .*SkateVRuntime\.dll loaded/.test(body)) { S.groups.push({ line: n, anchors: [] }); return; }
   }
-  const gi = S.groups.length - 1;
+  let gi = S.groups.length - 1;
   for (const r of RULES_BY[src]) {
     const m = r.re.exec(body);
     if (!m) continue;
+    // shortcut: a vise.log without its "runtime ... loaded" line (the vodka 15:13 run lost its head) becomes one load
+    // from its first event; a load line that comes later still starts a second one
+    if (gi < 0 && src === 'vl') { S.groups.push({ line: 0, anchors: [] }); gi = 0; }
     const ev = r.f ? r.f(m, body) : {};
     ev.k = r.k; ev.n = n; ev.g = gi;
     if (src === 'rt') ev.t = t;
@@ -248,6 +253,8 @@ function selftest(sample) {
   const p = c.by.push || [], lean = (c.by.lean || [])[0];
   check('push 1 at generation 1 time', p[0] && p[0].t, 10);
   check('push 2 at generation 2 time', p[1] && p[1].t, 20);
+  const fall = (c.by.safeguard || [])[0];
+  check('fall marker: fall and reset positions', fall && fall.pos.join() + '>' + fall.to.join(), '1,2,3>4,5,6.5');
   check('line between push 1 and 2 interpolated', !!lean && lean.t > 10 && lean.t < 20, true);
   const r = lineRange(st, 'rt', v, c.tl, 12, 13);
   check('runtime raw lines in second 12', r && r[1] - r[0], 1);
@@ -334,7 +341,6 @@ if (typeof document !== 'undefined') (() => {
       files[src] = f;
       await readInto(src, f, 0);
     }
-    $('files').textContent = list.map(f => f.name).join(' + ');
     $('badge').hidden = true;
     $('status').textContent = `loaded: ${st.vl.n + st.rt.n} lines`;
     render();
@@ -356,7 +362,6 @@ if (typeof document !== 'undefined') (() => {
     stopFollow();
     st = newState();
     follow = { dir, off: { vl: 0, rt: 0, st: 0 }, busy: false, timer: 0 };
-    $('files').textContent = dir.name + '\\' + NAMES.vl + ' + ' + NAMES.rt + ' + ' + NAMES.st;
     $('badge').hidden = false;
     await poll();
     follow.timer = setInterval(poll, 1000);
@@ -374,10 +379,7 @@ if (typeof document !== 'undefined') (() => {
         if (f.size < follow.off[src]) { st[src] = newSource(); follow.off[src] = 0; dirty = true; }
         follow.off[src] = await readInto(src, f, follow.off[src]);
       }
-      // the plugin writes a record a second while the game ticks: the file's age is how live the page is
-      $('status').textContent = 'following: ' + new Date().toLocaleTimeString() + (files.st
-        ? `, live stats ${((Date.now() - files.st.lastModified) / 1000).toFixed(1)} s old`
-        : ', no skate-stats.jsonl (older plugin): numbers from the logs');
+      $('status').textContent = '';  // a good poll clears the startup "reading ..." text and an earlier error
     } catch (e) { $('status').textContent = 'follow error: ' + e.message; }
     follow.busy = false;
     if (dirty) render();
@@ -390,6 +392,26 @@ if (typeof document !== 'undefined') (() => {
     c.ctx.save(); c.ctx.strokeStyle = '#e15759'; c.ctx.lineWidth = 1; c.ctx.beginPath();
     c.ctx.moveTo(x, a.top); c.ctx.lineTo(x, a.bottom); c.ctx.stroke(); c.ctx.restore();
   } };
+  // one dashed orange line per fall-through + reset on every chart; hovering within 5 px shows time and positions
+  const p3 = p => p ? `(${p.map(v => v.toFixed(1)).join(', ')})` : '?';
+  const fallText = (e, i) => `fall #${i + 1} at ${e.t.toFixed(1)} s: fell at ${p3(e.pos)}, reset to ${p3(e.to)}`;
+  const fallPlugin = { id: 'falls',
+    afterDatasetsDraw(c) {
+      const a = c.chartArea, ctx = c.ctx;
+      ctx.save(); ctx.strokeStyle = '#f28e2b'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+      for (const e of (data && data.by.safeguard) || []) {
+        const x = c.scales.x.getPixelForValue(e.t);
+        if (x < a.left || x > a.right) continue;
+        ctx.beginPath(); ctx.moveTo(x, a.top); ctx.lineTo(x, a.bottom); ctx.stroke();
+      }
+      ctx.restore();
+    },
+    afterEvent(c, args) {  // native title tooltip: Chart.js tooltips are per dataset point, a marker has none
+      if (args.event.type !== 'mousemove') return;
+      const falls = (data && data.by.safeguard) || [];
+      const i = falls.findIndex(e => Math.abs(c.scales.x.getPixelForValue(e.t) - args.event.x) <= 5);
+      c.canvas.title = i < 0 ? '' : fallText(falls[i], i);
+    } };
   // series: k = event kind, y = value, label, or group = split into one dataset per key
   const CHARTS = [
     { id: 'c-tick', title: 'Tick gap and Skate step (ms)', series: [
@@ -425,7 +447,7 @@ if (typeof document !== 'undefined') (() => {
       const cv = document.createElement('canvas'); cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', c.title);
       box.append(h, cv); $('timelines').append(box);
       charts[c.id] = new Chart(cv, {
-        type: c.type || (c.scatter ? 'scatter' : 'line'), data: { datasets: [] }, plugins: [scrubPlugin],
+        type: c.type || (c.scatter ? 'scatter' : 'line'), data: { datasets: [] }, plugins: [scrubPlugin, fallPlugin],
         options: { animation: false, maintainAspectRatio: false, parsing: false, normalized: true,
           interaction: { mode: 'nearest', intersect: false },
           scales: { x: { type: 'linear', title: { display: true, text: 'runtime time (s)' } }, y: { beginAtZero: true } },
@@ -504,6 +526,7 @@ if (typeof document !== 'undefined') (() => {
       ['Stats cost (us per second)', pf && pf.statsUs !== undefined ? pf.statsUs.toFixed(1) : '-'],
       ['Rebuilds / min', data.tEnd ? (rebuilds / (data.tEnd / 60)).toFixed(1) : '-'],
       ['Host world triangles', gen ? fmt(gen.tris) : '-'], ['Movers active', String(active)],
+      ['Falls / resets (orange lines)', String((b.safeguard || []).length)],
       ['Source', data.live ? 'live stats' : 'logs']];
     $('kpis').textContent = '';
     for (const [a, v] of kpi) { const d = document.createElement('div'); d.className = 'kpi'; const s1 = document.createElement('span'); s1.textContent = a; const s2 = document.createElement('b'); s2.textContent = v; d.append(s2, s1); $('kpis').append(d); }
@@ -601,7 +624,6 @@ if (typeof document !== 'undefined') (() => {
     ingest(st, 'vl', enc.encode(SAMPLE.vise), 0); ingest(st, 'rt', enc.encode(SAMPLE.runtime), 0);
     ingest(st, 'st', enc.encode(SAMPLE.stats), 0);
     files = { vl: new Blob([SAMPLE.vise]), rt: new Blob([SAMPLE.runtime]), st: null };
-    $('files').textContent = 'sample/sample.js';
     render();
     return;
   }
