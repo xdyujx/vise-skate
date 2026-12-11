@@ -85,6 +85,7 @@
 #include "garments.hpp"       // 2026-12-09 garments: cloth job feed, garm_diag
 #include "bonewatch.hpp"      // 2026-12-09 bone watch: hardware watchpoints on a garment bone (debug row)
 #include "skate_ui.hpp"       // 0.5.0: marker hint, Back+LB list menu, skate park teleport
+#include "teleports.hpp"      // 2026-12-10 (user): saved teleports
 #include "hud_overlay.hpp"    // 0.7.0: d-pad legend window
 #include "quickmenu.hpp"      // 2026-12-09 quickmenu: hold-LB quick menu + boosts
 #include "pad_menu.hpp"       // 2026-12-09 padmenu: the gamepad card (LB held: pages, d-pad / A / B)
@@ -4355,6 +4356,16 @@ void view_tick(const vise::NativeHandle& pp) {
                             add(t, e, d.col, 1, cview::kTool);
                         }
                     }
+                    {  // 2026-12-10 (user): legend, bottom right (screen units: +-1 = half height; 16:9 edge 1.78)
+                        const struct { uint8_t col; const char* t; } leg[] = {
+                            {7, "WHITE  - GTA PED (MINIMAP)"}, {3, "YELLOW - SKATE HEADING+180"},
+                            {2, "ORANGE - BOARD NOSE"}, {1, "GREEN  - SKATE PELVIS"}, {5, "CYAN   - CAMERA / AIM"}};
+                        float ly = -0.62f;
+                        for (const auto& e : leg) {
+                            aimmark::screen_text(scr, 0.62f, ly, 0.045f, e.t, e.col);
+                            ly -= 0.075f;
+                        }
+                    }
                     static ULONGLONG next_dir_log = 0;
                     if (now >= next_dir_log) {
                         next_dir_log = now + 1000;
@@ -4926,6 +4937,8 @@ void detach_menu() noexcept {
 // tick
 // ---------------------------------------------------------------------------------------------------------------
 
+int tp_pick = -1;  // 2026-12-10 (user): the saved teleport to go to (-1 = the skate park)
+
 void tick_body() {
     Plugin& p = *g;
     ++p.ticks;
@@ -5037,6 +5050,14 @@ void tick_body() {
         pin.on_foot_ok = lb_on_foot_ok;
         pm = pad_menu::tick(pin);
         if (pm.host == pad_menu::Host::park) r |= kRPark;
+        if (pm.host == pad_menu::Host::tp_go && pm.tp >= 0) tp_pick = pm.tp, r |= kRPark;  // 2026-12-10 (user)
+        if (pm.host == pad_menu::Host::tp_add) {  // 2026-12-10 (user): save where the player stands
+            const vise::NativeHandle pp = player_ped();
+            const vise::Vec3 at = coords(pp);
+            const int i = std::isfinite(at.x + at.y + at.z) ? teleports::add(at.x, at.y, at.z, heading_rad(pp) * kRadToDeg) : -1;
+            LOGI("teleport: saved '%s' at (%.2f, %.2f, %.2f) heading %.1f deg (teleports_user.txt)", teleports::name(i),
+                 at.x, at.y, at.z, heading_rad(pp) * kRadToDeg);
+        }
         if (pm.host == pad_menu::Host::view_toggle) on_view_toggle(nullptr, g_view_on.load() ? 0 : 1);
         if (pm.suppress_game && p.skate == SkateState::off) controls::suppress();  // riding: skate_tick suppresses
         // 2026-12-09 cardstyle2: while the board is out (skating, activating, a bail handoff on foot) the game's weapon
@@ -5136,7 +5157,10 @@ void tick_body() {
         LOGI("park: teleport requested");
         if (p.skate != SkateState::off) stop_skating("teleport: skate park");
         if (p.hold.held) release_player("teleport: skate park");
-        skate_ui::park_begin(player_ped(), p.cfg.ped_z_offset);
+        float to[3], th = 0;
+        const bool saved = tp_pick >= 0 && teleports::get(tp_pick, to, th);
+        tp_pick = -1;
+        skate_ui::park_begin(player_ped(), p.cfg.ped_z_offset, saved ? to : nullptr, th);
     }
     if (skate_ui::park_tick()) sample_begin("teleport");  // placed on the ground: ready the Skate host world there
     if (r & kRSkelProbe) skeleton_probe();
@@ -5428,6 +5452,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         fine::set_coarse_lookup(&coarse_ground_at);  // 0.7.1
         rails::init(host, p->ini_path);    // 2026-12-08, logs its config and the park table
         orails::init(host, p->ini_path, skate_dir());  // 2026-12-09 rail-editor, logs its config
+        teleports::init(skate_dir());  // 2026-12-10 (user): teleports.txt + teleports_user.txt
         edges::init(host, p->ini_path);    // 2026-12-09 automesh, logs its config (default off)
         dynamic::init(host, p->ini_path);  // 0.4.0, logs its config
         aimmark::init(host, p->ini_path);  // 2026-12-09 dynobj: aim cursor + mark as solid

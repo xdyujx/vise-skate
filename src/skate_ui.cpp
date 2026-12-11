@@ -141,6 +141,7 @@ struct State {
     // park
     float park[3] = {-977.0f, 136.0f, 2.8f};
     float park_heading_deg = 0.0f;
+    float tg[3] = {0, 0, 0}, tg_h = 0;  // 2026-12-10: this teleport's target (the park or a saved spot)
     int park_wait_ms = 5000;
     bool place_b[3] = {false, true, true};
     enum class Park { idle, probing, readback } pk = Park::idle;
@@ -797,8 +798,12 @@ Pick menu_tick(const SvPad& pad, bool can_open, bool skating) {
 
 bool park_busy() { return S().pk != State::Park::idle; }
 
-void park_begin(const vise::NativeHandle& ped, float origin_guess) {
+void park_begin(const vise::NativeHandle& ped, float origin_guess, const float* to, float to_heading_deg) {
     State& s = S();
+    if (s.pk == State::Park::idle) {  // 2026-12-10: a saved teleport, else the park
+        std::memcpy(s.tg, to ? to : s.park, sizeof(s.tg));
+        s.tg_h = to ? to_heading_deg : s.park_heading_deg;
+    }
     if (s.pk != State::Park::idle) {
         logf("park", VISE_LOG_INFO, "a teleport is already running");
         return;
@@ -819,12 +824,12 @@ void park_begin(const vise::NativeHandle& ped, float origin_guess) {
     s.pk_ped = ped;
     s.pk_was_frozen = is_frozen(ped);
     freeze(ped, true);  // no fall while the park's collision streams in
-    set_coords(ped, s.park[0], s.park[1], s.park[2] + 1.0f);
-    set_heading(ped, s.park_heading_deg * 0.0174532925f);
+    set_coords(ped, s.tg[0], s.tg[1], s.tg[2] + 1.0f);
+    set_heading(ped, s.tg_h * 0.0174532925f);
     const vise::Vec3 rb = coords(ped);
     logf("park", VISE_LOG_INFO, "SET_ENTITY_COORDS_NO_OFFSET(%.1f, %.1f, %.2f) + heading %.1f deg, frozen (was %d): "
                                 "readback (%.2f, %.2f, %.2f) heading %.1f deg frozen %d; probing the ground (from z + 50 m)",
-         s.park[0], s.park[1], s.park[2] + 1.0f, s.park_heading_deg, s.pk_was_frozen ? 1 : 0, rb.x, rb.y, rb.z,
+         s.tg[0], s.tg[1], s.tg[2] + 1.0f, s.tg_h, s.pk_was_frozen ? 1 : 0, rb.x, rb.y, rb.z,
          heading_deg(ped), is_frozen(ped) ? 1 : 0);
     s.pk = State::Park::probing;
     s.pk_t0 = GetTickCount64();
@@ -849,30 +854,30 @@ bool park_tick() {
         float gz = NAN;
         const bool gok = ground(at.x, at.y, at.z + 1.0f, gz);
         logf("park", VISE_LOG_INFO, "readback next tick: ped (%.2f, %.2f, %.2f) heading %.1f deg frozen %d; ground %.2f "
-                                    "(%s): origin %.2f m above it; %.1f m from park_pos",
+                                    "(%s): origin %.2f m above it; %.1f m from the target",
              at.x, at.y, at.z, heading_deg(ped), is_frozen(ped) ? 1 : 0, gz, gok ? "ok" : "probe failed", at.z - gz,
-             std::hypot(at.x - s.park[0], at.y - s.park[1]));
+             std::hypot(at.x - s.tg[0], at.y - s.tg[1]));
         s.pk = State::Park::idle;
         return false;
     }
     ++s.pk_probes;
     float gz = NAN;
-    const bool hit = ground(s.park[0], s.park[1], s.park[2] + 50.0f, gz);
+    const bool hit = ground(s.tg[0], s.tg[1], s.tg[2] + 50.0f, gz);
     const bool timeout = now >= s.pk_deadline;
     if (!hit && !timeout) return false;
-    const float z = (hit ? gz : s.park[2]) + s.pk_origin;
-    set_coords(ped, s.park[0], s.park[1], z);
-    set_heading(ped, s.park_heading_deg * 0.0174532925f);
+    const float z = (hit ? gz : s.tg[2]) + s.pk_origin;
+    set_coords(ped, s.tg[0], s.tg[1], z);
+    set_heading(ped, s.tg_h * 0.0174532925f);
     freeze(ped, s.pk_was_frozen);
     if (hit)
         logf("park", VISE_LOG_INFO, "ground z %.2f after %llu ms / %u probes: placed at (%.1f, %.1f, %.2f) = ground + %.2f; "
                                     "frozen restored to %d (now %d)",
-             gz, now - s.pk_t0, s.pk_probes, s.park[0], s.park[1], z, s.pk_origin, s.pk_was_frozen ? 1 : 0,
+             gz, now - s.pk_t0, s.pk_probes, s.tg[0], s.tg[1], z, s.pk_origin, s.pk_was_frozen ? 1 : 0,
              is_frozen(ped) ? 1 : 0);
     else
-        logf("park", VISE_LOG_WARN, "no ground after %llu ms / %u probes: placed at park_pos z %.2f + %.2f = %.2f "
+        logf("park", VISE_LOG_WARN, "no ground after %llu ms / %u probes: placed at the target z %.2f + %.2f = %.2f "
                                     "(may fall if the collision is still streaming); frozen restored to %d",
-             now - s.pk_t0, s.pk_probes, s.park[2], s.pk_origin, z, s.pk_was_frozen ? 1 : 0);
+             now - s.pk_t0, s.pk_probes, s.tg[2], s.pk_origin, z, s.pk_was_frozen ? 1 : 0);
     s.pk = State::Park::readback;
     return true;
 }

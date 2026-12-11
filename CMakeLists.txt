@@ -59,6 +59,7 @@ add_library(vise_skate_asi SHARED
     src/reactions.cpp       # 2026-12-09 reactions (0.9.0): ped ragdoll + push, car impulses (PORT.md section 32)
     src/marker.cpp          # 0.5.0 (2026-12-08): session-marker tile + teleport follow
     src/skate_ui.cpp        # 0.5.0 (2026-12-08): marker hint, Back+LB list menu, skate park teleport
+    src/teleports.cpp       # 2026-12-10 (user): saved teleports (X saves, B deletes)
     src/quickmenu.cpp       # 2026-12-09 quickmenu: hold-LB quick menu + boosts
     src/pad_menu.cpp        # 2026-12-09 padmenu: the gamepad card (LB held: pages, d-pad / A / B)
     src/hud_overlay.cpp     # 0.7.0 (2026-12-08): d-pad legend overlay window (GDI + UpdateLayeredWindow)

@@ -25,6 +25,7 @@ Everything starts from **LB** (left bumper), the button that opens GTA's weapon 
 | Hold **LB** while skating | Open the skate card |
 | Hold **LB** + **D-pad left** while skating | Stop skating |
 | Hold **LB** + **D-pad right** | Next card page: Marker, Boards, Teleport, Ramps, Debug |
+| Teleport page: **A** / **X** / **B** | Go there / save where you stand / delete a saved spot |
 | Card list pages: **D-pad up / down**, **A**, **B** | Move, choose, back |
 | Marker page: **LB** + **D-pad down** / hold **D-pad up** | Place a marker / go to it |
 | Marker page, riding: **LB** + **A** / **X** | Speed boost / jump boost |

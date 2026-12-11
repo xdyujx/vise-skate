@@ -47,6 +47,8 @@ bool centre_hit(const vise::NativeHandle& ped, vise::Vec3& at);
 // the label next to it).
 void view_lines(const std::function<void(const float a[3], const float b[3], uint8_t col)>& add);
 void view_screen(std::vector<hud_overlay::ViewSeg>& segs);
+// 2026-12-10 (user): text in screen units (y up, x right, +-1 = the vertical half-height), stroke font
+void screen_text(std::vector<hud_overlay::ViewSeg>& segs, float x, float y, float h, const char* s, uint8_t col);
 
 // The Review card's info rows (name, status); returns the count (<= max).
 int card_rows(char rows[][48], int max);

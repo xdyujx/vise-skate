@@ -4,6 +4,7 @@
 
 #include "aim_mark.hpp"  // 2026-12-09 dynobj: Review page cursor rows + mark as solid
 #include "board.hpp"
+#include "teleports.hpp"  // 2026-12-10 (user): saved teleports
 #include "auto_coll.hpp"
 #include "collision_view.hpp"
 #include "bonewatch.hpp"
@@ -52,6 +53,7 @@ enum class Kind : uint8_t {
     board_model,    // arg = model
     board_drop,     // 2026-12-09 boardhand: toggle board::drop_stays
     park,
+    tp,             // 2026-12-10 (user): arg = teleports:: index (A go, B deletes a saved one)
     ramp_models,    // opens the ramp model list
     ramp_op,        // arg = ramps::Op
     ramp_model,     // arg = model
@@ -231,8 +233,10 @@ void build(List& l, int page, int level, bool view_on) {
             break;
         case kTeleport:
             std::snprintf(l.title, sizeof(l.title), "Teleport");
-            std::snprintf(l.hint, sizeof(l.hint), "A go (stops skating first)");
+            std::snprintf(l.hint, sizeof(l.hint), "A go  X save here  B delete");
             add(l, Kind::park, 0, -1, "Skate park");
+            for (int i = 0; i < teleports::count(); ++i)  // 2026-12-10 (user): built-ins, then saved (B deletes)
+                add(l, Kind::tp, i, -1, "%s%s", teleports::name(i), teleports::user(i) ? "  (saved)" : "");
             break;
         case kRamps:
             if (!ramps::enabled()) {
@@ -321,6 +325,8 @@ int& cur_sel() {
     return s.sel[s.page][s.level[s.page] ? 1 : 0];
 }
 
+int s_tp = -1;  // 2026-12-10: the teleport A picked (TickOut::tp)
+
 // A on a row. Returns the plugin-local action (if any).
 Host activate(const Item& it, bool view_on) {
     State& s = S();
@@ -355,6 +361,11 @@ Host activate(const Item& it, bool view_on) {
             logf(VISE_LOG_INFO, "Teleport: skate park");
             flash("Teleport: skate park");
             return Host::park;
+        case Kind::tp:  // 2026-12-10 (user)
+            logf(VISE_LOG_INFO, "Teleport: %s", teleports::name(it.arg));
+            flash("Teleport: %s", teleports::name(it.arg));
+            s_tp = it.arg;
+            return Host::tp_go;
         case Kind::ramp_models: {
             s.level[kRamps] = 1;
             const int cur = ramps::model_selected();  // 2026-12-09 forge: open on its category, its row
@@ -631,6 +642,7 @@ TickOut tick(const TickIn& in) {
         if (a_fire && n > 0) {
             const Item it = s.list.items[sel];
             out.host = activate(it, in.view_on);
+            out.tp = s_tp;
             build(s.list, s.page, s.level[s.page], in.view_on);  // a sub-list opened / a state changed
             int& sel2 = cur_sel();
             sel2 = s.list.n > 0 ? std::clamp(sel2, 0, s.list.n - 1) : 0;
@@ -639,6 +651,19 @@ TickOut tick(const TickIn& in) {
             // (Debug's collision rows are on level 0 anyway); B goes back on every other row
             coll_switch(s.list.items[sel].arg, rise & kXX ? diagcoll::kRide : rise & kXY ? diagcoll::kFall : diagcoll::kWalk);
             build(s.list, s.page, s.level[s.page], in.view_on);
+        } else if ((rise & kXX) && s.page == kTeleport) {  // 2026-12-10 (user): save the current spot
+            out.host = Host::tp_add;
+        } else if ((rise & kXB) && s.page == kTeleport && n > 0 && s.list.items[sel].kind == Kind::tp) {
+            const int i = s.list.items[sel].arg;
+            if (teleports::user(i)) {
+                logf(VISE_LOG_INFO, "Teleport: deleted '%s'", teleports::name(i));
+                flash("Deleted %s", teleports::name(i));
+                teleports::remove(i);
+            } else {
+                flash("Built-in teleport: not deleted");
+            }
+            build(s.list, s.page, s.level[s.page], in.view_on);
+            sel = s.list.n > 0 ? std::clamp(sel, 0, s.list.n - 1) : 0;
         } else if ((rise & kXB) && s.level[s.page] > 0) {
             s.level[s.page] = 0;
             logf(VISE_LOG_INFO, "B: back to '%s'", kPageName[s.page]);

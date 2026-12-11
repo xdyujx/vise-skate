@@ -49,7 +49,7 @@ void request_next_page();
 // 2026-12-09 dynobj: the card is up on Debug with "Mark aimed object" selected (aim_mark draws the cursor then).
 bool review_open();
 
-enum class Host : uint8_t { none, park, view_toggle };
+enum class Host : uint8_t { none, park, view_toggle, tp_go, tp_add };  // tp_*: 2026-12-10 saved teleports
 
 struct TickIn {
     uint16_t buttons = 0;         // raw pad (XInput layout)
@@ -67,6 +67,7 @@ struct TickOut {
     uint16_t mask = 0;         // buttons to hide from Skate and the quick menu this tick
     bool suppress_game = false;  // on foot, list page up: disable the game's controls this tick
     Host host = Host::none;    // a plugin-local action picked this tick
+    int tp = -1;               // Host::tp_go: teleports:: index
 };
 
 // Every tick, after the chord block and the skate list menu, before run_pad is masked.

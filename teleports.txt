@@ -1,0 +1,2 @@
+# vise-skate built-in teleports, shown on the pad card's Teleport page after the skate park.
+# One per line: name|x|y|z|heading_deg. Saved spots (X on the Teleport page) go to teleports_user.txt instead.

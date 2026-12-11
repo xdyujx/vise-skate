@@ -381,7 +381,7 @@ const char* glyph(char ch) {
     }
 }
 
-void text(std::vector<hud_overlay::ViewSeg>& out, float x, float y, float h, const char* s) {
+void text(std::vector<hud_overlay::ViewSeg>& out, float x, float y, float h, const char* s, uint8_t col = kCol) {
     const float u = h / 6.0f;
     for (; *s; ++s, x += 5.5f * u) {
         const char* g = glyph(*s);
@@ -390,7 +390,7 @@ void text(std::vector<hud_overlay::ViewSeg>& out, float x, float y, float h, con
             if (*g < '0' || *g > '9') continue;
             d[n++] = *g - '0';
             if (n == 4) {
-                out.push_back({x + d[0] * u, y + d[1] * u, x + d[2] * u, y + d[3] * u, kCol, 0});
+                out.push_back({x + d[0] * u, y + d[1] * u, x + d[2] * u, y + d[3] * u, col, 0});
                 n = 0;
             }
         }
@@ -583,4 +583,8 @@ int card_rows(char rows[][48], int max) {
     return n;
 }
 
+// 2026-12-10 (user): the stroke font for other screen text (Show directions legend)
+void screen_text(std::vector<hud_overlay::ViewSeg>& segs, float x, float y, float h, const char* s, uint8_t col) {
+    text(segs, x, y, h, s, col);
+}
 }  // namespace aimmark
