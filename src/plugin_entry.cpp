@@ -741,6 +741,7 @@ struct Hold {
     bool ped_coll = false;  // 2026-12-09 (user): Debug "GTA ped" collision as last applied (skating / walking)
     ULONGLONG verify_until = 0, verify_next = 0;  // 2026-12-11: re-check the release (stuck on foot)
     uint32_t verify_fixes = 0;
+    bool rel_bad = false, rel_fz = false, rel_cd = false;  // release readback wrong / last seen state
 };
 
 enum class SkateState { off, activating, active };
@@ -1927,17 +1928,21 @@ void release_player(const char* why) {
         return;
     }
     apply_hold(h.ped, false);
+    const bool fz = frozen(h.ped), cd = coll_disabled(h.ped);
     LOGI("release (%s): frozen=%d collisionDisabled=%d (restored to %d / %d); %u re-asserts while held", why,
-         frozen(h.ped) ? 1 : 0, coll_disabled(h.ped) ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0,
-         h.corrections);
-    // 2026-12-11 stuck on foot: a release under the map read back frozen=1 collisionDisabled=1; re-check from the tick
-    // shortcut: a Luau free camera opened within 1.5 s of the release gets unfrozen, read world_labels.json if it matters
-    h.verify_until = GetTickCount64() + 1500;
+         fz ? 1 : 0, cd ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0, h.corrections);
+    // 2026-12-11 stuck on foot: a release under the map read back frozen=1 collisionDisabled=1; re-check from the tick.
+    // Only a release that didn't take is redone: a freeze / collision change appearing after a good readback is someone
+    // else's (world_labels free camera, the engine) and is only logged.
+    h.rel_bad = fz != h.was_frozen || cd != h.was_coll_disabled;
+    h.rel_fz = fz;
+    h.rel_cd = cd;
+    h.verify_until = GetTickCount64() + 5000;  // long enough to log when an engine-side collision-off clears
     h.verify_next = 0;
     h.verify_fixes = 0;
 }
 
-// Re-applies the release while the readback differs (skipped during a park teleport, which freezes on purpose).
+// Redoes a release that didn't read back (skipped during a park teleport, which freezes on purpose); logs later changes.
 void release_verify() {
     Hold& h = g->hold;
     const ULONGLONG now = GetTickCount64();
@@ -1948,13 +1953,20 @@ void release_verify() {
         return;
     }
     const bool fz = frozen(h.ped), cd = coll_disabled(h.ped);
-    if (fz != h.was_frozen || cd != h.was_coll_disabled) {
+    const bool off = fz != h.was_frozen || cd != h.was_coll_disabled;
+    if (off && h.rel_bad) {
         apply_hold(h.ped, false);
         ++h.verify_fixes;
         LOGW("release check: frozen=%d collisionDisabled=%d (want %d / %d): released again -> readback %d / %d", fz ? 1 : 0,
              cd ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0, frozen(h.ped) ? 1 : 0,
              coll_disabled(h.ped) ? 1 : 0);
+    } else if (fz != h.rel_fz || cd != h.rel_cd) {
+        LOGI("release check: frozen=%d collisionDisabled=%d after a good release readback: changed by someone else, "
+             "left alone", fz ? 1 : 0, cd ? 1 : 0);
     }
+    if (!off) h.rel_bad = false;  // took: anything after this is not ours to undo
+    h.rel_fz = fz;
+    h.rel_cd = cd;
     if (now >= h.verify_until) {
         LOGI("release check done: frozen=%d collisionDisabled=%d, %u re-releases", fz ? 1 : 0, cd ? 1 : 0,
              h.verify_fixes);
