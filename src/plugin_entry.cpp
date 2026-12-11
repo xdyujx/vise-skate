@@ -80,7 +80,7 @@
 #include "world_edges.hpp"    // 2026-12-09 automesh: second-pass skatable edges
 #include "marker.hpp"         // 0.5.0: session-marker tile + teleport follow
 #include "cloth.hpp"          // 0.8.8 (2026-12-09): clothes / hat diag, prop hide (PORT.md section 29)
-#include "secmo.hpp"          // 2026-12-09 anim-review: secondary-motion placement experiments + stage diag
+#include "secmo.hpp"          // 2026-12-09 anim-review: secondary-motion stage diag (read-only)
 #include "ainj.hpp"           // 2026-12-09 anim-inject: placement vs the anim batch (diag, hook / matrix placement)
 #include "garments.hpp"       // 2026-12-09 garments: cloth job feed, garm_diag
 #include "bonewatch.hpp"      // 2026-12-09 bone watch: hardware watchpoints on a garment bone (debug row)
@@ -1802,8 +1802,7 @@ void sample_tick() {
 
 void apply_hold(const vise::NativeHandle& ped, bool hold) {
     Hold& h = g->hold;
-    // 2026-12-09 anim-review: secmo_place_mode=2 keeps the skating ped unfrozen (velocity-driven)
-    ent_set_bool(nh::FREEZE_ENTITY_POSITION, ped, hold ? secmo::hold_freezes(h.for_skate) : h.was_frozen,
+    ent_set_bool(nh::FREEZE_ENTITY_POSITION, ped, hold ? true : h.was_frozen,
                  "FREEZE_ENTITY_POSITION");
     // 2026-12-09 (user): Debug "GTA ped collision while skating" (off = SK8V's held ped without collision)
     h.ped_coll = hold && h.for_skate && diagcoll::on(diagcoll::kPed);
@@ -1840,9 +1839,8 @@ bool hold_player(bool for_skate) {
          for_skate ? " (skate)" : " (test)", static_cast<unsigned long long>(ped.lo),
          static_cast<unsigned long long>(ped.hi), h.at.x, h.at.y, h.at.z, h.was_frozen ? 1 : 0,
          h.was_coll_disabled ? 1 : 0, fz ? 1 : 0, cd ? 1 : 0);
-    if (fz != secmo::hold_freezes(for_skate) || cd == h.ped_coll) LOGW(  // 2026-12-09 anim-review: mode 2 holds unfrozen
-        "hold readback: frozen=%d collisionDisabled=%d (expected %d, %d)", fz ? 1 : 0, cd ? 1 : 0,
-        secmo::hold_freezes(for_skate) ? 1 : 0, h.ped_coll ? 0 : 1);
+    if (!fz || cd == h.ped_coll) LOGW(
+        "hold readback: frozen=%d collisionDisabled=%d (expected 1, %d)", fz ? 1 : 0, cd ? 1 : 0, h.ped_coll ? 0 : 1);
     return true;
 }
 
@@ -1877,7 +1875,7 @@ void hold_tick() {
     if (now >= h.enforce_at) {  // SK8V EnforceHeldPed: tasks may give the ped its collision back
         h.enforce_at = now + 500;
         const bool was = h.ped_coll, want = h.for_skate && diagcoll::on(diagcoll::kPed);  // 2026-12-09 (user)
-        if (coll_disabled(ped) == want || frozen(ped) != secmo::hold_freezes(h.for_skate)) {  // 2026-12-09 anim-review
+        if (coll_disabled(ped) == want || !frozen(ped)) {
             if (want == was) ++h.corrections;
             apply_hold(ped, true);
         }
@@ -2027,7 +2025,7 @@ void stop_skating(const char* why, bool put_away = false) {
         marker::on_inactive();
     }
     { transition::Scope ts("stop.cloth"); cloth::on_stop(player_ped()); }  // 0.8.8: props visible again
-    secmo::on_stop();  // 2026-12-09 anim-review: ride summary
+    secmo::on_stop();  // 2026-12-09 anim-review: diag state reset
     ainj::on_stop();   // 2026-12-09 anim-inject: hook placement off, ride summary
     garments::on_stop();  // 2026-12-09 garments: ride summary
     // 2026-12-09 transition end
@@ -3049,15 +3047,11 @@ void skate_tick(const SvPad& pad, float dt) {
         }
         const float hdg = wrap_pi(base + gun::face_aim(base, dt));
         // 2026-12-09 anim-inject: while aiming (and with ainj_matrix_place) ainj moves the ped by its matrix (then
-        // no teleport natives this tick). 2026-12-09 anim-review: secmo_place_mode 1/2 place the ped (mode 0 = the two
-        // calls below, as 0.9.1)
-        const bool by_matrix =
-            ainj::place(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset}, hdg, secmo::place_mode() != 0);
-        if (!by_matrix && !secmo::place(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset}, hdg, dt)) {
+        // no teleport natives this tick). The secmo placement modes / forced update were deleted 2026-12-10 (review S12).
+        if (!ainj::place(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset}, hdg)) {
             place_ped(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset});
             set_heading(ped, hdg);
         }
-        secmo::after_place(ped);  // 2026-12-09 anim-review: secmo_force_update (default off)
     }
     cam_update(o);
     fall_guard_tick(o, dt);  // 0.6.0: may stop skating (respawn); nothing below uses runtime state
@@ -4674,7 +4668,7 @@ void try_attach_menu() {
         "logged). Compare FPS with Perf profile on.", false, &on_pose_pass_toggle);
     // 2026-12-09 anim-inject (PORT.md section 45)
     tog(dbg, "A/B: Matrix placement (no per-tick teleport)", "On: the ped is moved by writing its matrix each tick; "
-        "the teleport natives run only every ainj_native_ms (ini ainj_matrix_place; off while secmo_place_mode is set). "
+        "the teleport natives run only every ainj_native_ms (ini ainj_matrix_place). "
         "Log: [skate] ainj:.", ainj::matrix_place_on(), &ainj::menu_matrix_place_toggle);
     // 2026-12-09 garments (PORT.md section 46); 2026-12-10 review S9: the linked / palette / frag / capture / render
     // copy rows deleted

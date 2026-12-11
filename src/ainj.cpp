@@ -112,7 +112,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
          s.mtx_on.load(), s.native_ms, s.mtx_max_m);
 }
 
-bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float heading_rad, bool secmo_owns) {
+bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float heading_rad) {
     State& s = S();
     (void)ped;
     const uint64_t now_ms = GetTickCount64();
@@ -126,7 +126,7 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
     const bool have_ent = pose::player_matrix(skel_ptr, ent);
     if (s.verify_pending && have_ent) verify(ent);
     const bool aim = s.aim_hold.load(std::memory_order_relaxed) != 0;
-    const bool matrix = (aim || s.mtx_on.load(std::memory_order_relaxed)) && !s.mtx_dead && !secmo_owns && have_ent;
+    const bool matrix = (aim || s.mtx_on.load(std::memory_order_relaxed)) && !s.mtx_dead && have_ent;
     if (matrix) {
         // 2026-12-10 review H2: while aiming no resync once the row formula is verified (on ordinary native ticks,
         // below): the teleport natives end GTA's gun task 0x152 (2026-12-10 log: the first aim of every ride did)
@@ -154,7 +154,7 @@ bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float headin
             }
         }
     }
-    if (!placed && !secmo_owns) {  // the caller runs the natives now: check our row formula against their result next tick
+    if (!placed) {  // the caller runs the natives now: check our row formula against their result next tick
         if (matrix) ++s.r_nat;
         s.aim_refusals = 0;
         s.last_native_ms = now_ms;

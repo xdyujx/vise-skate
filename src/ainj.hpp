@@ -22,8 +22,8 @@ void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 
 // Skate tick, with the ped origin wanted this tick (skater + ped_z_offset) and the heading (radians). Returns true
 // when the caller must skip the teleport natives this tick (the matrix was written, or a refused write while aiming
-// skips placement). secmo_place_mode != 0 disables matrix placement (secmo places).
-bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float heading_rad, bool secmo_owns);
+// skips placement).
+bool place(const vise::NativeHandle& ped, const vise::Vec3& target, float heading_rad);
 
 // Every tick with the player ped (skating = runtime active this tick): ride state reset when idle.
 void tick(bool skating);

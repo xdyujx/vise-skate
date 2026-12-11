@@ -72,7 +72,7 @@ add_library(vise_skate_asi SHARED
     src/bake_panel.cpp      # 2026-12-08: bake progress panel (painted by the overlay thread)
     src/bake_clean.cpp      # 0.8.5 (2026-12-08): bake-time bad-triangle drop + cell file cleanup (PORT.md section 27)
     src/cloth.cpp           # 0.8.8 (2026-12-09): clothes / hat diag, prop hide (PORT.md section 29)
-    src/secmo.cpp           # 2026-12-09 anim-review: secondary-motion placement experiments + stage diag
+    src/secmo.cpp           # 2026-12-09 anim-review: secondary-motion stage diag (read-only)
     src/ainj.cpp            # 2026-12-09 anim-inject: placement vs the anim batch (diag, hook / matrix placement)
     src/bonewatch.cpp       # 2026-12-09 bone watch: hardware watchpoints on a garment bone
     src/garments.cpp        # 2026-12-09 garments: linked skeletons, palette hook, full-bone write diag (PORT.md section 46)
