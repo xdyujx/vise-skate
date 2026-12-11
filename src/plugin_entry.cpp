@@ -453,13 +453,11 @@ struct MenuExtV1 {
                                                menu_handle_t*);
     vise_status_t(VISE_CALL* unregister_item)(menu_handle_t);
     vise_status_t(VISE_CALL* set_toggle_state)(menu_handle_t, int32_t);
-    // minor 1 (our vise-menu, 2026-12-08): change label/description after registration (nullptr = keep)
-    vise_status_t(VISE_CALL* set_item_text)(menu_handle_t, const char*, const char*);
+    // 2026-12-11 menu-cleanup: our old minor-1 slot here (set_item_text) is gone: upstream VISE (v0.4.0, c97f57c) uses
+    // that slot for is_menu_open, so the live labels never updated. ABI 1.0 is all this plugin needs.
 };
-constexpr size_t kExtV0Size = offsetof(MenuExtV1, set_item_text);
 using GetMenuExtFn = const MenuExtV1*(VISE_CALL*)(void);
 constexpr const char* kPageId = "vise_skate";
-constexpr const char* kDebugPageId = "vise_skate_debug";  // 2026-12-08: tests and probes
 
 enum Req : uint32_t {
     kRStatus = 1u << 0,
@@ -481,6 +479,7 @@ enum Req : uint32_t {
     kRBake = 1u << 16,        // 0.8.0: Bake this area
     kRBakeClear = 1u << 17,   // 0.8.0: Clear baked cells here
     kRForge = 1u << 18,       // 2026-12-09 forge: Park editor
+    kRMenu = 1u << 19,        // 2026-12-11 menu-cleanup: VISE Menu "Open skate menu"
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -814,15 +813,8 @@ struct Plugin {
     const MenuExtV1* menu = nullptr;
     ULONGLONG next_menu_try = 0;
     menu_handle_t page = 0;
-    menu_handle_t debug_page = 0;
-    menu_handle_t extra_pages[8] = {};  // 0.8.2: bake detail / size / radius radio pages, rails editor
-    int extra_page_count = 0;
-    menu_handle_t items[160] = {};  // 0.8.2: 80 -> 160 (radio rows + rails editor)  // 0.7.1: 48 (Character report row)  // 2026-12-08: 16 was full with the audio toggle
+    menu_handle_t items[4] = {};  // 2026-12-11 menu-cleanup: Start, Stop, Open skate menu, Status
     int item_count = 0;
-    menu_handle_t status_item = 0;
-    bool text_api = false;
-    std::string shown_status;
-    ULONGLONG next_status = 0;
     std::atomic<uint32_t> reqs{0};
 };
 
@@ -938,20 +930,15 @@ bool control_pressed(uint32_t action) {
     return nat(nh::IS_CONTROL_PRESSED, c, "IS_CONTROL_PRESSED") && c.return_bool(0);
 }
 
-// 2026-12-09 vanishing cars: parked cars the skater overlaps disappear 15-90 ms later with no push from us (9 of 13,
-// vise.log 12:19). Suspect: GTA's warp flag (3rd bool, GTA V "doWarp") clears vehicles blocking the warped ped.
-// Menu A/B overrides it live: -1 = ini place_bools, 0 = forced off.
-std::atomic<int> g_place_warp{-1};
-void VISE_CALL menu_place_warp_toggle(void*, int32_t on) { g_place_warp.store(on ? 0 : -1); }
-
+// 2026-12-09 vanishing cars: fixed by ini place_bools=0,0,0 (the 2nd bool ran GTA's teleport overlap clear; brain
+// notes/2026-12-09-car-vanish.md). 2026-12-11 menu-cleanup: the "A/B: Keep cars" menu override is gone.
 void place_ped(const vise::NativeHandle& h, const vise::Vec3& p) {
     vise::NativeCall c;
     c.push_handle(h);
     c.push_vec3(p);
     c.push_bool(g->cfg.place_b[0]);
     c.push_bool(g->cfg.place_b[1]);
-    const int w = g_place_warp.load(std::memory_order_relaxed);
-    c.push_bool(w < 0 ? g->cfg.place_b[2] : w != 0);
+    c.push_bool(g->cfg.place_b[2]);
     c.push_f32(-1.0f);  // the scripts pass -1.0
     nat(nh::SET_ENTITY_COORDS_NO_OFFSET, c, "SET_ENTITY_COORDS_NO_OFFSET");
 }
@@ -3795,7 +3782,6 @@ void VISE_CALL on_ped_parts_toggle(void*, int32_t on) { dynamic::set_ped_parts(o
 void VISE_CALL on_rt_verbose_toggle(void*, int32_t on) { g_rt_verbose.store(on != 0); }
 void VISE_CALL on_view_toggle(void*, int32_t on) { g_view_on.store(on != 0); }
 void VISE_CALL on_bake_toggle(void*, int32_t on) { bake::set_enabled(on != 0); }
-void VISE_CALL on_wcache_toggle(void*, int32_t on) { wcache::set_enabled(on != 0); }  // 2026-12-09 worldcache
 
 void rt_verbose_tick() {
     Runtime& r = g->run;
@@ -4721,39 +4707,11 @@ void VISE_CALL on_action(void* user) {
     if (g) g->reqs.fetch_or(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(user)));
 }
 
-// 2026-12-09 cardstyle2: VISE Menu page "Skate: card position" (the same controls as the pad card's Debug > Card
-// position). Callbacks only touch hud_overlay's atomics (+ the ini write on Save) and start a 10 s preview: the card
-// is drawn in the edited state (wheel slot / skate card) at its anchor without LB.
-menu_handle_t g_pos_item = 0;
-std::string g_pos_shown;
-enum PosOp : uintptr_t {
-    kPosLeft, kPosRight, kPosUp, kPosDown, kPosReset, kPosSave, kPosPreview,
-    kHTaller1, kHShorter1, kHTaller10, kHShorter10, kHSave  // 2026-12-09 (user): skate card height
-};
-void VISE_CALL on_pos_action(void* user) {
-    switch (static_cast<PosOp>(reinterpret_cast<uintptr_t>(user))) {
-        case kPosLeft: hud_overlay::pos_nudge(-1, 0); break;
-        case kPosRight: hud_overlay::pos_nudge(1, 0); break;
-        case kPosUp: hud_overlay::pos_nudge(0, -1); break;
-        case kPosDown: hud_overlay::pos_nudge(0, 1); break;
-        case kPosReset: hud_overlay::pos_reset(); break;
-        case kPosSave: hud_overlay::pos_save(); break;
-        case kPosPreview: break;
-        case kHTaller1: hud_overlay::card_h_nudge(1); break;
-        case kHShorter1: hud_overlay::card_h_nudge(-1); break;
-        case kHTaller10: hud_overlay::card_h_nudge(10); break;
-        case kHShorter10: hud_overlay::card_h_nudge(-10); break;
-        case kHSave: hud_overlay::card_h_save(); break;
-    }
-    if (static_cast<PosOp>(reinterpret_cast<uintptr_t>(user)) >= kHTaller1)  // height: show the skate card
-        hud_overlay::pos_set_edit_mode(hud_overlay::kModeSkate);
-    hud_overlay::pos_preview(10000);
-}
-void VISE_CALL on_pos_edit_skate(void*, int32_t on) {
-    hud_overlay::pos_set_edit_mode(on ? hud_overlay::kModeSkate : hud_overlay::kModeWheel);
-    hud_overlay::pos_preview(10000);
-}
-void VISE_CALL on_pos_coarse(void*, int32_t on) { hud_overlay::pos_set_coarse(on != 0); }
+// 2026-12-11 menu-cleanup (user): the skate menu (pad_menu.cpp, LB + Back) is the home of every option; VISE Menu
+// keeps one small fallback page: Start, Stop, Open skate menu, Status. Gone from VISE Menu: the pages Skate: debug /
+// bake / bake detail / size / radius / rails editor / card position. Their rows live in the skate menu (Settings,
+// Rails editor, Debug), except the ones removed for good: A/B Keep cars, the three input probes, Sample ground now,
+// Camera: next vignette fix, the bake actions (aimed / area / marks / cleanup / detail / size / radius), card height.
 
 void try_attach_menu() {
     Plugin& p = *g;
@@ -4772,304 +4730,34 @@ void try_attach_menu() {
     auto get = reinterpret_cast<GetMenuExtFn>(GetProcAddress(m, "vise_menu_get_ext_v1"));
     if (!get) return;
     const MenuExtV1* ext = get();
-    if (!ext || ext->size < kExtV0Size || ext->abi_major != 1) return;
-    p.text_api = ext->size >= sizeof(MenuExtV1) && ext->abi_minor >= 1 && ext->set_item_text != nullptr;
-    // 2026-12-08: two pages. "Skate" holds what is used while playing (top = most used); "Skate: debug" holds the
-    // tests and probes. vise-menu lists extension pages flat (no nesting), so both show under Extensions.
+    if (!ext || ext->size < sizeof(MenuExtV1) || ext->abi_major != 1) return;
     if (ext->register_submenu(kPageId, "Skate",
-                              "Skate 3 skating: start / stop, skate park, board, audio, world collision. Tests and "
-                              "probes are on the 'Skate: debug' page. Log: [skate].",
+                              "Skate 3 skating. Everything else is in the skate menu: LB + Back on the pad (Board, "
+                              "Teleport, Ramps, Park editor, Free camera, Settings, Rails editor, Debug). Log: [skate].",
                               &p.page) != VISE_OK)
         return;
-    if (ext->register_submenu(kDebugPageId, "Skate: debug",
-                              "vise-skate timing logs, A/B switches and probes: ground sample, pad, controls, world "
-                              "stats, rails. Results go to the log ([skate]).",
-                              &p.debug_page) != VISE_OK)
-        p.debug_page = 0;
-    const char* dbg = p.debug_page ? kDebugPageId : kPageId;
-    auto keep = [&](menu_handle_t h) {
-        if (h && p.item_count < static_cast<int>(std::size(p.items))) p.items[p.item_count++] = h;
+    const bool sl = pad_menu::start_left();  // 2026-12-09 cardstyle2: the chord's side follows pad_menu_start_dpad
+    const struct {
+        const char* label;
+        const char* desc;
+        Req r;
+    } rows[] = {
+        {"Start skating", sl ? "Starts skating where you stand (also: LB + d-pad left)."
+                             : "Starts skating where you stand (also: LB + d-pad right).", kRStart},
+        {"Stop skating", sl ? "Stops skating (also: LB + d-pad left while riding), restores the camera and player."
+                            : "Stops skating (also: LB + d-pad right while riding), restores the camera and player.", kRStop},
+        {"Open skate menu", "Opens / closes the skate menu (also: LB + Back). Close VISE Menu to use it.", kRMenu},
+        {"Status (logged)", "Logs the full status ([skate] in the log).", kRStatus},
     };
-    auto act = [&](const char* page, const char* label, const char* desc, Req r, menu_handle_t* out) {
+    for (const auto& row : rows) {
         menu_handle_t h = 0;
         if (p.item_count < static_cast<int>(std::size(p.items)) &&
-            ext->register_action(page, label, desc, &on_action, reinterpret_cast<void*>(static_cast<uintptr_t>(r)),
-                                 &h) == VISE_OK) {
-            keep(h);
-            if (out) *out = h;
-        }
-    };
-    auto tog = [&](const char* page, const char* label, const char* desc, bool on, menu_toggle_fn fn) {
-        menu_handle_t h = 0;
-        if (p.item_count < static_cast<int>(std::size(p.items)) &&
-            ext->register_toggle(page, label, desc, on ? 1 : 0, fn, nullptr, &h) == VISE_OK)
-            keep(h);
-    };
-    // ---- Skate (main) ----
-    // 2026-12-09 cardstyle2: the chord's side follows pad_menu_start_dpad
-    act(kPageId, "Start skating", pad_menu::start_left()
-            ? "Starts skating where you stand (also: hold LB + d-pad left, or Back + LB menu)."
-            : "Starts skating where you stand (also: hold LB + d-pad right, or Back + LB menu).",
-        kRStart, nullptr);
-    act(kPageId, "Stop skating", pad_menu::start_left()
-            ? "Stops skating (also: LB + d-pad left while riding), restores the camera and player."
-            : "Stops skating (also: LB + d-pad right while riding), restores the camera and player.",
-        kRStop, nullptr);
-    act(kPageId, "Teleport: skate park", "Stops skating if needed, puts you at the skate park (ini park_pos / "
-        "park_heading) on the ground, then samples the ground there.", kRPark, nullptr);
-    if (forge::enabled())  // 2026-12-09 forge
-        act(kPageId, "Park editor (free camera)", "Fly a free camera and place / move / rotate / delete skate park "
-            "pieces with the pad (B exits; Back = editor menu: snap, grid, layouts 1-4).", kRForge, nullptr);
-    if (menu_handle_t bh = 0; p.item_count < static_cast<int>(std::size(p.items)) &&
-                              ext->register_action(kPageId, p.text_api ? board::menu_label() : "Board (spawn / delete)",
-                                                   "Skating: the board follows the runtime. Not skating: spawns a test "
-                                                   "board in front of you, or deletes it ([skate] board: lines).",
-                                                   &board::menu_action, nullptr, &bh) == VISE_OK) {
-        keep(bh);
-        board::set_menu_item(bh, p.text_api ? ext->set_item_text : nullptr);
-    }
-    if (menu_handle_t dh = 0; p.item_count < static_cast<int>(std::size(p.items)) &&
-                              ext->register_action(kPageId, "Delete all skate boards",
-                                                   "Deletes every board this plugin spawned this session that still "
-                                                   "exists (falls back to hiding them).",
-                                                   &board::menu_delete_all, nullptr, &dh) == VISE_OK)
-        keep(dh);
-    tog(kPageId, "Audio: Skate 3 sounds (on/off)", "Skate 3's board / body / speed sounds (ini audio=, audio_*).",
-        audio_out::enabled(), &audio_out::menu_toggle);
-    tog(kPageId, "World: walls + cars/peds (on/off)", "Walls, cars and peds as solid shapes while skating "
-        "(ini world_walls / world_dynamic).", walls::configured() || dynamic::configured(), &on_world_toggle);
-    // ---- 2026-12-09 reactions / bail handoff (PORT.md section 32) ----
-    tog(kPageId, "Hit reactions: peds + cars (on/off)", "Peds you hit go into GTA ragdoll and are pushed along your "
-        "velocity; cars get the push Skate's contact gave them (ini react_peds / react_cars, react_*). Log: [skate] react:.",
-        react::configured(), &react::menu_toggle);
-    // 2026-12-10 (user): wipeout mode cycle; takes effect at once (the runtime reads it live)
-    if (menu_handle_t wh = 0; p.item_count < static_cast<int>(std::size(p.items)) &&
-                              ext->register_action(kPageId, "Wipeouts: next mode (normal / forgiving / off)",
-                                                   "Cycles how easily you fall: normal = Skate 3; forgiving = no falls "
-                                                   "from landing angle / hard landings / board twist / balance (ini "
-                                                   "wipeouts_forgiving); off = no falls from any reason. Start: ini "
-                                                   "wipeouts. Log: [skate] wipeouts:.",
-                                                   &on_wipeouts_next, nullptr, &wh) == VISE_OK)
-        keep(wh);
-    // 2026-12-09: the GTA ragdoll handoff row is removed from the menu (user: Skate's own bails now that collisions
-    // are exact); ini bail_handoff=1 still turns the code path on.
-    if (bail::on()) tog(kPageId, "Bail: GTA ragdoll handoff (on/off)", "On a Skate bail (Wipeout) caused by a VEHICLE impact the player "
-        "is handed to GTA physics (ragdoll with your speed, gameplay camera), then remounts where the ped settles; other "
-        "bails stay Skate's own (ini bail_handoff_on=vehicles | all | off, bail_*). Log: [skate] bail.",
-        bail::on(), &bail::menu_toggle);
-    // ---- end 2026-12-09 ----
-    tog(kPageId, "A/B: Keep cars (placement without warp)", "On: the player is placed each tick with the 3rd flag of "
-        "SET_ENTITY_COORDS_NO_OFFSET off (GTA V: doWarp), the suspect for parked cars vanishing when the skater "
-        "touches them. Off: ini place_bools. Log: [skate] dynamic: vanished.", false, &menu_place_warp_toggle);
-    tog(kPageId, "Pose: skating pose (on/off)", "While skating, Skate 3's pose drives the player's skeleton.",
-        pose::enabled(), &on_pose_toggle);
-    tog(kPageId, "Hide hat / props while skating", "While skating the ped's attached props (hat, glasses) are hidden "
-        "and shown again at the stop (ini cloth_hide_props; visibility only).", cloth::hide_enabled(),
-        &cloth::menu_toggle);
-    act(kPageId, p.text_api ? "Skate: ..." : "Status (logged)", "Logs the full status ([skate] in the log).", kRStatus,
-        &p.status_item);
-    // ---- Skate: debug (2026-12-08 reorg: toggles on top, then actions; bake rows moved to 'Skate: bake') ----
-    // 2026-12-10 (user): the two timing logs first; the finished pose / garment / bone-watch / matrix A/B rows and the
-    // hold / skeleton / pose-writer tests left the menu (their code and ini keys stay; the pad card's Debug page keeps
-    // its own rows)
-    tog(dbg, "Perf profile (logged)", "One [skate] perf: line per second: game frame time / fps, our tick and each "
-        "subsystem (walls, fine, rails, push, pose tick + hook, legend window, audio, ...).", false, &on_perf_toggle);
-    tog(dbg, "Runtime verbose log", "The runtime's own verbose log (sv_set_verbose_log): its perf lines (sim tick, "
-        "install) and collision rebuild times in plugins\\skate\\skatev-runtime.log. Off by default.", false,
-        &on_rt_verbose_toggle);
-    tog(dbg, "Log panel (on/off)", "Shows the last [skate] log lines top-left of the game (borderless window; ini "
-        "log_panel*).", log_panel::enabled(), &log_panel::menu_toggle);
-    tog(dbg, "A/B: Legend window", "Off: no legend window at all (not created; no hint box either).", true,
-        &on_legend_window_toggle);
-    tog(dbg, "A/B: Wall rays", "Off: no new wall rays (the cached walls stay).", true, &on_walls_rays_toggle);
-    tog(dbg, "A/B: Fine ground probes", "Off: the fine grid stops probing (its last mesh stays).", true,
-        &on_fine_probes_toggle);
-    tog(dbg, "A/B: Rails", "Rail boxes on / off.", rails::enabled(), &on_rails_toggle);
-    tog(dbg, "Rails: scan nearby props (experimental)", "Every 2 s: objects near you (itemset) whose model has a "
-        "rail template get rails from their live position (ini rails_props_scan).", rails::props_scan_enabled(),
-        &rails::menu_props_toggle);
-    tog(dbg, "A/B: Cars / peds bodies", "Dynamic bodies on / off.", dynamic::enabled(), &on_dynamic_toggle);
-    tog(dbg, "A/B: Ped body shapes", "On: nearby peds collide as capsules posed from their bones (farther ones as one "
-        "upright capsule); off: peds are boxes again (ini dyn_ped_parts).", dynamic::ped_parts_enabled(),
-        &on_ped_parts_toggle);  // 2026-12-09 dynbounds
-    act(dbg, "World stats (logged)", "Logs the wall cache, rails and the tracked vehicles / peds.", kRWorldStats,
-        nullptr);
-    act(dbg, "Sample ground now", "Probes a heightfield around the player, spread over ticks; logs probes, triangles "
-        "and the ground under the player.", kRSample, nullptr);
-    act(dbg, "Probe GTA pad bindings (10 s)", "On foot: for 10 s logs which GTA actions are down for each pad button / "
-        "chord you hold ([skate] controls: probe:).", kRProbe, nullptr);
-    act(dbg, "Pad readout (10 s)", "Logs the pad once a second for 10 s: buttons, sticks, triggers.", kRPadReadout,
-        nullptr);
-    act(dbg, "Suppress controls (10 s test)", "Disables the skate control set for 10 s; logs the pad against "
-        "IS_CONTROL_PRESSED. Try to walk, sprint, jump.", kRSuppressTest, nullptr);
-    act(dbg, "Character report (logged)", "Current player model: height, arm / leg chains, limb and roll-bone twist "
-        "axes, the runtime's fitted lengths, ground offset vs ped_z_offset; writes plugins\\skate\\character_<model>.json.",
-        kRCharReport, nullptr);
-    auto act_fn = [&](const char* page, const char* label, const char* desc, menu_action_fn fn) {
-        menu_handle_t h = 0;
-        if (p.item_count < static_cast<int>(std::size(p.items)) &&
-            ext->register_action(page, label, desc, fn, nullptr, &h) == VISE_OK)
-            keep(h);
-    };
-    act_fn(dbg, "Rails: log nearest 5", "Logs the 5 rails nearest to you: distance, emitted or not, LOS alignment, "
-           "runtime check (lip / burial against the pushed world).", &rails::menu_log_nearest);
-    act_fn(dbg, "Rails: dump host world", "Writes the next pushed triangle set to plugins\\skate\\hostworld_N.bin "
-           "(replay offline with code/tools/re/skate_rail_census).", &rails::menu_dump);
-    // ---- 2026-12-09 camera agent: vignette fix cycle row (camera.cpp; PORT.md section 30) ----
-    act_fn(dbg, "Camera: next vignette fix (logged)", "While skating: switches to the next vignette fix (0 off, 1 "
-           "exposure vignette modifiers off, 2 speed thresholds, 3 counter timecycle, 4 cam DOF / blur, 5 lens model, "
-           "6 all) and logs it ([skate] camera: vignette fix). ini cam_vignette_fix sets the start mode.",
-           &camera::menu_cycle_vignette);
-    // ---- end 2026-12-09 camera agent ----
-    // ---- Skate: bake (2026-12-08): collision view, aim select, bake use; then the bake actions ----
-    constexpr const char* kBakePageId = "vise_skate_bake";
-    const char* bk = dbg;
-    if (menu_handle_t ph = 0; p.extra_page_count < static_cast<int>(std::size(p.extra_pages)) &&
-                              ext->register_submenu(kBakePageId, "Skate: bake",
-                                                    "Collision view, aim select and the bake actions. Detail / size / "
-                                                    "radius: pages 'Skate: bake detail / size / radius'. Progress "
-                                                    "top-right. Log: [skate] bake:.", &ph) == VISE_OK) {
-        p.extra_pages[p.extra_page_count++] = ph;
-        bk = kBakePageId;
-    }
-    tog(bk, "Show Skate collision", "Wireframe of the triangles the runtime gets, near the player (borderless window "
-        "only). Colours by source; see the log line.", false, &on_view_toggle);
-    // 0.8.5 (PORT.md section 27): what the collision view draws (all on by default; ini debug_view_*)
-    for (int li = 0; li < cview::kLayerCount; ++li) {  // 2026-12-09 debuglegend: + static / dynamic objects
-        if (li == cview::kTool) continue;
-        menu_handle_t h = 0;
-        if (p.item_count < static_cast<int>(std::size(p.items)) &&
-            ext->register_toggle(bk, cview::layer_label(li), cview::layer_desc(li), cview::layer_on(li) ? 1 : 0,
-                                 &cview::menu_layer_toggle, reinterpret_cast<void*>(static_cast<uintptr_t>(li)), &h) == VISE_OK)
-            keep(h);
-    }
-    auto bake_row = [&](int bi) {
-        const bake_tool::RowInfo ri = bake_tool::row(bi);
-        menu_handle_t h = 0;
-        void* user = reinterpret_cast<void*>(static_cast<uintptr_t>(bi));
-        if (p.item_count >= static_cast<int>(std::size(p.items))) return;
-        const vise_status_t st = ri.toggle ? ext->register_toggle(bk, ri.label, ri.desc, ri.on ? 1 : 0,
-                                                                  &bake_tool::menu_toggle, user, &h)
-                                           : ext->register_action(bk, ri.label, ri.desc, &bake_tool::menu_action, user, &h);
-        if (st == VISE_OK) {
-            keep(h);
-            bake_tool::set_row_item(bi, h, p.text_api ? ext->set_item_text : nullptr);
-        }
-    };
-    for (int bi = 0; bi < bake_tool::row_count(); ++bi)  // toggles first (Aim select)
-        if (bake_tool::row(bi).toggle) bake_row(bi);
-    tog(bk, "Bake: use baked cells (on/off)", "Use baked cells while skating (ini bake).", bake::enabled(),
-        &on_bake_toggle);
-    tog(bk, "World cache: exact map collision (on/off)", "Use the offline world cache tiles (the game's own map "
-        "collision, PORT.md section 44; ini wcache). Off = the probe sampler alone. Log: [skate] wcache:.",
-        wcache::enabled(), &on_wcache_toggle);  // 2026-12-09 worldcache
-    for (int bi = 0; bi < bake_tool::row_count(); ++bi)  // then the actions, in their order
-        if (!bake_tool::row(bi).toggle) bake_row(bi);
-    // 0.8.5 (PORT.md section 27): cell file cleanup (worker thread, file IO only; backups in bake\_backup)
-    act_fn(bk, "Clean up baked cells (here)", "Welds, removes duplicates / degenerates / covered coplanar copies in the "
-           "cell files within 'Bake radius' (backup first, bake\\_backup\\; prebake files untouched). Log: [skate] bake: "
-           "clean.", &bake_clean::menu_clean_here);
-    act_fn(bk, "Clean up baked cells (all)", "As 'here', for every cell file in plugins\\skate\\bake\\.",
-           &bake_clean::menu_clean_all);
-    // 0.8.2 (PORT.md section 24): bake detail / size / radius as radio pages (upstream ext 1.0 has no relabel; the ON
-    // toggle shows the value; the tick keeps one on per page through set_toggle_state), and the rails editor page.
-    int radios = 0, editor_rows = 0;
-    for (int grp = 0; grp < bake_tool::kRadioGroups; ++grp) {
-        menu_handle_t ph = 0;
-        if (p.extra_page_count >= static_cast<int>(std::size(p.extra_pages)) ||
-            ext->register_submenu(bake_tool::radio_page_id(grp), bake_tool::radio_page_title(grp),
-                                  bake_tool::radio_page_desc(grp), &ph) != VISE_OK)
-            continue;
-        p.extra_pages[p.extra_page_count++] = ph;
-        for (int i = 0; i < bake_tool::radio_count(); ++i) {
-            const bake_tool::RadioInfo ri = bake_tool::radio(i);
-            if (ri.group != grp || p.item_count >= static_cast<int>(std::size(p.items))) continue;
-            menu_handle_t h = 0;
-            if (ext->register_toggle(bake_tool::radio_page_id(grp), ri.label, ri.desc, ri.on ? 1 : 0,
-                                     &bake_tool::menu_radio, reinterpret_cast<void*>(static_cast<uintptr_t>(i)), &h) == VISE_OK) {
-                keep(h);
-                bake_tool::set_radio_item(i, h, ext->set_toggle_state);
-                ++radios;
-            }
-        }
-    }
-    constexpr const char* kRailsPageId = "vise_skate_rails";
-    if (menu_handle_t ph = 0; p.extra_page_count < static_cast<int>(std::size(p.extra_pages)) &&
-                              ext->register_submenu(kRailsPageId, "Skate: rails editor",
-                                                    "Custom rails (plugins\\skate\\rails\\custom.json): aim with the camera "
-                                                    "centre, add points (snapped to edges / crests), finish to save. Log: "
-                                                    "[skate] rails:.", &ph) == VISE_OK) {
-        p.extra_pages[p.extra_page_count++] = ph;
-        for (int i = 0; i < rails::editor_row_count(); ++i) {
-            if (p.item_count >= static_cast<int>(std::size(p.items))) break;
-            const rails::EditorRow er = rails::editor_row(i);
-            menu_handle_t h = 0;
-            void* user = reinterpret_cast<void*>(static_cast<uintptr_t>(i));
-            const vise_status_t st = er.toggle
-                ? ext->register_toggle(kRailsPageId, er.label, er.desc, er.on ? 1 : 0, &rails::menu_editor_toggle, user, &h)
-                : ext->register_action(kRailsPageId, er.label, er.desc, &rails::menu_editor_action, user, &h);
-            if (st == VISE_OK) keep(h), ++editor_rows;
-        }
-    }
-    {  // 2026-12-09 cardstyle2: Skate: card position (vise-menu pages are flat: listed after the other Skate pages)
-        constexpr const char* kPosPageId = "vise_skate_cardpos";
-        const char* pg = kPageId;
-        if (menu_handle_t ph = 0; p.extra_page_count < static_cast<int>(std::size(p.extra_pages)) &&
-                                  ext->register_submenu(kPosPageId, "Skate: card position",
-                                                        "Where the LB card is drawn: the wheel slot (on foot, next to the "
-                                                        "game's item slots) and the skate card (board out, right of the "
-                                                        "minimap). Each change shows the edited card for 10 s; Save writes "
-                                                        "legend_wheel_* / legend_skate_* to vise-skate.ini.", &ph) == VISE_OK) {
-            p.extra_pages[p.extra_page_count++] = ph;
-            pg = kPosPageId;
-        }
-        if (p.item_count < static_cast<int>(std::size(p.items)) &&
-            ext->register_action(pg, "Card position (show 10 s)", "Shows the edited card for 10 s; the label shows its "
-                                 "position (client fractions: left edge, bottom edge).", &on_pos_action,
-                                 reinterpret_cast<void*>(static_cast<uintptr_t>(kPosPreview)), &g_pos_item) == VISE_OK)
-            keep(g_pos_item);
-        tog(pg, "Edit: skate card (off = wheel slot)", "Which anchor the moves change: on = the skate card (board out), "
-            "off = the wheel slot (on foot).", hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate, &on_pos_edit_skate);
-        tog(pg, "Coarse steps (10 px; off = 1 px)", "Step size of the moves (px at 1080p).", hud_overlay::pos_coarse(),
-            &on_pos_coarse);
-        static const struct { const char* label; PosOp op; } kRows[] = {
-            {"Move left", kPosLeft}, {"Move right", kPosRight}, {"Move up", kPosUp}, {"Move down", kPosDown},
-            {"Reset to default", kPosReset}, {"Save to ini", kPosSave},
-            // 2026-12-09 (user): skate card height (match the minimap); the status row shows the value
-            {"Card height: taller (+1 px)", kHTaller1}, {"Card height: shorter (-1 px)", kHShorter1},
-            {"Card height: taller (+10 px)", kHTaller10}, {"Card height: shorter (-10 px)", kHShorter10},
-            {"Card height: save to ini", kHSave}};
-        for (const auto& row : kRows) {
-            menu_handle_t h = 0;
-            if (p.item_count < static_cast<int>(std::size(p.items)) &&
-                ext->register_action(pg, row.label, "Card position: see the page description.", &on_pos_action,
-                                     reinterpret_cast<void*>(static_cast<uintptr_t>(row.op)), &h) == VISE_OK)
-                keep(h);
-        }
+            ext->register_action(kPageId, row.label, row.desc, &on_action,
+                                 reinterpret_cast<void*>(static_cast<uintptr_t>(row.r)), &h) == VISE_OK)
+            p.items[p.item_count++] = h;
     }
     p.menu = ext;
-    LOGI("pages 'Skate' + 'Skate: debug' + %d more mounted (Skate: bake, bake detail / size / radius, rails editor) (%d items: %d bake radio rows, %d rails editor rows; debug "
-         "page %s, live status %s)",
-         p.extra_page_count, p.item_count, radios, editor_rows, p.debug_page ? "ok" : "FAILED (debug rows on the main page)",
-         p.text_api ? "on" : "off");
-}
-
-void menu_status_tick() {
-    if (!g->menu || !g->text_api || !g->status_item) return;
-    const ULONGLONG now = GetTickCount64();
-    if (now < g->next_status) return;
-    g->next_status = now + 500;
-    if (g_pos_item) {  // 2026-12-09 cardstyle2: the Card position row shows the edited anchor
-        char pt[64];
-        hud_overlay::pos_format(pt, sizeof(pt));
-        char hb[32];
-        std::snprintf(hb, sizeof(hb), " | height %.0f px", hud_overlay::card_h());  // 2026-12-09 (user)
-        const std::string ps = std::string("Card position: ") + pt + hb;
-        if (ps != g_pos_shown && g->menu->set_item_text(g_pos_item, ps.c_str(), nullptr) == VISE_OK) g_pos_shown = ps;
-    }
-    const std::string s = "Skate: " + status_line();
-    if (s == g->shown_status) return;
-    if (g->menu->set_item_text(g->status_item, s.c_str(), nullptr) == VISE_OK) g->shown_status = s;
+    LOGI("VISE Menu page 'Skate' mounted (%d rows: start, stop, open skate menu, status)", p.item_count);
 }
 
 void detach_menu() noexcept {
@@ -5079,11 +4767,7 @@ void detach_menu() noexcept {
         return;
     }
     for (int i = 0; i < g->item_count; ++i) g->menu->unregister_item(g->items[i]);
-    for (int i = 0; i < g->extra_page_count; ++i) g->menu->unregister_submenu(g->extra_pages[i]);
-    g_pos_item = 0;  // 2026-12-09 cardstyle2
-    g_pos_shown.clear();
-    g->extra_page_count = 0;
-    if (g->debug_page) g->menu->unregister_submenu(g->debug_page);
+    g->item_count = 0;
     if (g->page) g->menu->unregister_submenu(g->page);
     g->menu = nullptr;
 }
@@ -5253,6 +4937,7 @@ void tick_body() {
         }
     }
     bool lb_left_edge = false;
+    const char* menu_chord = nullptr;  // 2026-12-11 menu-cleanup: what asked for the skate menu this tick
     uint16_t lr_mask = 0;
     {  // 0.7.0 chords, read from the raw pad and only listened to (nothing is disabled on foot: LB keeps GTA's wheel):
        // LB + d-pad right = start / stop skating, LB + d-pad left = skate menu. Edge-triggered; a left / right press made
@@ -5274,18 +4959,22 @@ void tick_body() {
                 else if (p.hold.held || skate_ui::park_busy()) LOGI("chord: LB + %s -> start refused (player held / park teleport running)", go_n);
                 else LOGI("chord: LB + %s -> start", go_n), r |= kRStart;
             }
-            if ((rise & next_bit) && !(latched & next_bit)) {
-                if (pad_menu::takes_next()) {  // 2026-12-09 padmenu: next card page (Back + LB = list menu)
-                    pad_menu::request_next_page();
-                } else {
-                    LOGI("chord: LB + %s -> skate menu (%s)", next_n, skate_ui::menu_open() ? "close" : "open");
-                    skate_ui::menu_request_toggle();
-                    lb_left_edge = true;
-                }
-            }
+            if ((rise & next_bit) && !(latched & next_bit)) menu_chord = next_n;
             latched |= static_cast<uint16_t>(b & (kXDpadLeft | kXDpadRight));
         }
         lr_mask = latched;
+        // 2026-12-11 menu-cleanup: LB + Back (either pressed last), LB + the other d-pad side, or VISE Menu "Open skate
+        // menu" = the skate menu: the card as a static menu (pad_menu.cpp) when the overlay can draw, else the game's
+        // list menu (skate_ui.cpp).
+        constexpr uint16_t kMenuChord = kXBack | kXLShoulder;
+        if ((b & kMenuChord) == kMenuChord && (rise & kMenuChord)) menu_chord = "Back";
+        if (r & kRMenu) menu_chord = "(VISE Menu row)";
+        if (menu_chord) {
+            const bool card = pad_menu::takes_menu() && !skate_ui::menu_open();
+            LOGI("chord: LB + %s -> skate menu (%s)", menu_chord, card ? "card" : "game list menu");
+            if (card) pad_menu::request_toggle();
+            else skate_ui::menu_request_toggle(), lb_left_edge = true;
+        }
     }
     {  // 2026-12-09: after a stop, keep the phone shut for 2 s and while d-pad up is still held (max 10 s): the
        // go-to-marker hold (LB + up) otherwise reaches the phone / scan app the moment suppression ends
@@ -5300,9 +4989,8 @@ void tick_body() {
         }
     }
     {  // 0.5.0 skate list menu (Back + LB; 0.7.0 also LB + d-pad left): opening needs a free (or skating) player on foot
-        const bool chord = (pad.buttons & (kXBack | kXLShoulder)) == (kXBack | kXLShoulder) || lb_left_edge;
         bool can_open = false;
-        if (chord || skate_ui::menu_open() || skate_ui::direct_pending())  // 2026-12-09 quickmenu: + direct sub-list
+        if (lb_left_edge || skate_ui::menu_open())
             can_open = !skate_ui::park_busy() && blocked(player_ped()) == nullptr;
         switch (skate_ui::menu_tick(pad, can_open, p.skate != SkateState::off)) {
             case skate_ui::Pick::toggle_skate: r |= p.skate != SkateState::off ? kRStop : kRStart; break;
@@ -5322,7 +5010,7 @@ void tick_body() {
         pin.list_menu_open = skate_ui::menu_open() || skate_ui::pad_blocked(pad);
         pin.view_on = g_view_on.load();
         pin.board_out = p.skate != SkateState::off || bail::active();  // 2026-12-09 cardstyle2
-        if (pad_menu::configured() && (pad.buttons & kXLShoulder)) {
+        if (pad_menu::configured() && ((pad.buttons & kXLShoulder) || pad_menu::menu_wanted())) {
             lb_paused = audio_out::game_paused();
             lb_on_foot_ok = p.skate == SkateState::off && !p.hold.held && !skate_ui::park_busy() &&
                             blocked(player_ped()) == nullptr;
@@ -5340,6 +5028,27 @@ void tick_body() {
                  at.x, at.y, at.z, heading_rad(pp) * kRadToDeg);
         }
         if (pm.host == pad_menu::Host::view_toggle) on_view_toggle(nullptr, g_view_on.load() ? 0 : 1);
+        {  // 2026-12-11 menu-cleanup: "Free camera (World Labels)". VISE has no plugin -> Luau call, so we press the
+           // script's own key (F8, tools/luau/world_labels.luau) for 100 ms.
+           // shortcut: a synthetic key press, breaks if the script's key changes; replace when VISE gets a plugin event bus.
+            static ULONGLONG f8_up_at = 0;
+            auto f8 = [](bool up) {
+                INPUT in{};
+                in.type = INPUT_KEYBOARD;
+                in.ki.wVk = VK_F8;
+                in.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+                return SendInput(1, &in, sizeof(in));
+            };
+            if (pm.host == pad_menu::Host::free_cam && !f8_up_at) {
+                const UINT sent = f8(false);
+                f8_up_at = now + 100;
+                LOGI("free camera: F8 pressed for the World Labels script (SendInput -> %u; the script logs "
+                     "'world_labels:' when it toggles)", sent);
+            } else if (f8_up_at && now >= f8_up_at) {
+                f8(true);
+                f8_up_at = 0;
+            }
+        }
         if (pm.suppress_game && p.skate == SkateState::off) controls::suppress();  // riding: skate_tick suppresses
         // 2026-12-09 cardstyle2: while the board is out (skating, activating, a bail handoff on foot) the game's weapon
         // / item / character wheels stay shut on LB (skate_tick's full set covers skating when suppress_controls=1;
@@ -5404,11 +5113,6 @@ void tick_body() {
         if (qo.rs_override) run_pad.right_x = qo.rs_x, run_pad.right_y = qo.rs_y;
         gun::beat_tick(qi.riding);  // 2026-12-10 review H1: tick/frame beat probe (before gun::tick)
         gun::tick(pad, run_pad, qi.riding && !qi.menu_open, qi.on_board);  // 2026-12-10 (user): gun mode
-        switch (qo.host) {
-            case quickmenu::Action::open_boards: skate_ui::menu_request_direct(skate_ui::Direct::boards); break;
-            case quickmenu::Action::open_teleport: skate_ui::menu_request_direct(skate_ui::Direct::teleport); break;
-            default: break;  // later slots (ramps list, rail review mark, ...): add their case here
-        }
     }
     if (r & kRProbe) controls::probe_start(p.skate != SkateState::off);  // 0.7.0
     if (r & kRStatus) log_status();
@@ -5671,7 +5375,6 @@ void tick_body() {
     controls::probe_tick(pad);  // 0.7.0
     pad_readout_tick(pad);
     suppress_test_tick(pad);
-    menu_status_tick();
     perf::tick_end();
     const bool riding = p.skate == SkateState::active && p.run.live();
     perf::Window w;
@@ -5712,6 +5415,49 @@ void VISE_CALL on_tick(void*, double) {
 namespace pad_menu {  // 2026-12-10 (user): the LB card's Debug "Fall mode" row
 const char* wipeouts_name() { return kWipeNames[g_wipeouts.load()]; }
 void wipeouts_next() { on_wipeouts_next(nullptr); }
+
+// 2026-12-11 menu-cleanup: the skate menu's Settings (0), Debug > A/B switches (1), Debug > Logs and tools (2) rows:
+// the callbacks the old VISE Menu pages used (atomics / tick-side requests only).
+int ext_rows(int which, ExtRow* out, int max) {
+    int n = 0;
+    auto tog = [&](const char* t, bool (*get)(), void(VISE_CALL* fn)(void*, int32_t)) {
+        if (n < max) out[n++] = {t, get, fn, nullptr, nullptr};
+    };
+    auto act = [&](const char* t, void(VISE_CALL* fn)(void*), void* user = nullptr) {
+        if (n < max) out[n++] = {t, nullptr, nullptr, fn, user};
+    };
+    auto req = [&](const char* t, Req r) { act(t, &on_action, reinterpret_cast<void*>(static_cast<uintptr_t>(r))); };
+    if (which == 0) {
+        tog("Audio: Skate 3 sounds", &audio_out::enabled, &audio_out::menu_toggle);
+        tog("World: walls + cars/peds", [] { return walls::enabled() || dynamic::enabled(); }, &on_world_toggle);
+        tog("Hit reactions: peds + cars", [] { return react::peds_on() || react::cars_on(); }, &react::menu_toggle);
+        tog("Hide hat / props while skating", &cloth::hide_enabled, &cloth::menu_toggle);
+        static const bool bail_row = bail::on();  // as before: the row exists only with ini bail_handoff=1
+        if (bail_row) tog("Bail: GTA ragdoll handoff", &bail::on, &bail::menu_toggle);
+    } else if (which == 1) {
+        tog("Legend window", &hud_overlay::window_allowed, &on_legend_window_toggle);
+        tog("Wall rays", &walls::rays, &on_walls_rays_toggle);
+        tog("Fine ground probes", [] { return g_fine_probes.load(); }, &on_fine_probes_toggle);
+        tog("Rails", &rails::enabled, &on_rails_toggle);
+        tog("Rails: scan nearby props", &rails::props_scan_enabled, &rails::menu_props_toggle);
+        tog("Cars / peds bodies", &dynamic::enabled, &on_dynamic_toggle);
+        tog("Ped body shapes", &dynamic::ped_parts_enabled, &on_ped_parts_toggle);
+        tog("Pose: skating pose", &pose::enabled, &on_pose_toggle);
+        tog("Bake: use baked cells", &bake::enabled, &on_bake_toggle);
+    } else {
+        tog("Perf profile (logged)", &perf::enabled, &on_perf_toggle);
+        tog("Runtime verbose log", [] { return g_rt_verbose.load(); }, &on_rt_verbose_toggle);
+        tog("Log panel", &log_panel::enabled, &log_panel::menu_toggle);
+        req("Status (logged)", kRStatus);
+        req("World stats (logged)", kRWorldStats);
+        req("Character report (logged)", kRCharReport);
+        act("Rails: log nearest 5", &rails::menu_log_nearest);
+        act("Rails: dump host world", &rails::menu_dump);
+        act("Board (spawn / delete)", &board::menu_action);
+        act("Delete all skate boards", &board::menu_delete_all);
+    }
+    return n;
+}
 }  // namespace pad_menu
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {

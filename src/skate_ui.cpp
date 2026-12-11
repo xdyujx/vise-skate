@@ -83,8 +83,7 @@ constexpr uint32_t kMenuCancel = joaat("INPUT_GAME_MENU_CANCEL");
 static_assert(kMenuUp == 0x911CB09Eu && kMenuDown == 0x4403F97Fu, "brain ui README hashes");
 static_assert(kMenuAccept == 0x43DBF61Fu && kMenuCancel == 0x308588E6u, "brain ui README hashes");
 
-constexpr uint16_t kXStart = 0x0010, kXBack = 0x0020, kXLShoulder = 0x0100;
-constexpr uint16_t kChord = kXBack | kXLShoulder;  // SK8V's MenuButton chord 0x0120
+constexpr uint16_t kXStart = 0x0010;
 
 // Labels lent to our rows while the list is open (list_menu_helpers.luau LABEL_POOL: rarely shown by the game).
 constexpr const char* kLabelPool[] = {"INTERACT_DEFUSE",  "INTERACT_THREATEN", "INTERACT_INTIMIDATE", "INTERACT_LOOT",
@@ -147,7 +146,6 @@ struct State {
     ULONGLONG opened_at = 0;
     bool refused_logged = false;
     bool open_req = false;  // 0.7.0: menu_request_toggle()
-    Direct direct_req = Direct::none;  // 2026-12-09 quickmenu: menu_request_direct()
     // park
     float park[3] = {-977.0f, 136.0f, 2.8f};
     float park_heading_deg = 0.0f;
@@ -581,10 +579,6 @@ bool menu_open() { return S().open; }
 
 void menu_request_toggle() { S().open_req = true; }
 
-// 2026-12-09 quickmenu
-void menu_request_direct(Direct d) { S().direct_req = d; }
-bool direct_pending() { return S().direct_req != Direct::none; }
-
 void menu_close(const char* why) {
     State& s = S();
     s.reopen_pending = false;  // 2026-12-09 board picker: a pending list switch is dropped too
@@ -615,34 +609,16 @@ Pick menu_tick(const SvPad& pad, bool can_open, bool skating) {
     State& s = S();
     const uint16_t b = pad.buttons, pb = s.prev_buttons;
     s.prev_buttons = b;
-    const bool req = s.open_req;  // 0.7.0: LB + d-pad left (plugin_entry.cpp) acts like the Back + LB edge
+    // 2026-12-11 menu-cleanup: plugin_entry.cpp detects the skate menu chord (LB + Back, LB + d-pad) and asks here
+    // only when the card can't be the menu (no overlay / pad_menu=0): this list is the fallback.
+    const bool chord_edge = s.open_req;
     s.open_req = false;
-    const bool chord_edge = ((b & kChord) == kChord && (pb & kChord) != kChord) || req;
     if (!s.open) {
         if (s.reopen_pending) {  // 2026-12-09 board picker: the list switch asked on the last tick (the player was
             s.reopen_pending = false;  // free then: can_open is only computed while a menu is up or on the chord)
             if (s.menu_on && !s.menu_dead) open_menu(skating, s.reopen, s.reopen_hl);
-            s.direct_req = Direct::none;
             return Pick::none;
         }
-        if (s.direct_req != Direct::none && !chord_edge) {  // 2026-12-09 quickmenu: a sub-list straight away
-            const Direct d = s.direct_req;
-            s.direct_req = Direct::none;
-            const char* what = d == Direct::boards ? "board groups" : "teleport locations";
-            if (!s.menu_on || s.menu_dead) {
-                logf("menu", VISE_LOG_INFO, "quick menu: %s refused (skate menu %s)", what,
-                     s.menu_dead ? "is off for this session" : "off (ini skate_menu=0)");
-            } else if (!can_open) {
-                logf("menu", VISE_LOG_INFO, "quick menu: %s not now (player not on foot / blocked)", what);
-            } else {
-                logf("menu", VISE_LOG_INFO, "quick menu: opening the %s", what);
-                hint_clear("menu opens");
-                if (d == Direct::boards) open_menu(skating, State::List::groups, std::max(board::model_group(board::model_selected()), 0));
-                else open_menu(skating, State::List::teleport, 0);
-            }
-            return Pick::none;
-        }
-        s.direct_req = Direct::none;
         if (!chord_edge) return Pick::none;
         if (!s.menu_on || s.menu_dead) {
             if (!s.refused_logged)
@@ -659,13 +635,12 @@ Pick menu_tick(const SvPad& pad, bool can_open, bool skating) {
         return Pick::none;
     }
     // open
-    s.direct_req = Direct::none;  // 2026-12-09 quickmenu: ignored while a list is up
     if (!can_open) {
         menu_close("player blocked (vehicle / dead / gone)");
         return Pick::none;
     }
     if (chord_edge) {
-        menu_close(req ? "LB + d-pad chord again" : "Back + LB again");  // 2026-12-09 cardstyle2: the side is an ini choice
+        menu_close("the chord again");
         return Pick::close;
     }
     if ((b & kXStart) && !(pb & kXStart)) {
