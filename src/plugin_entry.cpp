@@ -1405,7 +1405,7 @@ uint32_t drop_degenerate(std::vector<SvHostTri>& all, std::vector<uint8_t>& kind
 bool g_push_pending = false;
 ULONGLONG g_push_last_ms = 0;
 uint64_t g_push_hash = 0;
-int g_push_min_ms = 500;
+int g_push_min_ms = 3000;
 std::atomic<bool> g_view_on{false};  // "Show Skate collision" (0.8.5: the triangles live in collision_view.cpp)
 std::atomic<bool> g_gun_free{false};  // 2026-12-10 experiment: this aim leaves GTA's actions enabled (gun::set_aim)
 bool g_aim_only = false;  // 2026-12-09 dynobj: the view is up only for the Review page aim cursor (no triangles)
@@ -1443,8 +1443,13 @@ void push_host_world(const char* why) {
     Runtime& r = g->run;
     if (!r.live() || !r.set_host_world || !s.have) return;
     const ULONGLONG now_ms = GetTickCount64();
-    const bool urgent = std::strcmp(why, "safeguard respawn check") == 0 || std::strcmp(why, "sample") == 0 ||
-                        g->push_count == 0;
+    // 2026-12-10 (measured rides, brain skate/notes/2026-12-10-perf-measured-ride.md): every push is a full runtime
+    // rebuild; a 3 s throttle for all of them left new floor behind at speed (falls), so floor sources go at once and
+    // only the noisy ones (rails, walls, edges, ramps, object collision, deferred) wait push_min_ms
+    static constexpr const char* kFloor[] = {"safeguard respawn check", "sample", "world cache", "baked cells",
+                                             "baked layer", "fine", "bail remount check"};
+    bool urgent = g->push_count == 0;
+    for (const char* f : kFloor) urgent = urgent || std::strcmp(why, f) == 0;
     // 0.8.5 (PORT.md section 27): the collision view asks for one compose when it turns on (not throttled; the set is
     // only sent when it differs from the last push, as any push)
     const bool view_req = std::strcmp(why, "collision view") == 0;
@@ -5454,7 +5459,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         bake_tool::init(host, p->ini_path, skate_dir());  // 2026-12-08: + bake panel settings, marks.json
         bake::set_ground_lookup(&coarse_ground_at);
         wcache::init(host, p->ini_path, skate_dir());  // 2026-12-09 worldcache: logs its config, starts its reader
-        g_push_min_ms = static_cast<int>(GetPrivateProfileIntW(L"skate", L"push_min_ms", 500, p->ini_path.c_str()));
+        g_push_min_ms = static_cast<int>(GetPrivateProfileIntW(L"skate", L"push_min_ms", 3000, p->ini_path.c_str()));
         g_push_min_ms = std::clamp(g_push_min_ms, 0, 5000);
         cview::init(host, p->ini_path);                       // 0.8.5 (PORT.md section 27)
         bake_clean::init(host, p->ini_path, skate_dir());     // 0.8.5: logs its config
