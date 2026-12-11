@@ -50,7 +50,7 @@ another class is rebuilt), and writes <out>/names.tsv (key64, name) for the plug
 Run:
   python -I tools/gen/gen_skate_entity_bounds.py [--out DIR] [--wanted FILE] [--vehicles]
          [--names a,b,...] [--no-props] [--marked-only] [--budget 700] [--rail-min 0.6] [--force]
-Defaults: --out %LOCALAPPDATA%/CNF-Larp-Community/bin/plugins/skate/cache/bounds, --wanted <out>/wanted.txt (written
+Defaults: --out <VISE folder>/plugins/skate/cache/bounds (VISE_SKATE_BIN; unset: generated/world/bounds), --wanted <out>/wanted.txt (written
 by the plugin: models it met without a template), roadside props on (barriers / bollards / construction / cones; --no-props turns them off).
 --vehicles adds every base vehicle fragment (a name with no '_' in a vehicles_*.rpf).
 """
@@ -73,7 +73,7 @@ VICERPF = P.VICERPF
 GAME = P.GAME
 EXTRACT = os.path.join(ROOT, 'extracted')
 AN = os.path.join(ROOT, 'extracted', '_analysis', 'entity_bounds')
-DEFAULT_OUT = os.path.join(P.BIN, 'plugins', 'skate', 'cache',
+DEFAULT_OUT = os.path.join(P.BIN, 'plugins', 'skate', 'cache', 'bounds') if P.BIN else os.path.join(P.GEN, 'world',
                            'bounds')
 
 PROP_ARCHIVES = ('am_barriers.rpf', 'am_bollards.rpf', 'am_construction.rpf', 'am_benches.rpf',  # 2026-12-09: + benches

@@ -6,9 +6,9 @@ function Get-SkateConfig([string]$Repo, [string]$Path = '') {
     $cfg = @{}
     if (Test-Path $Path) { $cfg = & $Path }
     elseif ($explicit) { throw "Config file not found: $Path" }
+    if (-not $cfg.VisePath -and $cfg.LarpBin) { $cfg.VisePath = $cfg.LarpBin }  # configurations written before 2026-12-11
     $defaults = @{ CMake = 'cmake'; Generator = 'Visual Studio 18 2026'; Cargo = 'cargo'; Python = 'python';
-                   Vicerpf = 'vicerpf.exe'; LarpBin = "$env:LOCALAPPDATA\CNF-Larp-Community\bin";
-                   Launcher = "$env:LOCALAPPDATA\CNF-Larp-Community\series-s.cmd"; BackupDir = ''; GeneratedDir = '';
+                   Vicerpf = 'vicerpf.exe'; VisePath = ''; BackupDir = ''; GeneratedDir = '';
                    GameDir = ''; ViseDir = ''; SkateDataDir = '';
                    SkateDisc = ''; SkatePython = ''; SkateDonorDir = ''; SkateXma = ''; Stance = 'Regular' }
     foreach ($k in @($defaults.Keys)) {

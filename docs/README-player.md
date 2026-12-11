@@ -6,23 +6,25 @@ the games, on your PC.
 
 ## You need
 
-- GTA VI, Xbox Series build **1.0.2.1**, running on PC through **larp** with **VISE** installed
+- GTA VI, Xbox Series build **1.0.2.1**, running on PC through a runtime (larp, vodka, ...) with **VISE** installed
 - **Skate 3 for Xbox 360 as an ISO** (e.g. `Skate3.iso`, a dump of your own disc)
 - a controller, about 5 GB free disk space
 
 ## Install
 
 1. Double-click **Setup.cmd**.
-2. Check the GTA VI folder and the Skate 3 ISO (usually found for you), press **Next**.
+2. Check the GTA VI folder, the Skate 3 ISO and the **VISE folder** (the folder holding `vise_core.dll`, where your
+   runtime loads VISE; found while the game runs, else **Browse** to it), press **Next**. Close the game before
+   installing.
 3. On the **Downloads** page, get what is listed (**Download**, or **Open link** + **I have it...**), press **Install**.
 4. Wait for "All set" (15-25 minutes the first time).
 
 ## Play
 
-Start the game from larp, then hold **LB** for the skate card (or VISE Menu > Skate).
+Start the game from your runtime, then hold **LB** for the skate card (or VISE Menu > Skate).
 
-To change an option or reinstall, run Setup.cmd again (finished steps are kept). Settings: `vise-skate.ini` in larp's
-`bin\plugins\`. Logs: larp's `bin\vise.log`; the setup log is in `files\build\setup-logs\`.
+To change an option or reinstall, run Setup.cmd again (finished steps are kept). Settings: `vise-skate.ini` in
+`<VISE folder>\plugins\`. Logs: `<VISE folder>\vise.log`; the setup log is in `files\build\setup-logs\`.
 
 ## Licences
 

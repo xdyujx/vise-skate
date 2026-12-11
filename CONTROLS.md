@@ -239,7 +239,7 @@ switch between.
 ### label things in the world (and add them to the park editor)
 
 The world label editor is a separate free-camera tool (a VISE Luau script, `tools/luau/world_labels.luau`). Copy it
-into larp's `bin\scripts\` folder by hand; Setup doesn't install it. Labels are notes only: they don't change
+into `<VISE folder>\scripts\` by hand (the folder holding `vise_core.dll`); Setup doesn't install it. Labels are notes only: they don't change
 collision or skating. One use is to add real objects from the city (benches, barriers, ...) to the park editor's
 palette. *(Park picks: not yet tested in game.)*
 
@@ -252,8 +252,8 @@ palette. *(Park picks: not yet tested in game.)*
 | **A** | Label what you aim at (opens the label menu) |
 | Hold **B** | Leave |
 
-It is also in the Mods page (**F10** or **LB** + **RB**) > World Labels > Start / Stop Free Camera. Careful: F10 is
-also larp's settings key.
+It is also in the Mods page (**F10** or **LB** + **RB**) > World Labels > Start / Stop Free Camera. Careful: some
+runtimes (larp, vodka) also use F10 for their own menu.
 
 The label menu (**A**):
 
@@ -320,7 +320,7 @@ There is also an older list menu: **Back** + **LB** (Board, Teleport, Ramps, Mar
 
 ## Settings (vise-skate.ini)
 
-`vise-skate.ini` sits in larp's `bin\plugins\` folder. Changes take effect the next time the game starts. The ones
+`vise-skate.ini` sits in `<VISE folder>\plugins\` (the folder holding `vise_core.dll`). Changes take effect the next time the game starts. The ones
 worth changing:
 
 | Key | Default | What it does |

@@ -103,7 +103,7 @@ pub struct Pick {
     pub why: String,
 }
 
-/// The picks in world_labels.json (bin\scripts\.data) whose model key names.tsv (bin\plugins\skate\cache\bounds:
+/// The picks in world_labels.json (<VISE folder>\scripts\.data) whose model key names.tsv (<VISE folder>\plugins\skate\cache\bounds:
 /// key64<TAB>name) resolves, minus names in `taken`; and a line per skipped pick. Same rule as
 /// gen_skate_ramp_models.read_picks. shortcut: names.tsv only (no archive-wide key search), extend if picks go unnamed.
 pub fn read_picks(labels: &str, names_tsv: &str, taken: &[&str]) -> (Vec<Pick>, Vec<String>) {

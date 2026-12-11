@@ -2,7 +2,7 @@
 #
 # Two modes:
 #   Player (default; "Setup - Player.cmd"): for a release folder whose bin\ holds the prebuilt plugin. Welcome -> Your games (GTA VI
-#   folder, Skate 3 disc, larp folder; the rest under Advanced) -> Downloads -> Install (setup.ps1 -Mode Player: no
+#   folder, Skate 3 disc, VISE folder; the rest under Advanced) -> Downloads -> Install (setup.ps1 -Mode Player: no
 #   compilers) -> Done. Downloads (both modes, before the run): a card per external file the chosen options need
 #   (downloads.json: what, why, licence, links, pinned version); Download / Open link / "I have it..." stage it in
 #   downloads\ and check it (tools\setup-checks.ps1); Start stays blocked until every needed one is verified.
@@ -443,15 +443,15 @@ namespace VsSetup {
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <StackPanel>
             <TextBlock Style="{StaticResource H1}" FontSize="26" Text="Skate 3 in GTA VI, in three clicks"/>
-            <TextBlock Style="{StaticResource Body}" Margin="0,0,0,16" Text="Point the wizard at your games, press Install, grab a coffee. It converts what it needs from YOUR copies of GTA VI and Skate 3 on this PC, then installs the mod into larp. Nothing from the games is downloaded or shared."/>
+            <TextBlock Style="{StaticResource Body}" Margin="0,0,0,16" Text="Point the wizard at your games, press Install, grab a coffee. It converts what it needs from YOUR copies of GTA VI and Skate 3 on this PC, then installs the mod into your VISE folder. Nothing from the games is downloaded or shared."/>
           </StackPanel>
           <Grid Grid.Row="1">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <TextBlock Style="{StaticResource H2}" Text="You need"/>
-                <TextBlock Style="{StaticResource Body}" Text="&#x2022; GTA VI (Xbox Series 1.0.2.1 dump) running on larp"/>
-                <TextBlock Style="{StaticResource Body}" Text="&#x2022; VISE installed in larp"/>
+                <TextBlock Style="{StaticResource Body}" Text="&#x2022; GTA VI (Xbox Series 1.0.2.1 dump) running on a PC runtime (larp, vodka, ...)"/>
+                <TextBlock Style="{StaticResource Body}" Text="&#x2022; VISE installed in your runtime (larp, vodka, ...)"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; Skate 3 for Xbox 360 as an ISO (e.g. Skate3.iso, a dump of your own disc) or its extracted folder"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; A controller"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; About 5 GB free disk space"/>
@@ -463,7 +463,7 @@ namespace VsSetup {
                 <TextBlock Style="{StaticResource Body}" Text="1. Your folders are found automatically where possible."/>
                 <TextBlock Style="{StaticResource Body}" Text="2. Skate 3's physics, skater, HUD and sounds are converted."/>
                 <TextBlock Style="{StaticResource Body}" Text="3. The skateboard, ramps, card previews and the city's collision and grind rails are built from GTA VI."/>
-                <TextBlock Style="{StaticResource Body}" Text="4. Everything is installed into larp (the game is closed first if it runs; you are asked)."/>
+                <TextBlock Style="{StaticResource Body}" Text="4. Everything is installed into your VISE folder (close the game first)."/>
               </StackPanel>
             </Border>
             <Border Grid.Column="4" Style="{StaticResource Card}">
@@ -480,7 +480,7 @@ namespace VsSetup {
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <StackPanel>
             <TextBlock Style="{StaticResource H1}" Text="Developer setup: build everything from source"/>
-            <TextBlock Style="{StaticResource Body}" Margin="0,0,0,16" Text="This wizard checks your tools, rebuilds the game-derived files from YOUR copies of GTA VI and Skate 3, builds the plugin and can install it into larp. Nothing from the games is downloaded or shared: it all stays on this PC, in the repository's ignored generated\ folder and your Skate data folder."/>
+            <TextBlock Style="{StaticResource Body}" Margin="0,0,0,16" Text="This wizard checks your tools, rebuilds the game-derived files from YOUR copies of GTA VI and Skate 3, builds the plugin and can install it into your VISE folder. Nothing from the games is downloaded or shared: it all stays on this PC, in the repository's ignored generated\ folder and your Skate data folder."/>
           </StackPanel>
           <Grid Grid.Row="1">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -500,7 +500,7 @@ namespace VsSetup {
                 <TextBlock Style="{StaticResource H2}" Text="What you need"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; Your GTA VI Xbox Series 1.0.2.1 dump (exe + .rpf)"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; Skate 3 for Xbox 360 as an ISO (Skate3.iso, a dump of your own disc) or its extracted folder"/>
-                <TextBlock Style="{StaticResource Body}" Text="&#x2022; larp with VISE installed, and a VISE checkout"/>
+                <TextBlock Style="{StaticResource Body}" Text="&#x2022; a runtime with VISE installed, and a VISE checkout"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; vicerpf.exe, Python 3.12+, CMake 3.24+ with VS 2026 Build Tools, Rust (rustup)"/>
                 <TextBlock Style="{StaticResource Body}" Text="&#x2022; For Skate 3 data: a Python with numpy + Pillow (the pinned donor tools and SK8V source: the Downloads page)"/>
                 <TextBlock x:Name="WelcomeConfig" Style="{StaticResource Body}" Margin="0,12,0,0" Foreground="#FFA340"/>
@@ -564,12 +564,6 @@ namespace VsSetup {
                       <StackPanel>
                         <TextBlock Text="Goofy stance" FontWeight="SemiBold"/>
                         <TextBlock Style="{StaticResource Body}" Text="Right foot forward (off = regular). Written into the installed vise-skate.ini."/>
-                      </StackPanel>
-                    </CheckBox>
-                    <CheckBox x:Name="PlRestart" Style="{StaticResource Switch}">
-                      <StackPanel>
-                        <TextBlock Text="Close and restart the game without asking" FontWeight="SemiBold"/>
-                        <TextBlock Style="{StaticResource Body}" Text="Off = if the game is running, a dialog asks first."/>
                       </StackPanel>
                     </CheckBox>
                   </StackPanel>
@@ -644,12 +638,9 @@ namespace VsSetup {
                   <StackPanel>
                     <CheckBox x:Name="OptInstall" Style="{StaticResource Switch}">
                       <StackPanel>
-                        <TextBlock Text="Install into larp" FontWeight="SemiBold" FontSize="14"/>
-                        <TextBlock Style="{StaticResource Body}" Text="Copy the plugin, runtime, ini and data into larp's bin folder (replaced files are backed up). If the game is running, a dialog asks first."/>
+                        <TextBlock Text="Install into the VISE folder" FontWeight="SemiBold" FontSize="14"/>
+                        <TextBlock Style="{StaticResource Body}" Text="Copy the plugin, runtime, ini and data into your VISE folder (replaced files are backed up). Close the game first: while it runs, only a lone plugin update goes in."/>
                       </StackPanel>
-                    </CheckBox>
-                    <CheckBox x:Name="OptRestart" Style="{StaticResource Switch}" Margin="56,10,0,0">
-                      <TextBlock Style="{StaticResource Body}" Text="Close the game without asking and start it again afterwards (-ForceClose -Restart)"/>
                     </CheckBox>
                   </StackPanel>
                 </DockPanel>
@@ -735,7 +726,7 @@ namespace VsSetup {
             <Button x:Name="BtnOpenGenerated" Style="{StaticResource MiniBtn}" Margin="0,0,8,0" Content="Open generated\"/>
             <Button x:Name="BtnOpenBuild" Style="{StaticResource MiniBtn}" Margin="0,0,8,0" Content="Open build\Release"/>
             <Button x:Name="BtnOpenSkateData" Style="{StaticResource MiniBtn}" Margin="0,0,8,0" Content="Open the Skate data folder"/>
-            <Button x:Name="BtnOpenBin" Style="{StaticResource MiniBtn}" Margin="0,0,8,0" Content="Open larp's bin"/>
+            <Button x:Name="BtnOpenBin" Style="{StaticResource MiniBtn}" Margin="0,0,8,0" Content="Open the VISE folder"/>
             <Button x:Name="BtnOpenRepo" Style="{StaticResource MiniBtn}" Margin="0,0,8,0" Content="Open the repository"/>
           </WrapPanel>
         </Grid>
@@ -762,9 +753,9 @@ $Win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $X
 $Names = @('RootBorder', 'TitleBar', 'DemoBadge', 'BtnMin', 'BtnClose', 'Stepper', 'PageWelcome', 'PagePaths', 'PageOptions',
            'PageRun', 'PageDone', 'WelcomeConfig', 'WelcomeTable', 'BtnAutoAll', 'BtnRecheck', 'PathsSub', 'PathRows',
            'WelcomeBanner', 'WelcomeBannerText', 'WelcomePlayer', 'WelcomeDev', 'BtnModeSwitch', 'WelcomeModeNote', 'PathsTitle',
-           'PlayerNote', 'BtnAdvanced', 'AdvPanel', 'AdvRows', 'PlSkate', 'PlWorld', 'PlWorldSub', 'PlForce', 'PlGoofy', 'PlRestart',
+           'PlayerNote', 'BtnAdvanced', 'AdvPanel', 'AdvRows', 'PlSkate', 'PlWorld', 'PlWorldSub', 'PlForce', 'PlGoofy',
            'OptSkateData', 'OptSkateDataSub', 'OptSkateDataCost', 'OptGenerate', 'OptForce', 'OptWorldData', 'OptBuild',
-           'OptInstall', 'OptRestart', 'OptSummary', 'OptProblems', 'RunTitle', 'RunOverallInfo', 'RunOverallBar',
+           'OptInstall', 'OptSummary', 'OptProblems', 'RunTitle', 'RunOverallInfo', 'RunOverallBar',
            'RunStepTime', 'RunStepTitle', 'RunStepBar', 'RunStepInfo', 'RunOverallPct', 'StepScroll', 'StepList', 'LogPath',
            'BtnLogToggle', 'LogPane', 'LogBox', 'DoneIcon', 'DoneTitle', 'DoneSub', 'DoneTable', 'BtnOpenLog',
            'BtnOpenGenerated', 'BtnOpenBuild', 'BtnOpenSkateData', 'BtnOpenBin', 'BtnOpenRepo', 'BtnCancelRun', 'BtnRetry',
@@ -815,7 +806,7 @@ $S = @{
     ExtraKeys = [ordered]@{}; Run = $null; Steps = New-Object System.Collections.ArrayList; StepIndex = @{}
     Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'; LogFile = ''; LogWriter = $null
     RunState = 'idle'; Cancelled = $false; FailedStep = ''; LastFrom = ''; LastLine = ''; LogChars = 0; Shots = $null
-    Times = @{}; ConfigSavedNote = ''; Mode = 'Player'; Seq = @(0, 1, 5, 3, 4); LarpHidden = $false; StartProblem = ''; PlayerEstimate = ''
+    Times = @{}; ConfigSavedNote = ''; Mode = 'Player'; Seq = @(0, 1, 5, 3, 4); ViseHidden = $false; StartProblem = ''; PlayerEstimate = ''
     Dl = [ordered]@{}
 }
 # page index -> page; the order shown is $S.Seq (Downloads, 5, sits before Run)
@@ -827,8 +818,7 @@ $Settings = @(
     @{ Key = 'GameDir'; Label = 'GTA VI game dump'; Kind = 'folder'; Group = 'Your games'; Hint = 'folder holding game_scarlett_master.exe (1.0.2.1) and the .rpf archives; read only' },
     @{ Key = 'SkateDisc'; Label = 'Skate 3 ISO'; Kind = 'isofolder'; Group = 'Your games'; Hint = 'Skate3.iso: Skate 3 for Xbox 360, dumped from your own disc (or a folder with its extracted files)' },
     @{ Key = 'SkateDataDir'; Label = 'Skate 3 data output'; Kind = 'folder'; Group = 'Your games'; Hint = 'converted assets\ + audio\ (written by the Skate 3 data step; an SK8V conversion works too)' },
-    @{ Key = 'LarpBin'; Label = "larp's bin folder"; Kind = 'folder'; Group = 'Game install (larp + VISE)'; Hint = 'install target; VISE must be installed there' },
-    @{ Key = 'Launcher'; Label = 'Game launcher'; Kind = 'file'; Filter = 'Launchers (*.cmd;*.bat;*.exe)|*.cmd;*.bat;*.exe|All files|*.*'; Group = 'Game install (larp + VISE)'; Hint = 'used only to restart the game after an install' },
+    @{ Key = 'VisePath'; Label = 'VISE folder'; Kind = 'folder'; Group = 'Game runtime (VISE)'; Hint = 'the folder holding vise_core.dll and plugins\, where your runtime (larp, vodka, ...) loads VISE: the install target' },
     @{ Key = 'ViseDir'; Label = 'VISE checkout'; Kind = 'folder'; Group = 'Build tools'; Hint = 'its sdk\include holds vise.h' },
     @{ Key = 'Vicerpf'; Label = 'vicerpf.exe'; Kind = 'file'; Filter = 'vicerpf.exe|vicerpf.exe|Programs (*.exe)|*.exe'; Group = 'Build tools'; Hint = 'RPF9 archive tool (cargo build --release in its checkout)' },
     @{ Key = 'Python'; Label = 'Python 3.12+'; Kind = 'file'; Filter = 'python.exe|python.exe|Programs (*.exe)|*.exe'; Group = 'Build tools'; Hint = 'a real python.exe (not the Microsoft Store stub); stdlib only' },
@@ -841,7 +831,7 @@ $Settings = @(
     @{ Key = 'BackupDir'; Label = 'Backup folder'; Kind = 'folder'; Group = 'Advanced (optional)'; Hint = "replaced files and old logs; empty = <repo>\backups" },
     @{ Key = 'GeneratedDir'; Label = 'Generated folder'; Kind = 'folder'; Group = 'Advanced (optional)'; Hint = 'generator output; empty = <repo>\generated' }
 )
-$Findable = @('GameDir', 'Vicerpf', 'Python', 'CMake', 'Generator', 'Cargo', 'ViseDir', 'SkateDisc', 'SkateDataDir', 'LarpBin', 'Launcher', 'SkatePython')
+$Findable = @('GameDir', 'Vicerpf', 'Python', 'CMake', 'Generator', 'Cargo', 'ViseDir', 'SkateDisc', 'SkateDataDir', 'VisePath', 'SkatePython')
 
 # ---- configuration: read, write -------------------------------------------------------------------------------------
 function Read-RawConfig([string]$path) {
@@ -895,19 +885,19 @@ function Add-GroupHeader([string]$title, $panel) {
     $t.Margin = '4,12,0,8'
     [void]$panel.Children.Add($t)
 }
-# Player mode shows three rows (larp's folder only when it was not found), the rest under Advanced; Dev shows all.
-$PlayerMain = @('GameDir', 'SkateDisc', 'LarpBin')
-$PlayerAdv = @('SkateDataDir', 'Vicerpf', 'Python', 'Launcher', 'BackupDir', 'GeneratedDir')
+# Player mode shows three rows (the VISE folder only when it was not found), the rest under Advanced; Dev shows all.
+$PlayerMain = @('GameDir', 'SkateDisc', 'VisePath')
+$PlayerAdv = @('SkateDataDir', 'Vicerpf', 'Python', 'BackupDir', 'GeneratedDir')
 function Set-Layout {
     foreach ($r in $S.Rows.Values) { $p = $r.Root.Parent; if ($p) { [void]$p.Children.Remove($r.Root) } }
     $U.PathRows.Children.Clear(); $U.AdvRows.Children.Clear()
     if ($S.Mode -eq 'Player') {
-        foreach ($k in $PlayerMain) { if ($k -eq 'LarpBin' -and $S.LarpHidden) { continue }; [void]$U.PathRows.Children.Add($S.Rows[$k].Root) }
+        foreach ($k in $PlayerMain) { if ($k -eq 'VisePath' -and $S.ViseHidden) { continue }; [void]$U.PathRows.Children.Add($S.Rows[$k].Root) }
         Add-GroupHeader 'Folders and tools' $U.AdvRows
-        $adv = @($PlayerAdv); if ($S.LarpHidden) { $adv = @('LarpBin') + $adv }
+        $adv = @($PlayerAdv); if ($S.ViseHidden) { $adv = @('VisePath') + $adv }
         foreach ($k in $adv) { [void]$U.AdvRows.Children.Add($S.Rows[$k].Root) }
         $U.BtnAdvanced.Visibility = 'Visible'
-        $U.PlayerNote.Visibility = if ($S.LarpHidden) { 'Visible' } else { 'Collapsed' }
+        $U.PlayerNote.Visibility = if ($S.ViseHidden) { 'Visible' } else { 'Collapsed' }
         $U.PathsTitle.Text = 'Your games'
         $U.PathsSub.Text = 'Usually found for you. Fix anything marked red, then press Install. Everything else is under Advanced.'
         $U.BtnRecheck.Visibility = 'Collapsed'
@@ -1107,11 +1097,11 @@ function Receive-Jobs {
             if ($row.Pip) { $row.Pip.Visibility = if ($res.Text -match 'lacks numpy') { 'Visible' } else { 'Collapsed' } }
             $row.Status.Foreground = switch ($res.State) { 'ok' { $Brush.Ok } 'warn' { $Brush.Warn } 'fail' { $Brush.Fail } default { $Brush.Muted } }
             if ($S.Mode -eq 'Player') {
-                # larp found: tuck its row under Advanced and say so; not found: show it with the other two
-                if ($j.Key -eq 'LarpBin') {
+                # a VISE folder found: tuck its row under Advanced and say so; not found: show it with the other two
+                if ($j.Key -eq 'VisePath') {
                     $hide = $res.State -eq 'ok'
-                    if ($hide) { $U.PlayerNote.Text = "larp with VISE found: $($j.Value)  (change it under Advanced)" }
-                    if ($hide -ne [bool]$S.LarpHidden) { $S.LarpHidden = $hide; Set-Layout }
+                    if ($hide) { $U.PlayerNote.Text = "VISE folder found: $($j.Value)  (change it under Advanced)" }
+                    if ($hide -ne [bool]$S.ViseHidden) { $S.ViseHidden = $hide; Set-Layout }
                 }
                 if ($j.Key -eq 'SkateDisc' -and $res.State -eq 'ok' -and -not $S.Rows.SkateDataDir.Box.Text.Trim()) { Start-Find 'SkateDataDir' $false }
             }
@@ -1152,20 +1142,19 @@ function Get-PlanEstimate {
 }
 function Get-Required {
     if ($S.Mode -eq 'Player') {
-        $req = @('GameDir', 'Vicerpf', 'LarpBin')
+        $req = @('GameDir', 'Vicerpf', 'VisePath')
         if ($U.PlSkate.IsChecked) { $req += @('Python', 'SkateDisc', 'SkateDataDir', 'SkateDonorDir') }  # Python: the Skate 3 conversion only
         return $req
     }
     $req = @('GameDir', 'Vicerpf', 'Python', 'CMake', 'Cargo', 'ViseDir')
     if ($U.OptBuild.IsChecked) { $req += 'Generator' }
     if ($U.OptSkateData.IsChecked) { $req += @('SkateDisc', 'SkateDataDir', 'SkatePython', 'SkateDonorDir', 'SkateXma') }
-    if ($U.OptInstall.IsChecked) { $req += 'LarpBin' }
+    if ($U.OptInstall.IsChecked) { $req += 'VisePath' }
     $req
 }
 function Update-Options {
     $U.OptForce.IsEnabled = [bool]$U.OptGenerate.IsChecked
     $U.OptWorldData.IsEnabled = [bool]$U.OptGenerate.IsChecked
-    $U.OptRestart.IsEnabled = [bool]$U.OptInstall.IsChecked
     $bad = @(); $busy = @()
     foreach ($k in (Get-Required)) {
         $r = $S.Rows[$k]
@@ -1447,7 +1436,6 @@ function Start-SetupRun([string]$from = '') {
         if ($U.PlWorld.IsChecked) { $argv += '-WorldData' }
         if ($U.PlForce.IsChecked) { $argv += '-Force' }
         $argv += @('-Stance', $(if ($U.PlGoofy.IsChecked) { 'Goofy' } else { 'Regular' }))
-        if ($U.PlRestart.IsChecked) { $argv += @('-ForceClose', '-Restart') }
     } else {
         $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'setup.ps1'), '-Protocol', '-Mode', 'Dev')
         if ($Config) { $argv += @('-Config', $ConfigPath) }
@@ -1456,7 +1444,7 @@ function Start-SetupRun([string]$from = '') {
         if ($U.OptGenerate.IsChecked -and $U.OptForce.IsChecked) { $argv += '-Force' }
         if ($U.OptGenerate.IsChecked -and $U.OptWorldData.IsChecked) { $argv += '-WorldData' }
         if (-not $U.OptBuild.IsChecked) { $argv += '-SkipBuild' }
-        if ($U.OptInstall.IsChecked) { $argv += '-Install'; if ($U.OptRestart.IsChecked) { $argv += @('-ForceClose', '-Restart') } }
+        if ($U.OptInstall.IsChecked) { $argv += '-Install' }
     }
     if ($from) { $argv += @('-From', $from) }
     $psi = New-Object Diagnostics.ProcessStartInfo
@@ -1564,7 +1552,7 @@ function Build-DoneSummary {
     $el = if ($S.Run) { Format-Dur ((Get-Date) - $S.Run.T0).TotalSeconds } else { '' }
     switch ($S.RunState) {
         'done' { Set-Icon $U.DoneIcon 'ok'; $U.DoneTitle.Text = $(if ($Demo) { 'Demo finished: time to skate' } else { 'All set: time to skate' })
-                 $U.DoneSub.Text = $(if ($S.Mode -eq 'Player') { "Finished in $el. Start the game from larp; in game open VISE Menu > Skate, or hold LB for the skate card. Settings live in larp's bin\plugins\vise-skate.ini." }
+                 $U.DoneSub.Text = $(if ($S.Mode -eq 'Player') { "Finished in $el. Start the game from your runtime; in game open VISE Menu > Skate, or hold LB for the skate card. Settings live in your VISE folder's plugins\vise-skate.ini." }
                  elseif ($U.OptInstall.IsChecked -and -not $Demo) { "Finished in $el. Installed: start the game, then VISE Menu > Skate (or hold LB for the skate card)." } else { "Finished in $el. Install with install.ps1 (or tick Install and run again), then in game: VISE Menu > Skate." }) }
         'failed' { Set-Icon $U.DoneIcon 'fail'; $U.DoneTitle.Text = 'Setup stopped'; $U.DoneSub.Text = "$($S.Run.FinalMsg). Retry from the Run page after fixing it; the log has the details." }
         'cancelled' { Set-Icon $U.DoneIcon 'cancel'; $U.DoneTitle.Text = 'Cancelled'; $U.DoneSub.Text = 'Nothing else runs. Retry continues from the cancelled step.' }
@@ -1686,6 +1674,8 @@ $U.WelcomeConfig.Text = if (Test-Path -LiteralPath $ConfigPath) { "Your saved pa
 
 # Paths: rows from the configuration (or empty + auto-detect)
 $raw = Read-RawConfig $ConfigPath
+if (-not $raw.VisePath -and $raw.LarpBin) { $raw.VisePath = $raw.LarpBin }  # configurations written before 2026-12-11
+foreach ($k in 'LarpBin', 'Launcher') { $raw.Remove($k) }
 foreach ($k in $raw.Keys) { if (-not ($Settings | Where-Object { $_.Key -eq $k })) { $S.ExtraKeys[$k] = $raw[$k] } }
 foreach ($def in $Settings) {
     Add-SettingRow $def
@@ -1705,7 +1695,7 @@ foreach ($it in @(Get-VsDownloads $Repo)) {
 $sdd = $S.Rows.SkateDataDir.Box.Text
 $U.OptSkateData.IsChecked = [bool]$S.Rows.SkateDisc.Box.Text -and -not ($sdd -and (Test-Path -LiteralPath (Join-Path $sdd 'assets\private\stock\skater-collections.json')))
 $U.OptGenerate.IsChecked = $true; $U.OptBuild.IsChecked = $true
-foreach ($cb in @($U.OptSkateData, $U.OptGenerate, $U.OptForce, $U.OptWorldData, $U.OptBuild, $U.OptInstall, $U.OptRestart)) {
+foreach ($cb in @($U.OptSkateData, $U.OptGenerate, $U.OptForce, $U.OptWorldData, $U.OptBuild, $U.OptInstall)) {
     $cb.Add_Click({ param($sender, $e)
         if ($sender -eq $U.OptSkateData) { foreach ($k in 'SkateDisc', 'SkateDataDir', 'SkatePython') { $S.Rows[$k].DirtyAt = (Get-Date).AddSeconds(-1) } }
         Update-Options })
@@ -1716,7 +1706,7 @@ $U.PlSkate.IsChecked = -not ((-not $S.Rows.SkateDisc.Box.Text) -and $sdd -and (T
 $U.PlWorld.IsChecked = $true
 $U.PlGoofy.IsChecked = "$($raw.Stance)" -eq 'Goofy'
 $S.Loaded.Stance = if ($raw.ContainsKey('Stance')) { "$($raw.Stance)" } else { '' }
-foreach ($cb in @($U.PlSkate, $U.PlWorld, $U.PlForce, $U.PlGoofy, $U.PlRestart)) {
+foreach ($cb in @($U.PlSkate, $U.PlWorld, $U.PlForce, $U.PlGoofy)) {
     $cb.Add_Click({ param($sender, $e)
         if ($sender -eq $U.PlSkate) { foreach ($k in 'SkateDisc', 'SkateDataDir', 'SkateDonorDir') { $S.Rows[$k].DirtyAt = (Get-Date).AddSeconds(-1) } }
         Update-Options })
@@ -1743,7 +1733,7 @@ $U.BtnOpenLog.Add_Click({ if ($S.LogFile -and (Test-Path $S.LogFile)) { Start-Pr
 $U.BtnOpenGenerated.Add_Click({ Open-Path (Get-GenDir) })
 $U.BtnOpenBuild.Add_Click({ Open-Path (Join-Path $Repo 'build\Release') })
 $U.BtnOpenSkateData.Add_Click({ Open-Path $S.Rows.SkateDataDir.Box.Text.Trim() })
-$U.BtnOpenBin.Add_Click({ Open-Path $S.Rows.LarpBin.Box.Text.Trim() })
+$U.BtnOpenBin.Add_Click({ Open-Path $S.Rows.VisePath.Box.Text.Trim() })
 $U.BtnOpenRepo.Add_Click({ Open-Path $Repo })
 $Win.Add_Closing({ param($sender, $e)
     if ($S.RunState -eq 'running' -and -not $S.Shots) {

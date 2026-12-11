@@ -8,11 +8,14 @@ pedestrians as obstacles.
 
 ## Quick start (players)
 
-You need GTA VI (Xbox Series 1.0.2.1) on larp with [VISE](https://github.com/letilav0/VISE) installed, and Skate 3 for
-Xbox 360 as an ISO (`Skate3.iso`, a dump of your own disc).
+You need GTA VI (Xbox Series 1.0.2.1) on a PC runtime (larp, vodka, ...) with [VISE](https://github.com/letilav0/VISE)
+installed, and Skate 3 for Xbox 360 as an ISO (`Skate3.iso`, a dump of your own disc).
 
 1. Download the zip from the **[latest release](https://github.com/xdyujx/vise-skate/releases/latest)** and unzip it.
-2. Double-click **Setup.cmd** and follow the wizard (15-25 minutes the first time).
+2. Double-click **Setup.cmd** and follow the wizard (15-25 minutes the first time). It installs into your **VISE
+   folder**: the folder holding `vise_core.dll` and `plugins\`, where your runtime loads VISE. The wizard finds it while
+   the game runs (or for larp, in its usual place); otherwise press Browse and pick that folder. Close the game before
+   installing.
 3. Start the game and hold **LB** for the skate card.
 
 ### Controls
@@ -29,7 +32,7 @@ Everything below is for developers building from source.
 ---
 
 Version 0.12.1. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
-through the larp launcher, with VISE installed.
+through a runtime that loads VISE (larp, vodka, ...).
 
 - **Offline, single-player use only.** Nothing here touches online play.
 - **No game files in this repository**: no binaries, assets, dumps or data extracted from GTA VI or Skate 3. You must
@@ -44,7 +47,7 @@ How it works: [docs/port-overview.md](docs/port-overview.md).
 | What | Version / where | Used for |
 |---|---|---|
 | GTA VI game dump | Xbox Series **1.0.2.1** (`game_scarlett_master.exe`, image size 0x0B06D000, timestamp 1794606036) + its `.rpf` archives, your own copy | read (never written) by the generators |
-| larp launcher + VISE | VISE installed into larp's `bin` folder (tested with upstream 0f79f01, v0.3.2+) | loads the plugin; `vise-vfs` streams the board model |
+| a runtime + VISE | VISE installed into your runtime (larp, vodka, ...); its folder holding `vise_core.dll` is the install target (tested with upstream 0f79f01, v0.3.2+) | loads the plugin; `vise-vfs` streams the board model |
 | VISE checkout | [letilav0/VISE](https://github.com/letilav0/VISE) | SDK headers `sdk/include` (`vise.h`, `vise_game.hpp`) |
 | Skate 3 | Skate 3 for Xbox 360 as an ISO (e.g. `Skate3.iso`, a dump of your own disc) or its extracted folder, converted by `setup.ps1 -SkateData` into `SkateDataDir` (`assets\`, `audio\`; a folder converted earlier by SK8V's own setup works too) | the simulation, sounds, trick fonts (without it: layer mode) |
 | for `-SkateData` | the pinned donor engine tools and the skate-xma decoder source in `downloads\` (see "What gets downloaded"), a Python with numpy + Pillow (`SkatePython`) | converting Skate 3 |
@@ -70,10 +73,10 @@ install).
 
 - **Player setup** (the default): for the release zip, whose `bin\` holds the prebuilt plugin (`vise-skate.asi`,
   `SkateVRuntime.dll`, `xex_image.exe`, `skate-xma.exe`). Pick the GTA VI folder and your Skate 3 ISO (both
-  usually found for you; larp's folder is found in `%LOCALAPPDATA%\CNF-Larp-Community`), check the Downloads page,
+  usually found for you; the VISE folder is found while the game runs, or for a runtime with a known folder), check the Downloads page,
   press **Install**. No compilers (the generators are `bin\vise-skate-gen.exe`). Python is only for converting Skate 3: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python
   (~31 MB, downloaded on the Downloads page) is unpacked into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
-  stance (Regular/Goofy) and the restart option. In a source checkout without `bin\` the wizard says the binaries
+  and stance (Regular/Goofy). In a source checkout without `bin\` the wizard says the binaries
   must be built and offers the developer setup.
 - **Developer setup** (`Setup - Developer.cmd`, or the button on the first page): every path of `setup.config.ps1` with a
   live check, the options below (build, generators, Skate data, world data, install), then the same run.
@@ -124,7 +127,7 @@ running game (virtual pad, natives, state reads) and runs pass/fail scenarios: [
 ## Setup (manual)
 
 1. Copy `setup.config.example.ps1` to `setup.config.ps1` and set your paths (game dump, vicerpf, Python, CMake, VISE,
-   Skate 3 disc and data folder, larp's bin folder). Every value can also be given as an environment variable
+   Skate 3 disc and data folder, `VisePath`: your VISE folder, the one holding `vise_core.dll`). Every value can also be given as an environment variable
    `VISE_SKATE_<Name>` (e.g. `VISE_SKATE_GameDir`).
 2. Run `.\setup.ps1` in PowerShell from the repository folder. It:
    1. checks every dependency (paths, versions, the game build) and names each missing one;
@@ -141,19 +144,21 @@ running game (virtual pad, natives, state reads) and runs pass/fail scenarios: [
       | e | `gen_skate_park_rails.py` | `data/park_rails.bin`: skate park rails |
 
       Existing outputs are kept (`-Force` regenerates). The first run takes a few minutes. The `.bin` files are the
-      plugin's **runtime data files**: the plugin reads them at startup from `bin\plugins\skate\data\` (ini
+      plugin's **runtime data files**: the plugin reads them at startup from `<VISE folder>\plugins\skate\data\` (ini
       `data_dir`); nothing game-derived is compiled into `vise-skate.asi`, so a clean checkout builds without them.
       Missing or invalid files are logged (`[skate] data: ...`) and the plugin degrades: no thumbnails = the
       skateboard icon, no ramp models = the Ramps page says "Ramp models not generated: run Setup", no park rails =
       the park has no extra rails. The generators also write reference headers into `generated/include/` (used by
       the tests and offline tools only). Format: `tools/gen/skate_datafile.py`.
    4. configures and builds the plugin with CMake: `build\Release\vise-skate.asi`.
-3. Install with the game closed: `.\install.ps1` (or `.\setup.ps1 -Install`). It copies into larp's `bin` folder:
-   `plugins\vise-skate.asi` + `vise-skate.ini` (with `data_root` / `audio_cache` set from `SkateDataDir`),
-   `plugins\skate\SkateVRuntime.dll`, `plugins\skate\data\*.bin` (the runtime data files),
-   `mods\stream\vise_skate\*.zdr` and, after `-WorldData`, the world data. If the
-   game is running, a dialog asks whether to close it, install and restart it; `-ForceClose [-Restart]` does that
-   without asking. Replaced files are backed up first.
+3. Install with the game closed: `.\install.ps1` (or `.\setup.ps1 -Install`). It copies into your VISE folder
+   (`VisePath`; `-VisePath <dir>` for one run, `-WhatIf` to list source -> target only):
+   `plugins\vise-skate.asi`, `plugins\skate\SkateVRuntime.dll`, `plugins\skate\data\*.bin` (the runtime data files),
+   `mods\stream\vise_skate\*.zdr` and, after `-WorldData`, the world data. Your installed `plugins\vise-skate.ini` is
+   kept: only `data_root` / `audio_cache` (from `SkateDataDir`) and the stance bit are set in it (a first install
+   copies the repo's). The script never closes or starts the game: while it runs, only a lone changed
+   `vise-skate.asi` is copied (VISE hot-reloads it); anything else is refused until you close the game. Replaced files
+   are backed up first.
 
 **World collision: `.\setup.ps1 -WorldData` (recommended).** The world cache (`worldcache` tiles: the map's own
 static collision, decoded offline from the game's `.zbn` bounds into 64 m tiles) is the world collision source: the
@@ -226,7 +231,7 @@ In game: VISE Menu > Skate, or hold LB for the skate card. Settings are in `vise
 there; plugins are read at game start). Collision: `body_coll_skating=cars` (default) lets the skater's body hit
 only cars while riding (fixes catching in bowls and floor clipping at speed) and `body_coll_walking=1` the map on foot
 and in bails; the card's Debug page has one row each for Skater body, GTA ped and Board deck: A draws its collision
-shapes, X switches its skating collision (body: Off / Cars / On), B its walking collision. Logs: `bin\vise.log` (lines `[skate]`) and `bin\plugins\skate\skatev-runtime.log`.
+shapes, X switches its skating collision (body: Off / Cars / On), B its walking collision. Logs: `<VISE folder>\vise.log` (lines `[skate]`) and `<VISE folder>\plugins\skate\skatev-runtime.log`.
 
 ## Repository layout
 
@@ -242,7 +247,7 @@ shapes, X switches its skating collision (body: Off / Cars / On), B its walking 
 | `Setup - Player.cmd`, `Setup - Developer.cmd`, `setup-gui.ps1` | the setup wizard |
 | `downloads.json`, `downloads/` | pinned external files (`downloads/` not committed; the release pre-fills it) |
 | `tools/automesh`, `tools/card_render`, `tools/clearance`, `tools/mapapproach` | offline harnesses (not part of the build) |
-| `tools/debug-view/` | stutter debug view: open `index.html` in Chrome / Edge, follow `bin\` live or open the logs (`?selftest`; header of `app.js` explains the time axis) |
+| `tools/debug-view/` | stutter debug view: open `index.html` in Chrome / Edge, follow the VISE folder live or open the logs (`?selftest`; header of `app.js` explains the time axis) |
 | `setup.ps1`, `install.ps1`, `setup.config.example.ps1`, `tools/skate-config.ps1` | setup, install, configuration |
 | `generated/` | **not committed**: everything built from your game files |
 

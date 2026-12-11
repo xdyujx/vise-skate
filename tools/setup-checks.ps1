@@ -235,17 +235,30 @@ function Expand-VsPinned([string]$Repo, [string]$Upstream, [string]$Id, [bool]$F
     Set-Content -LiteralPath (Join-Path $dir '.sk8v-pin') -Value $it.commit -Encoding ASCII
     $dir
 }
-function Test-VsLarpBin([string]$Dir) {
-    if (-not $Dir) { throw 'LarpBin not set (larp''s bin folder: the install target)' }
-    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { throw "LarpBin '$Dir' not found" }
-    $warn = if (-not (Test-Path -LiteralPath (Join-Path $Dir 'vise_core.dll'))) { 'no vise_core.dll there: install VISE first' } else { '' }
-    $txt = if ($warn) { $Dir } else { "$Dir (VISE installed)" }
-    New-VsResult $Dir $txt $warn
+# The runtimes we know a fixed folder for: the only install-specific paths in this repo, used for auto-detection only.
+# Any other runtime (vodka, CIDI, Band Aid, ...): found while it runs (Get-VsViseFolders), else the user browses.
+function Get-VsKnownRuntimes {
+    @(@{ Name = 'larp (LarpCity / CNF)'; Vise = "$env:LOCALAPPDATA\CNF-Larp-Community\bin"; GameDirFile = "$env:LOCALAPPDATA\CNF-Larp-Community\game-dir.txt" })
 }
-function Test-VsLauncher([string]$Path) {
-    if (-not $Path) { return New-VsResult '' 'not set' 'empty: install cannot restart the game' }
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "launcher '$Path' not found (only needed to restart the game after an install)" }
-    New-VsResult $Path $Path
+# Every VISE folder (a folder holding vise_core.dll and plugins\) on this PC that we can find: those of running programs
+# (vise_core.dll beside their exe, whatever the runtime) first, then the known runtimes'.
+function Get-VsViseFolders {
+    $found = [ordered]@{}
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path })) {
+        $d = Split-Path $p.Path
+        if (-not $found.Contains($d) -and (Test-Path -LiteralPath (Join-Path $d 'vise_core.dll'))) { $found[$d] = "$($p.ProcessName) (running)" }
+    }
+    foreach ($r in Get-VsKnownRuntimes) { if (-not $found.Contains($r.Vise) -and (Test-Path -LiteralPath (Join-Path $r.Vise 'vise_core.dll'))) { $found[$r.Vise] = $r.Name } }
+    @($found.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'plugins') -PathType Container } | ForEach-Object { [pscustomobject]@{ Path = $_; Name = $found[$_] } })
+}
+function Test-VsVisePath([string]$Dir) {
+    if (-not $Dir) { throw 'VISE folder not set (the folder holding vise_core.dll, where your runtime loads VISE: the install target)' }
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { throw "VISE folder '$Dir' not found" }
+    if (-not (Test-Path -LiteralPath (Join-Path $Dir 'vise_core.dll'))) { throw "no vise_core.dll in '$Dir': choose the folder holding it (install VISE first)" }
+    if (-not (Test-Path -LiteralPath (Join-Path $Dir 'plugins') -PathType Container)) { throw "'$Dir' has no plugins\ folder (install VISE there first)" }
+    $others = @(Get-VsViseFolders | Where-Object { $_.Path -ne $Dir.TrimEnd('\') } | ForEach-Object { "$($_.Name): $($_.Path)" })
+    $txt = if ($others) { "$Dir (VISE installed; also found $($others -join '; '): Browse to pick another)" } else { "$Dir (VISE installed)" }
+    New-VsResult $Dir $txt
 }
 # BackupDir / GeneratedDir / SkateDonorDir-like optional folders: empty = the default; otherwise the folder or its
 # parent must exist (it is created).
@@ -307,8 +320,7 @@ function Test-VsSetting([string]$Name, [string]$Value, [hashtable]$All, [string]
             'SkatePython'  { if (-not $Value) { $py = if ($All.Python) { $All.Python } else { 'python' }; $x = Test-VsSkatePython $py; $x.Text = "empty = Python above: $($x.Text)"; $x } else { Test-VsSkatePython $Value } }
             'SkateDonorDir' { Test-VsDonor $Value (Get-VsSkatePins $Repo).Donor }
             'SkateXma'     { if (-not $Value -and (Test-Path (Join-Path $Repo 'bin\skate-xma.exe'))) { New-VsResult '' "prebuilt: $(Join-Path $Repo 'bin\skate-xma.exe')" } else { Test-VsSkateXma $Value (Get-VsSkatePins $Repo).Sk8v } }
-            'LarpBin'      { Test-VsLarpBin $Value }
-            'Launcher'     { Test-VsLauncher $Value }
+            'VisePath'     { Test-VsVisePath $Value }
             'BackupDir'    { Test-VsOptionalDir $Value (Join-Path $Repo 'backups') }
             'GeneratedDir' { Test-VsOptionalDir $Value (Join-Path $Repo 'generated') }
             default        { New-VsResult $Value $Value }
@@ -331,9 +343,7 @@ function Find-VsSetting([string]$Name, [hashtable]$All, [string]$Repo) {
     $firstFile = { param([string[]]$c) foreach ($x in $c) { if ($x -and (Test-Path -LiteralPath $x -PathType Leaf)) { return (Resolve-Path -LiteralPath $x).Path } } $null }
     switch ($Name) {
         'GameDir' {
-            # larp remembers the game folder it runs in game-dir.txt
-            $gd = "$env:LOCALAPPDATA\CNF-Larp-Community\game-dir.txt"
-            if (Test-Path -LiteralPath $gd) { $x = "$(Get-Content -LiteralPath $gd -TotalCount 1)".Trim(); if ($x -and (Test-Path -LiteralPath (Join-Path $x 'game_scarlett_master.exe'))) { return $x } }
+            foreach ($gd in @(Get-VsKnownRuntimes | ForEach-Object { $_.GameDirFile })) { if (Test-Path -LiteralPath $gd) { $x = "$(Get-Content -LiteralPath $gd -TotalCount 1)".Trim(); if ($x -and (Test-Path -LiteralPath (Join-Path $x 'game_scarlett_master.exe'))) { return $x } } }  # a runtime that remembers its game folder
             $c = @((Join-Path $root 'game'), (Join-Path $parent 'game'), (Join-Path $Repo '..\game'))
             foreach ($d in $drives) { $c += @("${d}GTA6\game", "${d}GTA6", "${d}Games\GTA6\game", "${d}Games\GTA6", "${d}GTA VI", "${d}Games\GTA VI") }
             foreach ($x in $c) { if (Test-Path -LiteralPath (Join-Path $x 'game_scarlett_master.exe')) { return (Resolve-Path -LiteralPath $x).Path } }
@@ -392,8 +402,7 @@ function Find-VsSetting([string]$Name, [hashtable]$All, [string]$Repo) {
             if ($disc) { $base = if (Test-Path -LiteralPath $disc -PathType Container) { Split-Path $disc } else { Split-Path $disc }; if ($base) { return (Join-Path $base 'skate-data') } }
             foreach ($x in @((Join-Path $parent 'Skate 3\skate-data'), (Join-Path $root 'Skate 3\skate-data'))) { if (Test-Path -LiteralPath $x) { return $x } }
         }
-        'LarpBin' { $x = "$env:LOCALAPPDATA\CNF-Larp-Community\bin"; if (Test-Path $x) { return $x } }
-        'Launcher' { $x = "$env:LOCALAPPDATA\CNF-Larp-Community\series-s.cmd"; if (Test-Path $x) { return $x } }
+        'VisePath' { return @(Get-VsViseFolders | Select-Object -First 1).Path }
     }
     $null
 }

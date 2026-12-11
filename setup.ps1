@@ -12,7 +12,7 @@
 #   .\setup.ps1 -Fetch              download the missing downloads\ files this run needs first (downloads.json; as the
 #                                   wizard's Downloads page does). Without it setup never downloads: a missing file
 #                                   fails its step with where to get it.
-#   .\setup.ps1 -Install [-ForceClose] [-Restart]   then install into larp's bin folder (install.ps1)
+#   .\setup.ps1 -Install            then install into your VISE folder (install.ps1; VisePath: the folder holding vise_core.dll)
 #   .\setup.ps1 -CheckOnly          only check the dependencies (with -SkateData: also the Skate data ones)
 #   .\setup.ps1 -SkipGenerate / -SkipBuild   (-SkipBuild skips the runtime and the plugin build)
 #   .\setup.ps1 -From <step>        skip the steps before <step> (ids: python, runtime, skatedata, census, gen-tool, gen-zdr,
@@ -67,7 +67,7 @@
 #   5. install (-Install): install.ps1 (copies the .asi, ini, runtime\target\release\SkateVRuntime.dll and generated data,
 #      generated\data\*.bin -> plugins\skate\data\)
 param(
-    [switch]$Force, [switch]$WorldData, [switch]$SkateData, [switch]$Install, [switch]$ForceClose, [switch]$Restart,
+    [switch]$Force, [switch]$WorldData, [switch]$SkateData, [switch]$Install,
     [switch]$CheckOnly, [switch]$SkipGenerate, [switch]$SkipBuild, [string]$Config = '', [string]$From = '',
     [switch]$Protocol, [ValidateSet('', 'Player', 'Dev')][string]$Mode = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '',
     # -PythonWorldData: the world-data steps ported to tools\vise-skate-gen (Rust, same output, minutes instead of tens
@@ -125,7 +125,7 @@ if (-not $CheckOnly -and $Player) {
                 @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = $WorldBoundsEst })
         }
     }
-    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into larp'; Est = 60 } }
+    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into the VISE folder'; Est = 60 } }
 } elseif (-not $CheckOnly) {
     if (-not $SkipBuild) { $plan += @{ Id = 'runtime'; Title = 'Build the Skate runtime (cargo)'; Est = 420 } }
     if ($SkateData) { $plan += @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 300 } }
@@ -148,7 +148,7 @@ if (-not $CheckOnly -and $Player) {
         }
     }
     if (-not $SkipBuild) { $plan += @{ Id = 'plugin'; Title = 'Build the plugin (CMake)'; Est = 120 } }
-    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into larp'; Est = 60 } }
+    if ($Install) { $plan += @{ Id = 'install'; Title = 'Install into the VISE folder'; Est = 60 } }
 }
 if ($From -and -not ($plan | Where-Object { $_.Id -eq $From })) {
     throw "-From '$From': no such step in this run (steps: $(($plan | ForEach-Object { $_.Id }) -join ', '))"
@@ -213,7 +213,7 @@ try {
         Test-Dep 'donor' { Test-VsDonor $C.SkateDonorDir $DonorPin }
         if (-not ($Player -and -not $C.SkateXma)) { Test-Dep 'skate-xma' { Test-VsSkateXma $C.SkateXma $Sk8vPin } }
     }
-    if ($Install) { Test-Dep 'larp bin' { Test-VsLarpBin $C.LarpBin } }
+    if ($Install) { Test-Dep 'VISE folder' { Test-VsVisePath $C.VisePath } }
     if ($problems) {
         Write-Host "`n$($problems.Count) dependency problem(s):" -ForegroundColor Red
         $problems | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
@@ -227,7 +227,7 @@ try {
     $env:VISE_SKATE_GAME = $C.GameDir
     $env:VISE_SKATE_VICERPF = $C.Vicerpf
     $env:VISE_SKATE_GENERATED = $Gen
-    $env:VISE_SKATE_BIN = $C.LarpBin
+    $env:VISE_SKATE_BIN = $C.VisePath
     $env:VISE_SKATE_PROGRESS = '1'
     $env:PYTHONUNBUFFERED = '1'
     $GenDir = Join-Path $Repo 'tools\gen'
@@ -438,8 +438,6 @@ try {
     # ---- 5. install -----------------------------------------------------------------------------------------------------
     if ($Install -and (Enter-Step 'install')) {
         $a = @{ Config = $Config }
-        if ($ForceClose) { $a.ForceClose = $true }
-        if ($Restart) { $a.Restart = $true }
         if ($Stance) { $a.Stance = $Stance }
         & (Join-Path $Repo 'install.ps1') @a *>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.InformationRecord]) { Write-Host "    $($_.MessageData)" } else { $_ | Out-String -Stream | Where-Object { $_ } | ForEach-Object { Write-Host "    $_" } } }
         End-VsStep done
