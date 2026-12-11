@@ -1906,6 +1906,8 @@ void hold_tick() {
 // controls.cpp; the camera (Skate 3's runtime camera, else a host chase camera, on by default) in camera.cpp.
 namespace gun {
 float face_aim(float board_hdg, float dt);  // 2026-12-10: root yaw offset toward the aim while aiming (radians)
+extern bool aiming;
+void set_aim(bool on, const char* why);
 }
 void suppress_controls(bool with_look) {
     (void)with_look;  // look (right stick) is always in the set now
@@ -1997,6 +1999,19 @@ void stop_skating(const char* why, bool put_away = false) {
         LOGI("stop (%s): sv_deactivate -> %u", why, ok);
     }
     g->skate = SkateState::off;
+    if (gun::aiming) {  // 2026-12-10 review H4 / D16: end the aim before the camera and the release
+        gun::set_aim(false, "skating stopped");
+        // while aiming only the entity matrix moved: one native placement at the last skater position (as skate_tick
+        // placed it), so physics / the collider are not left at the aim-start position when the ped is released
+        const vise::NativeHandle ped = player_ped();
+        const SvVec3& sp = g->out.skater_position;
+        const vise::Vec3 at{sp.x, sp.y, sp.z + g->cfg.ped_z_offset};
+        const float h = heading_rad(ped);
+        if (std::isfinite(at.x + at.y + at.z + h)) {
+            place_ped(ped, at);
+            set_heading(ped, h);
+        }
+    }
     {
         transition::Scope ts("stop.board");
         if (stow) board::on_put_away(why);  // 2026-12-09 lifecycle: hidden, kept (no ground drop)
