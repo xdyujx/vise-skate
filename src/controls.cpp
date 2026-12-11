@@ -65,62 +65,6 @@ State& S() {
     return s;
 }
 
-// ---- 0.7.0 pad binding probe ----
-constexpr uint64_t IS_CONTROL_PRESSED = 0x6A8DA5B50C5DE432ull;  // i32 group, u32 action hash -> b [vrf]
-constexpr size_t kActions = std::size(kActionTable);
-
-struct Probe {
-    bool on = false;
-    bool skating = false;
-    uint32_t budget = 600;
-    ULONGLONG until = 0;
-    int groups[2] = {0, 2};
-    int ngroups = 2;
-    size_t cursor = 0;               // over ngroups * kActions
-    std::vector<uint8_t> cur, last;  // pressed per (group, action) for this sweep / the last logged sweep
-    uint32_t raw = 0, raw_prev = 0;
-    bool pending = true;  // log the sweep that completes next (start, raw change)
-    uint32_t sweeps = 0, lines = 0, changes = 0;
-    uint64_t calls = 0;
-    ULONGLONG t0 = 0;
-};
-
-Probe& P() {
-    static Probe p;
-    return p;
-}
-
-// Digital view of the pad: 16 XInput buttons, then LT, RT, left stick L/R/U/D, right stick L/R/U/D.
-uint32_t raw_bits(const SvPad& pad) {
-    uint32_t b = pad.buttons;
-    if (pad.left_trigger > 128) b |= 1u << 16;
-    if (pad.right_trigger > 128) b |= 1u << 17;
-    constexpr int kDead = 16000;
-    if (pad.left_x < -kDead) b |= 1u << 18;
-    if (pad.left_x > kDead) b |= 1u << 19;
-    if (pad.left_y > kDead) b |= 1u << 20;
-    if (pad.left_y < -kDead) b |= 1u << 21;
-    if (pad.right_x < -kDead) b |= 1u << 22;
-    if (pad.right_x > kDead) b |= 1u << 23;
-    if (pad.right_y > kDead) b |= 1u << 24;
-    if (pad.right_y < -kDead) b |= 1u << 25;
-    return b;
-}
-
-std::string raw_text(uint32_t b) {
-    static const char* const kNames[26] = {"Up",  "Down",  "Left",  "Right", "Start",  "Back",  "L3",    "R3",    "LB",
-                                           "RB",  "?400",  "?800",  "A",     "B",      "X",     "Y",     "LT",    "RT",
-                                           "LS-left", "LS-right", "LS-up", "LS-down", "RS-left", "RS-right", "RS-up",
-                                           "RS-down"};
-    std::string s;
-    for (int i = 0; i < 26; ++i)
-        if (b & (1u << i)) {
-            if (!s.empty()) s += '+';
-            s += kNames[i];
-        }
-    return s.empty() ? "(nothing)" : s;
-}
-
 void logf(vise_log_level_t lvl, const char* fmt, ...) {
     State& s = S();
     if (!s.host) return;
@@ -248,10 +192,6 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     QueryPerformanceFrequency(&s.freq);
     s.enabled = ini_str(ini, L"suppress_controls", L"1") != "0";
     s.mode = ini_str(ini, L"controls_mode", L"all");
-    {
-        const long b = std::strtol(ini_str(ini, L"probe_budget", L"600").c_str(), nullptr, 10);
-        P().budget = static_cast<uint32_t>(std::clamp(b, 50L, 4000L));
-    }
     std::string keep_s = ini_str(ini, L"controls_keep", L"");
     if (keep_s.empty()) keep_s = kDefaultKeep;
     const std::vector<std::string> keep = split(keep_s);
@@ -403,106 +343,6 @@ void set_menu_passthrough(bool on) {
     for (bool f : s.menu_family) n += f ? 1u : 0u;
     logf(VISE_LOG_INFO, "menu passthrough %s: %zu INPUT_GAME_MENU_* / INPUT_FRONTEND_* entries in the set %s", on ? "ON" : "off",
          n, on ? "left enabled while the skate menu is open" : "suppressed again");
-}
-
-void probe_start(bool skating) {
-    Probe& p = P();
-    p.on = true;
-    p.skating = skating;
-    p.t0 = GetTickCount64();
-    p.until = p.t0 + 10000;
-    p.groups[0] = 0;
-    p.groups[1] = 2;
-    p.ngroups = 2;
-    p.cursor = 0;
-    p.cur.assign(2 * kActions, 0);
-    p.last.assign(2 * kActions, 0);
-    p.pending = true;
-    p.sweeps = p.lines = p.changes = 0;
-    p.calls = 0;
-    p.raw_prev = 0xFFFFFFFFu;  // the first tick counts as a change: logs the idle state
-    logf(VISE_LOG_INFO, "probe: 10 s, PAD::IS_CONTROL_PRESSED over %zu actions x groups 0 and 2, %u calls per tick "
-                        "(~%zu ticks a sweep). Hold each button (or chord) ~1 s, one at a time.%s",
-         kActions, p.budget, (2 * kActions + p.budget - 1) / p.budget,
-         skating ? " SKATING NOW: the suppressed actions read 0 (no IS_DISABLED_CONTROL_PRESSED in 1.0.2.1); run it on "
-                   "foot for the bindings." : " On foot: nothing is disabled by us.");
-}
-
-void probe_tick(const SvPad& pad) {
-    Probe& p = P();
-    State& s = S();
-    if (!p.on || !s.host) return;
-    const ULONGLONG now = GetTickCount64();
-    if (now >= p.until) {
-        p.on = false;
-        logf(VISE_LOG_INFO, "probe: done after %llu ms: %u full sweeps, %u raw changes, %u lines, %llu native calls; groups "
-                            "used: %s", now - p.t0, p.sweeps, p.changes, p.lines, static_cast<unsigned long long>(p.calls),
-             p.ngroups == 2 ? "0 and 2" : "0 only");
-        return;
-    }
-    const uint32_t raw = raw_bits(pad);
-    if (raw != p.raw_prev) {
-        if (p.raw_prev != 0xFFFFFFFFu) ++p.changes;
-        p.raw_prev = raw;
-        p.raw = raw;
-        p.pending = true;
-        p.cursor = 0;  // the whole sweep must postdate the change
-        std::fill(p.cur.begin(), p.cur.end(), uint8_t{0});
-    }
-    vise::Host h(s.host);
-    const size_t total = static_cast<size_t>(p.ngroups) * kActions;
-    for (uint32_t n = 0; n < p.budget && p.cursor < total; ++n, ++p.cursor) {
-        const int gi = static_cast<int>(p.cursor / kActions);
-        const size_t ai = p.cursor % kActions;
-        vise::NativeCall c;
-        c.push_i32(p.groups[gi]);
-        c.push_u32(kActionTable[ai].hash);
-        const vise_status_t st = h.invoke_native(IS_CONTROL_PRESSED, c);
-        ++p.calls;
-        if (st != VISE_OK) {
-            if (gi == 1) {
-                logf(VISE_LOG_WARN, "probe: IS_CONTROL_PRESSED(2, ...) -> %s: group 2 dropped", vise_status_name(st));
-                p.ngroups = 1;
-                break;
-            }
-            logf(VISE_LOG_WARN, "probe: IS_CONTROL_PRESSED(0, %s) -> %s: probe stopped", kActionTable[ai].name ?
-                 kActionTable[ai].name : hex(kActionTable[ai].hash).c_str(), vise_status_name(st));
-            p.on = false;
-            return;
-        }
-        p.cur[p.cursor] = c.return_bool(0) ? 1 : 0;
-    }
-    if (p.cursor < static_cast<size_t>(p.ngroups) * kActions) return;
-    // sweep complete
-    ++p.sweeps;
-    const bool changed = !std::equal(p.cur.begin(), p.cur.begin() + static_cast<std::ptrdiff_t>(p.ngroups * kActions),
-                                     p.last.begin());
-    if ((p.pending || changed) && p.lines < 300) {
-        ++p.lines;
-        std::string out;
-        for (int gi = 0; gi < p.ngroups; ++gi) {
-            std::string gs;
-            size_t cnt = 0;
-            for (size_t ai = 0; ai < kActions; ++ai) {
-                if (!p.cur[static_cast<size_t>(gi) * kActions + ai]) continue;
-                ++cnt;
-                if (gs.size() < 900) {
-                    if (!gs.empty()) gs += ' ';
-                    gs += kActionTable[ai].name ? kActionTable[ai].name : hex(kActionTable[ai].hash);
-                }
-            }
-            char head[32];
-            std::snprintf(head, sizeof(head), "%sg%d (%zu): ", gi ? " | " : "", p.groups[gi], cnt);
-            out += head;
-            out += cnt ? gs : "-";
-        }
-        logf(VISE_LOG_INFO, "probe: raw %s -> %s%s", raw_text(p.raw).c_str(), out.c_str(),
-             p.pending ? "" : " (actions changed without a raw change)");
-    }
-    p.pending = false;
-    std::copy(p.cur.begin(), p.cur.end(), p.last.begin());
-    p.cursor = 0;
-    std::fill(p.cur.begin(), p.cur.end(), uint8_t{0});
 }
 
 }  // namespace controls

@@ -39,13 +39,4 @@ void set_menu_passthrough(bool on);
 // GTA's reticle) left enabled. Tick only.
 void set_look_passthrough(bool on);
 
-// 0.7.0 (2026-12-08) GTA pad binding probe (VISE Menu "Probe GTA pad bindings (10 s)"). For 10 s, sweeps
-// PAD::IS_CONTROL_PRESSED(group, hash) over the whole action table for control groups 0 and 2 (group 2 dropped if its
-// calls fail), ini probe_budget calls per tick (default 600: ~3 ticks a sweep). A raw pad change (buttons, triggers,
-// stick directions) restarts the sweep; when it completes the pressed actions are logged:
-// "[skate] controls: probe: raw LB+Right -> g0: INPUT_... | g2: ...". 1.0.2.1 has no IS_DISABLED_CONTROL_PRESSED, so
-// actions we suppress while skating read 0 (run it on foot). Tick only.
-void probe_start(bool skating);
-void probe_tick(const SvPad& pad);
-
 }  // namespace controls

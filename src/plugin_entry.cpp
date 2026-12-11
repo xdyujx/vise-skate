@@ -190,9 +190,6 @@ constexpr uint32_t joaat(const char* s) noexcept {
 }
 static_assert(joaat("INPUT_ENTER") == 0xCEFD9220u, "control hashes are joaat of INPUT_* names");
 static_assert(joaat("DEFAULT_SCRIPTED_CAMERA") == kCamDefaultScripted, "camera hash");
-constexpr uint32_t kInputJump = joaat("INPUT_JUMP");
-constexpr uint32_t kInputSprint = joaat("INPUT_SPRINT");
-constexpr uint32_t kInputMoveLR = joaat("INPUT_MOVE_LR");
 constexpr uint32_t kInputLookLR = joaat("INPUT_LOOK_LR");
 constexpr uint32_t kInputLookUD = joaat("INPUT_LOOK_UD");
 
@@ -453,28 +450,25 @@ struct MenuExtV1 {
                                                menu_handle_t*);
     vise_status_t(VISE_CALL* unregister_item)(menu_handle_t);
     vise_status_t(VISE_CALL* set_toggle_state)(menu_handle_t, int32_t);
-    // 2026-12-11 menu-cleanup: our old minor-1 slot here (set_item_text) is gone: upstream VISE (v0.4.0, c97f57c) uses
-    // that slot for is_menu_open, so the live labels never updated. ABI 1.0 is all this plugin needs.
+    // ABI 1.1 (upstream v0.4.0): 1 while VISE Menu is open. Only present when ext->size covers it.
+    int32_t(VISE_CALL* is_menu_open)(void);
 };
+constexpr size_t kMenuExtV10Size = offsetof(MenuExtV1, is_menu_open);
 using GetMenuExtFn = const MenuExtV1*(VISE_CALL*)(void);
 constexpr const char* kPageId = "vise_skate";
 
 enum Req : uint32_t {
     kRStatus = 1u << 0,
-    kRSample = 1u << 1,
-    kRPadReadout = 1u << 2,
     kRHold = 1u << 3,
     kRRelease = 1u << 4,
     kRStart = 1u << 5,
     kRStop = 1u << 6,
-    kRSuppressTest = 1u << 7,
     kRSkelProbe = 1u << 8,
     kRPoseTest = 1u << 9,
     kRWatch = 1u << 10,
     kRPoseHookTest = 1u << 11,
     kRWorldStats = 1u << 12,
     kRPark = 1u << 13,  // 0.5.0: Teleport: skate park
-    kRProbe = 1u << 14,  // 0.7.0: GTA pad binding probe
     kRCharReport = 1u << 15,  // 0.7.1: Character report (logged)
     kRBake = 1u << 16,        // 0.8.0: Bake this area
     kRBakeClear = 1u << 17,   // 0.8.0: Clear baked cells here
@@ -802,8 +796,6 @@ struct Plugin {
     SvOutput out{};
     int32_t cam = 0;
     bool cam_on = false;
-    ULONGLONG pad_readout_until = 0, pad_readout_next = 0;
-    ULONGLONG suppress_until = 0, suppress_next_log = 0;
     LARGE_INTEGER qpc_freq{}, qpc_last{};
     float last_frame_dt = 0, last_wall_dt = 0;
     uint64_t ticks = 0;
@@ -921,13 +913,6 @@ void disable_control(uint32_t action) {
     c.push_u32(action);
     c.push_bool(true);
     nat(nh::DISABLE_CONTROL_ACTION, c, "DISABLE_CONTROL_ACTION");
-}
-
-bool control_pressed(uint32_t action) {
-    vise::NativeCall c;
-    c.push_i32(kPad0);
-    c.push_u32(action);
-    return nat(nh::IS_CONTROL_PRESSED, c, "IS_CONTROL_PRESSED") && c.return_bool(0);
 }
 
 // 2026-12-09 vanishing cars: fixed by ini place_bools=0,0,0 (the 2nd bool ran GTA's teleport overlap clear; brain
@@ -3204,32 +3189,6 @@ void skate_tick(const SvPad& pad, float dt) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// 2. pad readout, 4. suppression test
-// ---------------------------------------------------------------------------------------------------------------
-
-void pad_readout_tick(const SvPad& p) {
-    const ULONGLONG now = GetTickCount64();
-    if (now >= g->pad_readout_until || now < g->pad_readout_next) return;
-    g->pad_readout_next = now + 1000;
-    LOGI("pad %s%s%s: connected=%u packet=%u buttons=%04X LT=%u RT=%u L=(%d, %d) R=(%d, %d) | dt frame %.4f wall %.4f",
-         g->pad.source, g->pad.gp_name.empty() ? "" : " ", g->pad.gp_name.c_str(), p.connected, p.packet, p.buttons,
-         p.left_trigger, p.right_trigger, p.left_x, p.left_y, p.right_x, p.right_y, g->last_frame_dt, g->last_wall_dt);
-}
-
-void suppress_test_tick(const SvPad& p) {
-    const ULONGLONG now = GetTickCount64();
-    if (now >= g->suppress_until) return;
-    suppress_controls(false);
-    if (now < g->suppress_next_log) return;
-    g->suppress_next_log = now + 1000;
-    // Read back: the raw pad says A / LS is down, the game's control says it is not (disabled).
-    LOGI("suppress test: pad A=%d L=(%d, %d) | IS_CONTROL_PRESSED jump=%d sprint=%d move_lr=%d (0 while disabled)",
-         (p.buttons & kXA) ? 1 : 0, p.left_x, p.left_y, control_pressed(kInputJump) ? 1 : 0,
-         control_pressed(kInputSprint) ? 1 : 0, control_pressed(kInputMoveLR) ? 1 : 0);
-    if (now + 1000 >= g->suppress_until) LOGI("suppress test: ends");
-}
-
-// ---------------------------------------------------------------------------------------------------------------
 // 8. body pose, stage A: skeleton probe + one-bone write test (skeleton.cpp holds the engine / memory side)
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -3743,14 +3702,13 @@ std::string status_line() {
         std::snprintf(rs, sizeof(rs), "runtime %s", status_name(o.status));
     }
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "%s | pad %s%s | ground %s%u tris | %s%s", rs, g->pad.source,
+    std::snprintf(buf, sizeof(buf), "%s | pad %s%s | ground %s%u tris | %s", rs, g->pad.source,
                   g->pad.last.connected ? "" : " (none)",
                   g->smp.st == SampleState::probing ? "sampling... " : "", g->smp.last_tris,
                   g->skate == SkateState::active ? "SKATING"
                   : g->skate == SkateState::activating ? "activating"
                   : g->hold.held ? "HELD"
-                                 : "free",
-                  g->suppress_until > GetTickCount64() ? " | controls off" : "");
+                                 : "free");
     return buf;
 }
 
@@ -4730,7 +4688,9 @@ void try_attach_menu() {
     auto get = reinterpret_cast<GetMenuExtFn>(GetProcAddress(m, "vise_menu_get_ext_v1"));
     if (!get) return;
     const MenuExtV1* ext = get();
-    if (!ext || ext->size < sizeof(MenuExtV1) || ext->abi_major != 1) return;
+    if (!ext || ext->size < kMenuExtV10Size || ext->abi_major != 1) return;
+    // review M2: the card ignores the pad while VISE Menu is open; without is_menu_open (ABI 1.0) the row is left out
+    const bool has_open = ext->size >= sizeof(MenuExtV1) && ext->is_menu_open;
     if (ext->register_submenu(kPageId, "Skate",
                               "Skate 3 skating. Everything else is in the skate menu: LB + Back on the pad (Board, "
                               "Teleport, Ramps, Park editor, Free camera, Settings, Rails editor, Debug). Log: [skate].",
@@ -4746,18 +4706,20 @@ void try_attach_menu() {
                              : "Starts skating where you stand (also: LB + d-pad right).", kRStart},
         {"Stop skating", sl ? "Stops skating (also: LB + d-pad left while riding), restores the camera and player."
                             : "Stops skating (also: LB + d-pad right while riding), restores the camera and player.", kRStop},
-        {"Open skate menu", "Opens / closes the skate menu (also: LB + Back). Close VISE Menu to use it.", kRMenu},
+        {"Open skate menu", "Opens / closes the skate menu (also: LB + Back). It takes the pad once VISE Menu is closed.", kRMenu},
         {"Status (logged)", "Logs the full status ([skate] in the log).", kRStatus},
     };
     for (const auto& row : rows) {
         menu_handle_t h = 0;
+        if (row.r == kRMenu && !has_open) continue;
         if (p.item_count < static_cast<int>(std::size(p.items)) &&
             ext->register_action(kPageId, row.label, row.desc, &on_action,
                                  reinterpret_cast<void*>(static_cast<uintptr_t>(row.r)), &h) == VISE_OK)
             p.items[p.item_count++] = h;
     }
     p.menu = ext;
-    LOGI("VISE Menu page 'Skate' mounted (%d rows: start, stop, open skate menu, status)", p.item_count);
+    LOGI("VISE Menu page 'Skate' mounted (%d rows: start, stop, %sstatus)", p.item_count,
+         has_open ? "open skate menu, " : "[no 'Open skate menu': vise-menu ext ABI 1.0, no is_menu_open] ");
 }
 
 void detach_menu() noexcept {
@@ -5006,6 +4968,15 @@ void tick_body() {
     {
         pad_menu::TickIn pin;
         pin.buttons = pad.buttons;
+        {  // review M2: VISE Menu reads the same d-pad / A / B: the card ignores the pad while it is open and until
+           // every button is released after it closed (the B that closed VISE Menu must not close the card)
+            static bool vm_block = false;
+            const MenuExtV1* m = p.menu;
+            const bool vm_open = m && m->size >= sizeof(MenuExtV1) && m->is_menu_open &&
+                                 GetModuleHandleW(L"vise-menu.asi") && m->is_menu_open() != 0;
+            vm_block = vm_open || (vm_block && pad.buttons != 0);
+            if (vm_block) pin.buttons = 0;
+        }
         pin.riding = p.skate == SkateState::active && p.run.live();
         pin.list_menu_open = skate_ui::menu_open() || skate_ui::pad_blocked(pad);
         pin.view_on = g_view_on.load();
@@ -5039,7 +5010,12 @@ void tick_body() {
                 in.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
                 return SendInput(1, &in, sizeof(in));
             };
-            if (pm.host == pad_menu::Host::free_cam && !f8_up_at) {
+            DWORD fg_pid = 0;
+            if (pm.host == pad_menu::Host::free_cam && !f8_up_at &&
+                (GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid), fg_pid != GetCurrentProcessId())) {
+                // review M1: SendInput goes to whatever window has focus; only press F8 while the game has it
+                LOGW("free camera: skipped, the game window is not in the foreground (F8 not sent)");
+            } else if (pm.host == pad_menu::Host::free_cam && !f8_up_at) {
                 const UINT sent = f8(false);
                 f8_up_at = now + 100;
                 LOGI("free camera: F8 pressed for the World Labels script (SendInput -> %u; the script logs "
@@ -5114,23 +5090,7 @@ void tick_body() {
         gun::beat_tick(qi.riding);  // 2026-12-10 review H1: tick/frame beat probe (before gun::tick)
         gun::tick(pad, run_pad, qi.riding && !qi.menu_open, qi.on_board);  // 2026-12-10 (user): gun mode
     }
-    if (r & kRProbe) controls::probe_start(p.skate != SkateState::off);  // 0.7.0
     if (r & kRStatus) log_status();
-    if (r & kRSample) {
-        if (p.smp.st == SampleState::probing) LOGI("sample: a pass is running (g%u)", p.smp.generation);
-        else sample_begin("menu");
-    }
-    if (r & kRPadReadout) {
-        p.pad_readout_until = now + 10000;
-        p.pad_readout_next = 0;
-        LOGI("pad readout for 10 s (source %s, SDL3.dll %s, XInput %s)", p.pad.source,
-             GetModuleHandleW(L"SDL3.dll") ? "loaded" : "not loaded", p.pad.xget ? "yes" : "no");
-    }
-    if (r & kRSuppressTest) {
-        p.suppress_until = now + 10000;
-        p.suppress_next_log = 0;
-        LOGI("suppress test: %zu controls disabled for 10 s (pad 0)", p.cfg.controls.size());
-    }
     if (r & kRHold) {
         if (p.skate != SkateState::off) LOGW("hold: skating, ignored");
         else hold_player(false);
@@ -5372,9 +5332,6 @@ void tick_body() {
         trick_hud::tick(riding, riding && audio_out::game_paused());
     }
     view_tick(player_ped());  // 0.8.0 collision view (timed as kView)
-    controls::probe_tick(pad);  // 0.7.0
-    pad_readout_tick(pad);
-    suppress_test_tick(pad);
     perf::tick_end();
     const bool riding = p.skate == SkateState::active && p.run.live();
     perf::Window w;

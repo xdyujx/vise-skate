@@ -171,18 +171,13 @@ struct State {
     uint64_t max_samples = 300000;
     // menu state (atomics; the tick acts)
     std::atomic<int> detail{bake::kMedium}, size_i{2}, radius_i{3};
-    // 0.8.2 radio pages: toggle handles, what each shows, presses (for the log)
-    uint64_t radio_items[16] = {};
-    int8_t radio_shown[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-    SetToggleFn set_toggle = nullptr;
+    // 0.8.2 radio rows: presses (for the log)
     std::atomic<uint32_t> radio_resync{0}, radio_presses{0};
     std::atomic<int> last_radio{-1};
     std::atomic<bool> aim_on{false};
     std::atomic<uint32_t> req{0};
     int shown_detail = -1, shown_size = -1, shown_radius = -1;
     int logged_detail = -1, logged_size = -1, logged_radius = -1;
-    uint64_t items[kRowCount] = {};
-    SetItemTextFn set_text = nullptr;
     // aim
     Aim aim;
     ULONGLONG next_aim = 0, next_aim_log = 0;
@@ -1288,15 +1283,6 @@ void relabel() {
                                          bake::radius());
     }
     g.logged_detail = d, g.logged_size = si, g.logged_radius = ri;
-    if (!g.set_toggle) return;
-    const uint32_t resync = g.radio_resync.exchange(0);
-    for (int i = 0; i < radio_count(); ++i) {
-        const RadioInfo r = radio(i);
-        const int8_t want = r.on ? 1 : 0;
-        if (!g.radio_items[i]) continue;
-        if (want == g.radio_shown[i] && !(resync & (1u << r.group))) continue;
-        if (g.set_toggle(g.radio_items[i], want) == VISE_OK) g.radio_shown[i] = want;
-    }
 }
 
 void now_str(char* out, size_t n) {
@@ -1583,12 +1569,6 @@ void VISE_CALL menu_toggle(void* user, int32_t on) {
     if (static_cast<int>(reinterpret_cast<uintptr_t>(user)) + kFirstRow == kRowAim) g.aim_on.store(on != 0);
 }
 
-void set_row_item(int i, uint64_t item, SetItemTextFn fn) {
-    if (i < 0 || i + kFirstRow >= kRowCount) return;
-    g.items[i + kFirstRow] = item;
-    g.set_text = fn;
-}
-
 // ---- 0.8.2 radio pages ----
 namespace {
 constexpr int kNDetail = 3;
@@ -1642,13 +1622,6 @@ void VISE_CALL menu_radio(void* user, int32_t on) {  // menu callback: atomics o
         grp = i < kNDetail ? 0 : i < kNDetail + kNSizes ? 1 : 2;  // the on row switched off: put it back
     }
     g.radio_resync.fetch_or(1u << grp);
-}
-
-void set_radio_item(int i, uint64_t item, SetToggleFn fn) {
-    if (i < 0 || i >= radio_count() || i >= 16) return;
-    g.radio_items[i] = item;
-    g.radio_shown[i] = radio(i).on ? 1 : 0;
-    g.set_toggle = fn;
 }
 
 bool aim_point(const vise::NativeHandle& ped, float hit[3], float normal[3], float fw[3]) {

@@ -3,16 +3,12 @@
 //
 // While RIDING (skate state ACTIVE) and LB is held, the face buttons are quick slots, fired on their press edge (only
 // when LB was already down the tick before; a face button held before LB never fires). A pressed slot button is
-// masked from the Skate runtime until it is released, even if LB goes up first. Y = next page; the page goes back to
-// page 1 when LB is released (ini quick_page_reset=1), so LB + A is always the speed boost without looking.
+// masked from the Skate runtime until it is released, even if LB goes up first. Y is left to Skate.
 //
-//   page 1 "Ride":  A = speed boost, X = jump boost
-//   page 2 "Tools": A = board picker, X = teleport list
-//   B = free on both pages (masked, no action) for later slots.
+//   one page "Ride": A = speed boost, X = jump boost, B = gun, L3 = camera, R3 = stance
 //
-// Pages and slots are a table in quickmenu.cpp (kPages): to add a slot, add an Action, a table entry and (for host
-// actions) a case in plugin_entry.cpp's quick-menu switch. LB alone still reaches Skate (marker modifier); the d-pad
-// chords (marker / menu / stop) are unchanged and live on every page.
+// Slots are a table in quickmenu.cpp (kPages): to add a slot, add an Action and a table entry. LB alone still reaches
+// Skate (marker modifier); the d-pad chords (marker / menu / stop) are unchanged.
 //
 // Boosts (sv_add_velocity: optional export of the SK8V `boost` branch runtime, 2026-12-09, overlay patch 0050; older
 // runtimes lack it and the fallbacks below are used):
@@ -44,18 +40,14 @@
 
 namespace quickmenu {
 
-// Slot actions. Boosts run inside quickmenu; the others come back in TickOut::host for plugin_entry to run.
+// Slot actions (all run inside quickmenu or set an atomic plugin_entry reads).
 enum class Action : uint8_t {
     none,
-    next_page,
     speed_boost,
     jump_boost,
-    open_boards,    // host: skate_ui::menu_request_direct(boards)
-    open_teleport,  // host: skate_ui::menu_request_direct(teleport)
-    camera,         // 2026-12-10 (user): LB + L3 toggles Skate 3's camera Low / High (camera::g_type)
+    camera,        // 2026-12-10 (user): LB + L3 toggles Skate 3's camera Low / High (camera::g_type)
     stance,         // 2026-12-10 (user): LB + R3 toggles regular / goofy (camera::g_goofy)
     gun,            // 2026-12-10 (user): LB + B toggles gun mode (camera::g_gun; RB aim, RB + RT fire)
-    // (later slots: e.g. a ramps list, "Mark for rail review": add here, in kPages and in plugin_entry's switch)
 };
 
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);

@@ -27,9 +27,6 @@
 
 namespace board {
 
-// vise-menu ext set_item_text (minor 1); nullptr when the menu has no live text.
-using SetItemTextFn = vise_status_t(VISE_CALL*)(uint64_t item, const char* label, const char* description);
-
 // Plugin entry (not the tick): keeps the host, reads the [skate] board* keys of vise-skate.ini.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 
@@ -53,7 +50,6 @@ void tick(const SvOutput* out, HMODULE rt_mod, const void* rt);
 // Menu row "Board: ...": the callback only sets an atomic; the tick spawns a test board in front of the player when
 // none exists and skating is off, deletes it when one exists, logs the state while skating.
 void VISE_CALL menu_action(void* user);
-void set_menu_item(uint64_t item, SetItemTextFn set_text);
 const char* menu_label();  // "Board: none" / "Board: spawned" / "Board: loading model" ...
 
 // ---- 2026-12-09 board picker (PORT.md "Board picker") ----
