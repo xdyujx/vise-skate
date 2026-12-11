@@ -14,6 +14,7 @@
 // before the first body is sent; world_dynamic sends model 0 (box) for a model whose file was not in place.
 
 #include "entity_bounds.hpp"
+#include "mover_core.hpp"  // 2026-12-10 (user): mover / fixed tiers by model name
 
 #include <algorithm>
 #include <cmath>
@@ -64,6 +65,8 @@ struct State {
     std::unordered_set<uint64_t> dims_logged;
     std::unordered_set<uint64_t> marked;                 // 2026-12-09 dynobj: marked.tsv
     std::unordered_map<uint64_t, std::string> names;     // 2026-12-09 dynobj: names.tsv (generator)
+    std::vector<std::string> mover_pats, fixed_pats;     // 2026-12-10 (user): dyn_mover_patterns / dyn_fixed_patterns
+    std::unordered_map<uint64_t, unsigned char> tiers;   // 2026-12-10 (user): tier per model key (cached)
     int loads_left = 0;
     uint32_t copied = 0, copy_failed = 0, collisions = 0, loads = 0, load_us_max = 0;
     uint32_t scans = 0, scan_failed = 0, scan_seen = 0;
@@ -370,6 +373,14 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
         BLOGI("config dynobj: %zu models marked as solid (marked.tsv), %zu model names (names.tsv)", s.marked.size(),
               s.names.size());
     }
+    // 2026-12-10 (user): bridges and their barriers move by themselves: tracked live, never knocked; fences / posts
+    // never move: read once. Matched against the model name (index.tsv / names.tsv), case-insensitive substrings.
+    const std::string mp = ini_str(ini, "dyn_mover_patterns", "prefab_am_bridge_,_bascule,barrier_bridge,drawbridge");
+    const std::string fp = ini_str(ini, "dyn_fixed_patterns", "fence,post,bollard,railing,wall_");
+    s.mover_pats = mover::parse_patterns(mp);
+    s.fixed_pats = mover::parse_patterns(fp);
+    BLOGI("config movers: mover models '%s' (re-read live, never knocked), fixed models '%s' (read once, never knocked)",
+          mp.c_str(), fp.c_str());
     if (!c.on) {
         BLOGI("config: OFF (ini bnd_on=0): cars / props stay boxes");
         return;
@@ -553,7 +564,9 @@ bool body_model(uint64_t key) {
     if (s.marked.count(key)) return true;
     uint8_t cls = kObject;
     if (!listed(key, &cls)) return false;
-    return cls == kProp || (cls == kObject && s.cfg.objects_all);
+    // 2026-12-10 (user): movers with a template always (any class); the bridge prefabs' _hd / _lod drawables have no
+    // bound, so no template: they stay out (only the _slod fragment collides)
+    return tier(key) == mover::kMover || cls == kProp || (cls == kObject && s.cfg.objects_all);
 }
 
 bool marked(uint64_t key) { return S().marked.count(key) != 0; }
@@ -592,6 +605,13 @@ const char* name_of(uint64_t key) {
     if (auto it = s.index.find(key); it != s.index.end()) return it->second.name.c_str();
     if (auto it = s.names.find(key); it != s.names.end()) return it->second.c_str();
     return "";
+}
+
+unsigned char tier(uint64_t key) {
+    State& s = S();
+    auto [it, fresh] = s.tiers.try_emplace(key, mover::kProp);
+    if (fresh) it->second = mover::classify(name_of(key), s.mover_pats, s.fixed_pats);
+    return it->second;
 }
 
 bool index_bbox(uint64_t key, float lo[3], float hi[3]) {

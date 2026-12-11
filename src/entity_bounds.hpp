@@ -127,6 +127,9 @@ int mark(uint64_t key, const float lo[3], const float hi[3], const char* source)
 bool note(uint64_t key, const char* name, const char* verdict, const float at[3], const char* shape);
 // Model name from index.tsv or names.tsv (the generator writes names for wanted / marked keys); "" when unknown.
 const char* name_of(uint64_t key);
+// 2026-12-10 (user): pose tier by model name (mover_core.hpp: 0 prop, 1 mover, 2 fixed) from ini dyn_mover_patterns /
+// dyn_fixed_patterns; cached per key. Movers with a template always become bodies (body_model), any class.
+unsigned char tier(uint64_t key);
 // Template bbox from index.tsv (model space). False when the model has no template.
 bool index_bbox(uint64_t key, float lo[3], float hi[3]);
 

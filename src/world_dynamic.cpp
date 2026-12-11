@@ -35,6 +35,7 @@
 #include "world_rails.hpp"    // 2026-12-09 entity bounds: rails::set_entity_rails
 #include "object_rails.hpp"   // 2026-12-09 rail-editor: user rails may replace a model's auto lips
 #include "ped_shapes_core.hpp"  // 2026-12-09 dynbounds: ped body parts (capsules / rounded boxes) for sv_set_ped_parts
+#include "mover_core.hpp"       // 2026-12-10 (user): mover / fixed tiers, pose deltas, derived turn speed
 
 #include <skatev_runtime.h>
 
@@ -135,6 +136,12 @@ struct Cfg {
     int follow_scan_ms = 100;      // dyn_obj_follow_scan_ms
     int tri_budget_props = 6000;   // 2026-12-09 dynobj2: bnd_tri_budget_props (props' own template triangle budget)
     float drop_moved = 15.0f;      // dyn_obj_drop_moved: a prop this far from where it stood loses its collision (0 never)
+    // 2026-12-10 (user): tiered pose reads (movers fast while moving, fixed read once), knock guard
+    int mover_ms = 100;            // dyn_mover_ms: mover re-read while it moved in the last dyn_mover_idle_ms
+    int mover_idle_ms = 3000;      // dyn_mover_idle_ms
+    int mover_max_per_tick = 8;    // dyn_mover_max_per_tick: mover re-finds per tick
+    int tri_budget_movers = 12000; // bnd_tri_budget_movers: movers' own template triangle budget
+    float knock_max_m = 4.0f;      // react_knock_max_m: never knock a model whose longest side is over this
 };
 
 struct Track {
@@ -183,6 +190,12 @@ struct Track {
     vise::Vec3 knock_pos{};
     bool fallen = false;          // collision dropped for good (broken / lost / far from spawn)
     const char* fallen_why = "";
+    // 2026-12-10 (user): pose tier (mover_core.hpp), mover motion (reference pose, derived velocity, move log)
+    uint8_t tier = mover::kProp;
+    ULONGLONG next_pose = 0, moved_at = 0, ref_t = 0, move_start = 0, next_move_log = 0;
+    mover::Pose ref, start;
+    bool have_ref = false, moving = false;
+    float vlin[3] = {}, vang[3] = {};
 };
 
 struct Dims {
@@ -211,6 +224,7 @@ struct Sec {
     uint32_t o_sent_sum = 0, o_p2a = 0, o_a2p = 0, o_follow_scans = 0, o_knocks = 0, o_slow = 0, o_knock_fail = 0;
     uint32_t o_fallen = 0;
     uint32_t o_evicted = 0, o_over_budget = 0;  // 2026-12-09 dynobj2
+    uint32_t m_reads = 0, m_lost = 0, f_reused = 0, k_guarded = 0;  // 2026-12-10 (user): movers / fixed / knock guard
 };
 
 // 2026-12-09 vehicle-ragdoll: vehicle-contact ring size (a hit + an impulse per tick on a roof fills ~2 s)
@@ -910,6 +924,20 @@ float dist3(const vise::Vec3& a, const vise::Vec3& b) {
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+// 2026-12-10 (user): longest side of the model box (0 when unusable)
+float model_longest(uint64_t model) {
+    const Dims& d = model_dims(model);
+    return d.ok ? std::max({d.hi[0] - d.lo[0], d.hi[1] - d.lo[1], d.hi[2] - d.lo[2]}) : 0.0f;
+}
+
+// Kept while within this of the skater. 2026-12-10 (user): a mover's origin is its pivot, so a skater at the far end
+// of a 28 m deck is farther than bnd_props_radius from it: movers keep their own length on top (their follow scans
+// refresh them, the full scan may not list them).
+float keep_reach(const Track& t) {
+    const float base = ebounds::cfg().props_radius + S().cfg.obj_keep_margin;
+    return t.tier == mover::kMover ? base + model_longest(t.model) : base;
+}
+
 void obj_refresh(Track& t, const ebounds::Obj& o, ULONGLONG now) {
     t.h = o.h;
     t.live = true;
@@ -933,6 +961,7 @@ Track* obj_new(const ebounds::Obj& o, ULONGLONG now) {
     t.obj = true;
     t.model = o.model;
     t.spawn = o.pos;
+    t.tier = ebounds::tier(o.model);  // 2026-12-10 (user)
     s.by_id[t.id] = key;
     obj_refresh(t, o, now);
     return &t;
@@ -976,7 +1005,9 @@ bool obj_evict_farther(float d, const std::vector<const Track*>& taken, ULONGLON
     float fd = d + 2.0f;
     for (auto it = s.tracks.begin(); it != s.tracks.end(); ++it) {
         const Track& t = it->second;
-        if (!t.obj || now < t.follow_until || std::find(taken.begin(), taken.end(), &t) != taken.end()) continue;
+        if (!t.obj || now < t.follow_until || t.tier == mover::kMover ||  // 2026-12-10 (user): movers stay
+            std::find(taken.begin(), taken.end(), &t) != taken.end())
+            continue;
         if (t.dist > fd) fd = t.dist, farthest = it;
     }
     if (farthest == s.tracks.end()) return false;
@@ -1009,7 +1040,7 @@ void scan_props(const vise::Vec3& me, ULONGLONG now) {
         if (t) {
             (t->h.lo == o.h.lo && t->h.hi == o.h.hi ? s.sec.o_by_handle : s.sec.o_by_place) += 1;
             obj_refresh(*t, o, now);
-        } else if (count < bc.props_max) {
+        } else if (count < bc.props_max || ebounds::tier(o.model) == mover::kMover) {  // 2026-12-10 (user): movers always
             t = obj_new(o, now);
             ++count;
             ++s.sec.o_new;
@@ -1031,7 +1062,7 @@ void scan_props(const vise::Vec3& me, ULONGLONG now) {
             continue;
         }
         const float d = dist3(t.pos, me);
-        if (d > bc.props_radius + s.cfg.obj_keep_margin) {
+        if (d > keep_reach(t)) {
             ++s.sec.o_drop_range;
             const auto next = std::next(it);
             obj_erase(it, "out of range", now);
@@ -1083,6 +1114,7 @@ void obj_knock_readback(Track& t, ULONGLONG now) {
           ebounds::name_of(t.model), static_cast<unsigned long long>(now - t.knocked), moved, sp,
           moving ? "KNOCKED OVER (collision follows it)" : "did NOT move (fixed / frozen prop): solid again");
     if (!moving) t.ghost_until = 0, t.follow_until = 0;
+    if (!moving && t.tier == mover::kProp) t.tier = mover::kFixed;  // 2026-12-10 (user): read once, never knocked again
     t.knock_stage = 2;
 }
 
@@ -1091,6 +1123,14 @@ void obj_contact(Track& t, const SvVec3& point, ULONGLONG now) {
     State& s = S();
     const Cfg& c = s.cfg;
     if (!c.knock || t.fallen || now < t.knock_cool) return;
+    // 2026-12-10 (user): never knock movers (bridge decks / barriers), fixed props (fences, or read back "did NOT
+    // move") or anything big: SET_ENTITY_DYNAMIC on a map fixture is a needless risk and the knock ghost let the
+    // skater drop through a bridge deck. Their collision stays on.
+    if (t.tier != mover::kProp || model_longest(t.model) > c.knock_max_m) {
+        ++s.sec.k_guarded;
+        t.knock_cool = now + 1000;
+        return;
+    }
     const float hv = std::sqrt(s.sk_vel.x * s.sk_vel.x + s.sk_vel.y * s.sk_vel.y);
     if (!std::isfinite(hv)) return;
     if (hv < c.knock_speed) {
@@ -1186,6 +1226,81 @@ void obj_follow_tick(ULONGLONG now) {
     }
 }
 
+// ---- 2026-12-10 (user): movers (bridge decks / barriers) ----------------------------------------------------------
+void log_move(const Track& t, const char* what, const mover::Pose& now_pose) {
+    const mover::Delta d = mover::delta(t.start, now_pose, 0);
+    DLOGI("mover #%u %s %s at (%.2f, %.2f, %.2f): moved %.3f m, turned %.2f deg (yaw %+.2f, pitch %+.2f, roll %+.2f) "
+          "in %llu ms; speed %.2f m/s, turn %.2f deg/s",
+          t.id, ebounds::name_of(t.model), what, now_pose.o[0], now_pose.o[1], now_pose.o[2], d.moved_m, d.angle_deg,
+          d.dypr[0], d.dypr[1], d.dypr[2], static_cast<unsigned long long>(t.moved_at - t.move_start),
+          std::sqrt(t.vlin[0] * t.vlin[0] + t.vlin[1] * t.vlin[1] + t.vlin[2] * t.vlin[2]),
+          std::sqrt(t.vang[0] * t.vang[0] + t.vang[1] * t.vang[1] + t.vang[2] * t.vang[2]) * 57.29578f);
+}
+
+// After a live make_body: compare with the reference pose (the last read that showed motion, or <= 1 s old), derive
+// the velocity from the change (instead of GET_ENTITY_VELOCITY / the unverified rotation-velocity native: a moving
+// deck must carry the skater) and log the motion. The reference only moves on when the change passes 1 cm / 0.2 deg,
+// so a slow deck (a few deg/s, under 0.2 deg per tick) is still seen.
+void mover_read(Track& t, SvDynamicBody& b, ULONGLONG now) {
+    State& s = S();
+    mover::Pose p;
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) p.ax[i][k] = t.ax[i][k];
+    p.o[0] = t.origin.x, p.o[1] = t.origin.y, p.o[2] = t.origin.z;
+    if (!t.have_ref) {
+        t.ref = p, t.ref_t = now, t.have_ref = true;
+    } else {
+        const mover::Delta d = mover::delta(t.ref, p, static_cast<float>(now - t.ref_t) / 1000.0f);
+        if (mover::moved(d)) {
+            for (int k = 0; k < 3; ++k) t.vlin[k] = d.lin[k], t.vang[k] = d.ang[k];
+            t.moved_at = now;
+            if (!t.moving) {
+                t.moving = true;
+                t.move_start = now;
+                t.start = t.ref;
+                t.next_move_log = now + 2000;
+                log_move(t, "STARTS MOVING", p);
+            } else if (now >= t.next_move_log) {
+                t.next_move_log = now + 2000;
+                log_move(t, "moving", p);
+            }
+            t.next_pose = std::min(t.next_pose, now + static_cast<ULONGLONG>(s.cfg.mover_ms));  // back to fast
+            t.ref = p, t.ref_t = now;
+        } else if (now - t.ref_t > 1000) {  // still for a second: no velocity
+            for (int k = 0; k < 3; ++k) t.vlin[k] = 0, t.vang[k] = 0;
+            t.ref = p, t.ref_t = now;
+        }
+    }
+    // the runtime puts the contact body at the box centre: the velocity there is v(origin) + w x (centre - origin)
+    const float r[3] = {b.fallback.center.x - p.o[0], b.fallback.center.y - p.o[1], b.fallback.center.z - p.o[2]};
+    const float* w = t.vang;
+    b.linear_velocity = {t.vlin[0] + w[1] * r[2] - w[2] * r[1], t.vlin[1] + w[2] * r[0] - w[0] * r[2],
+                         t.vlin[2] + w[0] * r[1] - w[1] * r[0]};
+    b.angular_velocity = {w[0], w[1], w[2]};
+}
+
+// Per tick, after obj_follow_tick: a mover whose handle went stale is re-found (focused scan, obj_follow) every
+// dyn_mover_ms while it moved in the last dyn_mover_idle_ms, else every bnd_props_ms; at most dyn_mover_max_per_tick
+// re-finds a tick. Logs when a mover stops.
+void mover_tick(ULONGLONG now) {
+    State& s = S();
+    int budget = s.cfg.mover_max_per_tick;
+    for (auto& kv : s.tracks) {
+        Track& t = kv.second;
+        if (!t.obj || t.tier != mover::kMover || t.fallen) continue;
+        if (t.moving && now - t.moved_at >= static_cast<ULONGLONG>(s.cfg.mover_idle_ms)) {
+            t.moving = false;
+            log_move(t, "STOPPED", t.ref);
+        }
+        if (now < t.next_pose || budget <= 0) continue;
+        t.next_pose = mover::next_read(now, t.moved_at, s.cfg.mover_ms, s.cfg.mover_idle_ms, ebounds::cfg().props_ms);
+        if (t.scanned == now || (t.live && !t.stale)) continue;  // the handle still resolves: read this tick anyway
+        --budget;
+        ++s.sec.m_reads;
+        if (!obj_follow(t, now)) ++s.sec.m_lost;
+    }
+}
+
 // The prop's body this tick: from its live pose, else the last one (the prop did not move while its handle is
 // stale; a knocked one is followed by obj_follow_tick). False = not sent (why_absent says why).
 bool obj_body(Track& t, SvDynamicBody& b, ULONGLONG now) {
@@ -1195,14 +1310,22 @@ bool obj_body(Track& t, SvDynamicBody& b, ULONGLONG now) {
         return false;
     }
     bool ok = false;
-    if (t.live) {
+    // 2026-12-10 (user): a fixed prop is read once; a scan that finds it displaced (> 1 cm) reads it again
+    const bool fixed_same = t.tier == mover::kFixed && t.have_body && dist3(t.pos, t.origin) < 0.01f;
+    if (t.live && !fixed_same) {
         ok = make_body(t, b);
+        if (ok && t.tier == mover::kMover) mover_read(t, b, now);
         if (ok) t.body = b, t.have_body = true;
     }
+    if (fixed_same) ++s.sec.f_reused;
     if (!ok && t.have_body) {
         b = t.body;
-        b.linear_velocity = {0, 0, 0};
-        b.angular_velocity = {0, 0, 0};
+        // 2026-12-10 (user): a mover keeps its derived turn speed between reads (zeroed by mover_read after 1 s still)
+        const bool keep_v = t.tier == mover::kMover && now - t.ref_t <= 1000;
+        if (!keep_v) {
+            b.linear_velocity = {0, 0, 0};
+            b.angular_velocity = {0, 0, 0};
+        }
         if (ebounds::cfg().on) {  // template loads are budgeted per tick: the status may have changed
             t.exact = ebounds::status(t.model) == ebounds::kReady;
             b.model_hash = t.exact ? static_cast<uint32_t>(t.model) : 0u;
@@ -1281,7 +1404,8 @@ void update_entity_rails(ULONGLONG now, bool active) {
         if (it == s.tracks.end()) continue;
         const Track& t = it->second;
         const bool shape = t.exact || (t.obj && ebounds::model(t.model) != nullptr);  // 2026-12-09 dynobj2
-        if (!shape || !t.axes_ok || t.dist > bc.rails_radius || !t.still_since ||
+        // 2026-12-10 (user): a moving mover has no lips (GET_ENTITY_VELOCITY may read 0 on a scripted / animated deck)
+        if (!shape || !t.axes_ok || t.dist > bc.rails_radius || !t.still_since || t.moving ||
             now - t.still_since < static_cast<ULONGLONG>(bc.still_ms))
             continue;
         const ebounds::Model* m = ebounds::model(t.model);
@@ -1363,6 +1487,15 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.follow_scan_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_obj_follow_scan_ms", 100)), 33, 2000);
     c.drop_moved = std::clamp(static_cast<float>(ini_num(ini, "dyn_obj_drop_moved", 15)), 0.0f, 500.0f);
     c.tri_budget_props = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_props", 6000)), 0, 100000);
+    // 2026-12-10 (user): tiered pose reads + knock guard
+    c.mover_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_ms", 100)), 16, 5000);
+    c.mover_idle_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_idle_ms", 3000)), 0, 60000);
+    c.mover_max_per_tick = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_max_per_tick", 8)), 0, 64);
+    c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 12000)), 0, 100000);
+    c.knock_max_m = std::clamp(static_cast<float>(ini_num(ini, "react_knock_max_m", 4)), 0.1f, 1000.0f);
+    DLOGI("config movers: re-read every %d ms while moved in the last %d ms (else bnd_props_ms), at most %d re-finds a "
+          "tick, own budget %d triangles; velocity from matrix deltas; no knock on movers / fixed / models over %.1f m",
+          c.mover_ms, c.mover_idle_ms, c.mover_max_per_tick, c.tri_budget_movers, c.knock_max_m);
     DLOGI("config dynobj2: props' exact shapes have their own budget of %d triangles (bnd_tri_budget_props; cars / NPCs "
           "keep bnd_tri_budget), nearest first; at bnd_props_max a nearer prop takes the farthest one's slot",
           c.tri_budget_props);
@@ -1527,12 +1660,14 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
     ebounds::begin_tick();  // 2026-12-09 entity bounds
     scan_props(me, now);    // 2026-12-09 entity bounds; 2026-12-09 dynobj: identity, misses, nearest-first cap
     obj_follow_tick(now);   // 2026-12-09 dynobj: knocked props
+    mover_tick(now);        // 2026-12-10 (user): movers re-found at their tier's cadence
     std::vector<Track*> nearby;
     for (auto it = s.tracks.begin(); it != s.tracks.end();) {
         Track& t = it->second;
         if (t.obj) {  // 2026-12-09 dynobj: a stale handle keeps the prop (last pose); scans decide when it is gone
             bool live = t.scanned == now;
-            if (!live && !t.stale && t.h.valid()) {
+            // 2026-12-10 (user): a fixed prop with a body is not re-checked between scans (read once)
+            if (!live && !t.stale && t.h.valid() && !(t.tier == mover::kFixed && t.have_body)) {
                 live = ent_bool(nh::DOES_ENTITY_EXIST, t.h, "DOES_ENTITY_EXIST");
                 if (live) {  // a recycled handle would name another entity: the model must still match
                     vise::NativeCall mc;
@@ -1549,7 +1684,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             t.live = live;
             (live ? s.sec.o_live_ticks : s.sec.o_stale_ticks) += 1;
             t.dist = finite3(me) ? dist3(t.pos, me) : 1e9f;
-            if (t.dist <= ebounds::cfg().props_radius + s.cfg.obj_keep_margin) nearby.push_back(&t);
+            if (t.dist <= keep_reach(t)) nearby.push_back(&t);
             else t.why_absent = "out of range";
             ++it;
             continue;
@@ -1603,6 +1738,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
     s.sent_keys.clear();       // 2026-12-09 entity bounds
     int exact_tris = 0;        // 2026-12-09 entity bounds: template triangles in this send (nearest first)
     int exact_tris_obj = 0;    // 2026-12-09 dynobj2: props' template triangles (own budget)
+    int exact_tris_mover = 0;  // 2026-12-10 (user): movers' template triangles (own budget)
     uint32_t veh = 0, peds = 0, exact = 0, objs = 0;
     s.parts.clear();             // 2026-12-09 dynbounds
     const bool parts_on = parts_active();
@@ -1647,8 +1783,10 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             const ebounds::Model* m = ebounds::model(t->model);
             const int n = m ? static_cast<int>(m->n_tris) : 0;
             // 2026-12-09 dynobj2: props have their own budget (bnd_tri_budget_props), cars / peds bnd_tri_budget
-            int& used = t->obj ? exact_tris_obj : exact_tris;
-            const int budget = t->obj ? s.cfg.tri_budget_props : ebounds::cfg().tri_budget;
+            // 2026-12-10 (user): movers have their own (bnd_tri_budget_movers: a bridge deck is ~8.5k triangles)
+            const bool mv = t->obj && t->tier == mover::kMover;
+            int& used = mv ? exact_tris_mover : t->obj ? exact_tris_obj : exact_tris;
+            const int budget = mv ? s.cfg.tri_budget_movers : t->obj ? s.cfg.tri_budget_props : ebounds::cfg().tri_budget;
             if (used + n > budget) {
                 t->exact = false;
                 b.model_hash = 0;
@@ -1739,6 +1877,9 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
                   c.o_live_ticks, c.o_stale_ticks, c.o_reused, c.o_p2a, c.o_a2p,
                   static_cast<unsigned long long>(s.total_p2a), static_cast<unsigned long long>(s.total_a2p), c.o_knocks,
                   c.o_slow, c.o_knock_fail, c.o_follow_scans, c.o_fallen, c.o_evicted, c.o_over_budget);
+            DLOGI("1 s movers: %u re-finds (%u lost) | fixed props: %u sends from the read-once pose | knocks refused "
+                  "(mover / fixed / over react_knock_max_m): %u",
+                  c.m_reads, c.m_lost, c.f_reused, c.k_guarded);
         }
         if (s.cfg.ped_parts)  // 2026-12-09 dynbounds
             DLOGI("1 s peds: %s; avg %.1f peds as body parts, %.1f as columns, %.1f as boxes, %.1f parts; "
