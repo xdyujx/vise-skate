@@ -19,6 +19,8 @@ const SEG: usize = 6;
 const CATEGORIES: [(&str, &str); 6] =
     [("ramps", "Ramps"), ("rails", "Rails"), ("ledges", "Ledges & blocks"), ("bowls", "Bowls / pipes"), ("park", "Park pieces"), ("misc", "Misc")];
 const WEAPONS_RPF: &str = "data.rpf/models/weapons.rpf";
+const MAX_MODELS: usize = 64; // src/skate_data.hpp kMaxModels
+const MAX_PER_CATEGORY: usize = 12; // src/skate_data.hpp kMaxPerCategory
 
 // id, menu text, category, model, kind, material (1 concrete, 53 wood, 55 metal), why, z_lift: the Python's CURATED
 #[rustfmt::skip]
@@ -86,6 +88,69 @@ const REJECTED: [(&str, &str); 22] = [
     ("prop_am_wall_concrete_backdrop_01a", "a single 2-triangle plane (one-sided wall)"),
     ("prop_am_groundpipe_01a / 02a", "0.36 .. 0.9 m long"),
 ];
+
+type Model<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, u8, &'a str, f64);
+
+/// A world-label park pick (2026-12-11): an object the user marked "Park editor: <category>" in the world-label
+/// editor (tools/luau/world_labels.luau). id = the model name, so ramps.json ids never change.
+#[derive(Debug, PartialEq)]
+pub struct Pick {
+    pub name: String,
+    pub display: String,
+    pub group: String,
+    pub kind: &'static str,
+    pub mat: u8,
+    pub why: String,
+}
+
+/// The picks in world_labels.json (bin\scripts\.data) whose model key names.tsv (bin\plugins\skate\cache\bounds:
+/// key64<TAB>name) resolves, minus names in `taken`; and a line per skipped pick. Same rule as
+/// gen_skate_ramp_models.read_picks. shortcut: names.tsv only (no archive-wide key search), extend if picks go unnamed.
+pub fn read_picks(labels: &str, names_tsv: &str, taken: &[&str]) -> (Vec<Pick>, Vec<String>) {
+    let names: HashMap<u64, &str> = names_tsv
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((u64::from_str_radix(f.next()?.trim(), 16).ok()?, f.next()?.trim()))
+        })
+        .collect();
+    let (mut picks, mut skipped): (Vec<Pick>, Vec<String>) = (Vec::new(), Vec::new());
+    let js: serde_json::Value = match serde_json::from_str(labels) {
+        Ok(v) => v,
+        Err(e) => return (picks, vec![format!("world_labels.json unreadable: {e}")]),
+    };
+    for l in js["labels"].as_array().into_iter().flatten() {
+        let Some(group) = l["park"].as_str().filter(|p| !p.is_empty() && *p != "no") else { continue };
+        let (id, desc) = (l["id"].as_i64().unwrap_or(0), l["desc"].as_str().unwrap_or(""));
+        let what = format!("label #{id} ({desc})");
+        let key = l["model"].as_str().and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok());
+        let Some(key) = key.filter(|_| l["etype"].as_i64() == Some(3)) else {
+            skipped.push(format!("{what}: not an object with a model key"));
+            continue;
+        };
+        if !CATEGORIES.iter().any(|c| c.0 == group) {
+            skipped.push(format!("{what}: unknown park category {group}"));
+            continue;
+        }
+        let Some(&name) = names.get(&key) else {
+            skipped.push(format!("{what}: no name for 0x{key:016X} in the bounds cache names.tsv"));
+            continue;
+        };
+        if taken.contains(&name) || picks.iter().any(|p| p.name == name) {
+            skipped.push(format!("{what}: {name} is already in the palette"));
+            continue;
+        }
+        let (kind, mat) = match group {
+            "rails" => ("rail", 55),
+            "ledges" => ("ledge", 1),
+            _ => ("ramp", 1),
+        };
+        let display = if desc.is_empty() { name.to_string() } else { desc.to_string() };
+        picks.push(Pick { name: name.into(), display, group: group.into(), kind, mat, why: format!("world {what} pick") });
+    }
+    (picks, skipped)
+}
 
 // ---- maths (the generator's own norm: zero vector below 1e-12) ----
 fn length(a: V3) -> f64 {
@@ -505,23 +570,24 @@ struct Row {
     tris: Vec<Tri>, // rounded to 4 decimals (the Python's row 'tris')
 }
 
-pub fn run(game: &Game, gen: &Path, prog: &Progress) -> Result<()> {
-    let t0 = std::time::Instant::now();
-    println!("vise-skate-gen ramp-models {}", pyjson::now());
-    prog.report(0.0, "opening the archives");
-    let archives = game.archives(&[])?;
-    let idx = drawables(game, &archives);
-    let mut rows = Vec::new();
-    for (i, &(mid, _disp, _group, name, kind, _mat, _why, _z)) in CURATED.iter().enumerate() {
-        prog.report_n(i, CURATED.len(), 5.0, 95.0, &format!("{mid} ({} / {})", i + 1, CURATED.len()));
-        let entry = find_entry(&idx, name).ok_or_else(|| anyhow!("{mid}: {name} NOT FOUND in the game archives (names list: VICERPF_NAMES or %LOCALAPPDATA%\\vicerpf\\names.txt)"))?;
-        let b = read_entry(game, &archives, &entry).ok_or_else(|| anyhow!("{mid}: cannot read {entry}"))?;
+/// One model's row: its drawable found, the bound decoded and measured.
+fn model_row(game: &Game, archives: &[Archive], idx: &Drawables, i: usize, m: &Model) -> Result<Row> {
+    let &(mid, _disp, _group, name, kind, _mat, _why, _z) = m;
+    {
+        let entry = find_entry(idx, name).ok_or_else(|| anyhow!("{mid}: {name} NOT FOUND in the game archives (names list: VICERPF_NAMES or %LOCALAPPDATA%\\vicerpf\\names.txt)"))?;
+        let b = read_entry(game, archives, &entry).ok_or_else(|| anyhow!("{mid}: cannot read {entry}"))?;
         let roots = zbn::find_embedded(&b, b.len()).map_err(|_| anyhow!("{mid}: {entry}: bound search failed"))?;
         let Some(&root) = roots.first() else { bail!("{mid}: {name} has no embedded bound: rejected (drawable only)") };
         let (mut children, mut counts) = (Vec::new(), BTreeMap::new());
         walk(&b, root, &None, &mut children, &mut counts).map_err(|_| anyhow!("{mid}: {entry}: bound not decoded"))?;
         let nchildren = children.len();
+        if children.iter().all(|c| c.tris.is_empty()) {
+            bail!("{mid}: {entry}: bound has no triangles (unsupported bound)");
+        }
         let (tris, st) = build(children)?;
+        if tris.is_empty() {
+            bail!("{mid}: {entry}: bound has no triangles (unsupported bound)");
+        }
         let all = || tris.iter().flat_map(|t| t.iter());
         let lo = [0, 1, 2].map(|k| py_min_of(all().map(|v| v[k])));
         let hi = [0, 1, 2].map(|k| py_max_of(all().map(|v| v[k])));
@@ -536,7 +602,45 @@ pub fn run(game: &Game, gen: &Path, prog: &Progress) -> Result<()> {
         println!("    bbox {lo:.3?}..{hi:.3?}; archetype {alo:.3?}..{ahi:.3?} ({meta})");
         println!("    forward {}{} ({:.2}, {:.2}); top along forward: {prof:?}", if sgn > 0 { '+' } else { '-' }, ['x', 'y'][ax], acc[0], acc[1]);
         let tris = tris.iter().map(|t| t.map(|v| v.map(|c| py_round_n(c, 4)))).collect();
-        rows.push(Row { i, key, entry, meta, alo, ahi, lo, hi, ax, sgn, prof, counts, st, up, down, tris });
+        Ok(Row { i, key, entry, meta, alo, ahi, lo, hi, ax, sgn, prof, counts, st, up, down, tris })
+    }
+}
+
+pub fn run(game: &Game, gen: &Path, bin: &Path, prog: &Progress) -> Result<()> {
+    let t0 = std::time::Instant::now();
+    println!("vise-skate-gen ramp-models {}", pyjson::now());
+    // world-label park picks (2026-12-11): appended after CURATED; a pick that fails is skipped, never fatal
+    let labels = bin.join("scripts").join(".data").join("world_labels.json");
+    let taken: Vec<&str> = CURATED.iter().map(|c| c.3).collect();
+    let (picks, skipped) = match std::fs::read_to_string(&labels) {
+        Ok(l) => read_picks(&l, &std::fs::read_to_string(bin.join("plugins/skate/cache/bounds/names.tsv")).unwrap_or_default(), &taken),
+        Err(_) => (Vec::new(), Vec::new()),
+    };
+    println!("park picks: {} from {} ({} skipped)", picks.len(), labels.display(), skipped.len());
+    skipped.iter().for_each(|s| println!("  pick skipped: {s}"));
+    let mut models: Vec<Model> = CURATED.to_vec();
+    models.extend(picks.iter().map(|p| (p.name.as_str(), p.display.as_str(), p.group.as_str(), p.name.as_str(), p.kind, p.mat, p.why.as_str(), 0.0)));
+    prog.report(0.0, "opening the archives");
+    let archives = game.archives(&[])?;
+    let idx = drawables(game, &archives);
+    let mut rows = Vec::new();
+    for (i, m) in models.iter().enumerate() {
+        prog.report_n(i, models.len(), 5.0, 95.0, &format!("{} ({} / {})", m.0, i + 1, models.len()));
+        // the plugin rejects the whole file past these (src/skate_data.hpp kMaxModels / kMaxPerCategory)
+        if i >= CURATED.len() && (rows.len() >= MAX_MODELS || rows.iter().filter(|r: &&Row| models[r.i].2 == m.2).count() >= MAX_PER_CATEGORY) {
+            println!("  pick skipped: {}: the {} section is full ({MAX_PER_CATEGORY} per section, {MAX_MODELS} in all)", m.0, m.2);
+            continue;
+        }
+        match model_row(game, &archives, &idx, i, m) {
+            Ok(r) => {
+                if i >= CURATED.len() {
+                    println!("  pick added: {} -> {}", m.3, m.2);
+                }
+                rows.push(r)
+            }
+            Err(e) if i >= CURATED.len() => println!("  pick skipped: {e}"),
+            Err(e) => return Err(e),
+        }
     }
 
     // ramp_models.bin (layout: the Python docstring)
@@ -552,7 +656,7 @@ pub fn run(game: &Game, gen: &Path, prog: &Progress) -> Result<()> {
     }
     let mut first = 0u32;
     for r in &rows {
-        let (mid, disp, group, name, kind, mat, _, z) = CURATED[r.i];
+        let (mid, disp, group, name, kind, mat, _, z) = models[r.i];
         for x in [mid, disp, group, name] {
             w.str(x);
         }
@@ -583,7 +687,7 @@ pub fn run(game: &Game, gen: &Path, prog: &Progress) -> Result<()> {
     let accepted = rows
         .iter()
         .map(|r| {
-            let (mid, disp, group, name, kind, mat, why, z) = CURATED[r.i];
+            let (mid, disp, group, name, kind, mat, why, z) = models[r.i];
             let st = &r.st;
             J::O(vec![
                 ("id".into(), s(mid)),
@@ -632,8 +736,8 @@ pub fn run(game: &Game, gen: &Path, prog: &Progress) -> Result<()> {
             J::L(CATEGORIES
                 .iter()
                 .map(|&(c, d)| {
-                    let models = rows.iter().filter(|r| CURATED[r.i].2 == c).map(|r| s(CURATED[r.i].0)).collect();
-                    J::O(vec![("id".into(), s(c)), ("display".into(), s(d)), ("models".into(), J::L(models))])
+                    let ids = rows.iter().filter(|r| models[r.i].2 == c).map(|r| s(models[r.i].0)).collect();
+                    J::O(vec![("id".into(), s(c)), ("display".into(), s(d)), ("models".into(), J::L(ids))])
                 })
                 .collect()),
         ),
@@ -645,4 +749,28 @@ pub fn run(game: &Game, gen: &Path, prog: &Progress) -> Result<()> {
     println!("done: {} models, {:.1} s", rows.len(), t0.elapsed().as_secs_f64());
     prog.report(100.0, "ramp models done");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_map_key_name_category() {
+        let labels = r#"{"labels":[
+            {"id":1,"desc":"Drawbridge","etype":3,"kind":"entity","model":"0xA7E81B74961AC92E","park":"rails"},
+            {"id":2,"desc":"","etype":3,"model":"0x0000B9523A38520D","park":"ledges"},
+            {"id":3,"desc":"no park","etype":3,"model":"0x0000B9523A38520D"},
+            {"id":4,"desc":"static","kind":"static","park":"ramps"},
+            {"id":5,"desc":"unknown key","etype":3,"model":"0x1","park":"ramps"},
+            {"id":6,"desc":"dup","etype":3,"model":"0x0000B9523A38520D","park":"misc"},
+            {"id":7,"desc":"curated","etype":3,"model":"0x2","park":"misc"},
+            {"id":8,"desc":"bad cat","etype":3,"model":"0x2","park":"nope"}],"next_id":9}"#;
+        let names = "# key64\tname\nA7E81B74961AC92E\tbridge_a\n0000B9523A38520D\tprop_am_rub_litter_33a\n0000000000000002\tprop_am_bench_22a\n";
+        let (p, skipped) = read_picks(labels, names, &["prop_am_bench_22a"]);
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[0].name.as_str(), p[0].display.as_str(), p[0].group.as_str(), p[0].kind, p[0].mat), ("bridge_a", "Drawbridge", "rails", "rail", 55));
+        assert_eq!((p[1].name.as_str(), p[1].display.as_str(), p[1].kind, p[1].mat), ("prop_am_rub_litter_33a", "prop_am_rub_litter_33a", "ledge", 1));
+        assert_eq!(skipped.len(), 5, "{skipped:?}"); // static, unknown key, dup, curated, bad category
+    }
 }
