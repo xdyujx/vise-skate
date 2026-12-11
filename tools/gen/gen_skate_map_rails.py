@@ -83,9 +83,12 @@ LOWER_DZ = (0.03, 0.46)
 CELL = 64.0
 
 NAME_RE = re.compile(r'(railing|handrail|guardrail|guard_rail|fence_rail|fencerail|fence_rails|fencetech_rail|'
-                     r'_rail_stand_|fence_barrier_metal|barrier_metal_0|barrier_bridge|crash_barrier)')
+                     r'_rail_stand_|fence_barrier_metal|barrier_metal_0|crash_barrier)')
+# 2026-12-10 (user): movers (plugin ini dyn_mover_patterns default: bridge decks / barriers move, so their rails
+# would stay at the map pose) are never prebaked; the plugin follows them live. Same rule in maprails.rs.
 NAME_SKIP = re.compile(r'(batch|slod|_lod|_frame$|towel|clothing|coat_rail|shelving|_track_|sign|signal|sleeper|'
-                       r'railcar|trailer|_rope|_planks|ladder|_post(_nc)?$|bracket|_cover_)')
+                       r'railcar|trailer|_rope|_planks|ladder|_post(_nc)?$|bracket|_cover_|'
+                       r'prefab_am_bridge_|_bascule|barrier_bridge|drawbridge)')
 
 
 def log(*a):

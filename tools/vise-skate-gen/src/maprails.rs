@@ -693,8 +693,10 @@ fn do_meta(game: &Game, a: &Archive, keys: &HashSet<u64>, first: &[bool; 256]) -
 
 fn prop_stage(game: &Game, archives: &[Archive], opts: &Opts, log: &Log, prog: &Progress) -> Result<Vec<Rail>> {
     let t0 = std::time::Instant::now();
-    let name_re = regex::Regex::new(r"(railing|handrail|guardrail|guard_rail|fence_rail|fencerail|fence_rails|fencetech_rail|_rail_stand_|fence_barrier_metal|barrier_metal_0|barrier_bridge|crash_barrier)").unwrap();
-    let skip_re = regex::Regex::new(r"(batch|slod|_lod|_frame$|towel|clothing|coat_rail|shelving|_track_|sign|signal|sleeper|railcar|trailer|_rope|_planks|ladder|_post(_nc)?$|bracket|_cover_)").unwrap();
+    let name_re = regex::Regex::new(r"(railing|handrail|guardrail|guard_rail|fence_rail|fencerail|fence_rails|fencetech_rail|_rail_stand_|fence_barrier_metal|barrier_metal_0|crash_barrier)").unwrap();
+    // 2026-12-10 (user): movers (plugin ini dyn_mover_patterns default) are never prebaked: the plugin follows them
+    // live. Same rule in gen_skate_map_rails.py.
+    let skip_re = regex::Regex::new(r"(batch|slod|_lod|_frame$|towel|clothing|coat_rail|shelving|_track_|sign|signal|sleeper|railcar|trailer|_rope|_planks|ladder|_post(_nc)?$|bracket|_cover_|prefab_am_bridge_|_bascule|barrier_bridge|drawbridge)").unwrap();
     let mut lst = find(game, archives, "*.zft");
     lst.extend(find(game, archives, "*.zdr"));
     lst.retain(|l| l.contains("levels/americas/props/") && !l.contains("core_bvh4"));
