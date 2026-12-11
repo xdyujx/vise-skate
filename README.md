@@ -41,7 +41,7 @@ Everything below is for developers building from source.
 
 ---
 
-Version 0.11.0. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
+Version 0.12.0. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
 through the larp launcher, with VISE installed.
 
 - **Offline, single-player use only.** Nothing here touches online play.
