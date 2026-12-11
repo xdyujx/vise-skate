@@ -1,5 +1,6 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: prop_shapes module and the sv_note_prop_entity export (prop / mover shapes from memory).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
 #![allow(non_snake_case)]
@@ -26,6 +27,7 @@ mod boost_tests;
 pub mod world;
 pub mod live;
 pub mod static_bounds;
+pub mod prop_shapes;
 pub mod materials;
 pub mod surfaces;
 pub mod ground;
@@ -1825,6 +1827,20 @@ pub unsafe extern "C" fn sv_set_dynamic_bodies(rt: *mut c_void, bodies: *const S
         }
         if rt.jobs.send(Job::DynamicBodies(accepted)).is_err() { return 0; }
         count
+    })
+}
+
+/// 2026-12-11 live prop shapes (optional export): the CObject entity of a prop / mover whose model (`model_hash`,
+/// low 32 bits of the key) has a body, at its native position. Reads the model's bound from memory once (game thread,
+/// this call). Returns 0 off (stop calling), 1 retry with another object of the model, 2 settled (no memory shape
+/// used), 0x80000000 | triangles: on mode uses the memory shape (send the body with its model key).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_note_prop_entity(rt: *mut c_void, model_hash: u32, entity: u64, x: f32, y: f32, z: f32) -> u32 {
+    guard(prop_shapes::OFF, || {
+        if unsafe { runtime(rt) }.is_none() {
+            return prop_shapes::OFF;
+        }
+        prop_shapes::note(model_hash, entity, [x, y, z])
     })
 }
 

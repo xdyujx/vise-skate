@@ -25,6 +25,10 @@ Modified by xdyujx for GTA VI (vise-skate), 2026-12-09:
   - 2026-12-11: live_static_bounds=on (live StaticBounds pieces merged over the host's world-cache tiles, rebuilds on
     store / host-set changes): skatev-runtime/src/static_bounds.rs, world.rs (around_on, HostWorld::tile), lib.rs
     (material bit 31 = tile), worker.rs (rebuild requests, host-push gating).
+  - 2026-12-11: live prop shapes (SKATEV_LIVE_PROP_SHAPES: props' / movers' bounds read from memory through entity ->
+    physics instance -> archetype, shadow comparison with the file templates, on mode uses them): skatev-runtime/src/
+    prop_shapes.rs (new), static_bounds.rs (decode_bound, prop rule set, type 13 box), dynamic.rs (Templates),
+    lib.rs (sv_note_prop_entity export), include/skatev_runtime.h (SvNotePropEntityFn).
   - vendoring: skate/ holds the Skate engine already patched (the mashup's skate/ at ab43b8a + patches/skate
     0001-0053, as SK8V's tools/prepare-skate-overlay.ps1 materialises it into build/overlay/skate; the patches are
     kept in patches/skate for reference and are NOT to be applied again); Cargo.toml is SK8V's rust/Cargo.toml without

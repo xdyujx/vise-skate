@@ -348,6 +348,10 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
         SetEnvironmentVariableW(L"SKATEV_LIVE_STATIC_BOUNDS", lsb == "on" ? L"on" : L"shadow");
         g_live_bounds_on = lsb == "on";
     }
+    // 2026-12-11: props' / movers' shapes from GTA's memory (prop_shapes.rs; world_dynamic looks up
+    // sv_note_prop_entity only when the variable is set)
+    if (const std::string lps = ini_str(path, "live_prop_shapes", "off"); lps == "shadow" || lps == "on")
+        SetEnvironmentVariableW(L"SKATEV_LIVE_PROP_SHAPES", lps == "on" ? L"on" : L"shadow");
     {
         const char* keys[4] = {"gesture_up", "gesture_down", "gesture_left", "gesture_right"};
         for (int i = 0; i < 4; ++i)

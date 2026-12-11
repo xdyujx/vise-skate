@@ -1,4 +1,5 @@
 // Written by xdyujx for GTA VI (vise-skate), 2026-12-11: GTA VI 1.0.2.1 StaticBounds store reader + shadow comparison (Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: decode_bound with the prop rule set (every child, type 13 = 8-corner box) for prop_shapes.rs.
 //! The static map collision GTA VI has streamed in, read from its own
 //! "StaticBounds" streaming module (`.zbn` resources; research:
 //! code/brain/world/skate/notes/2026-12-10-live-physics-level-research.md, 2026-12-11 update).
@@ -27,6 +28,7 @@ const T_COMPOSITE: u8 = 6;
 const T_BVH: u8 = 5;
 const T_GEOM: u8 = 4;
 const T_BOX: u8 = 3;
+const T_HEX8: u8 = 13;
 const ROUND: [u8; 6] = [0, 1, 2, 9, 13, 14];
 const P_TRI: u8 = 0;
 const P_SPHERE: u8 = 1;
@@ -206,9 +208,11 @@ pub struct Stats {
     pub fail: String,
 }
 
-/// Image base for vtable checks (None: a file, vtables are 0).
+/// Image base for vtable checks (None: a file, vtables are 0), and the rule set: the static map's (flag rule, type 13
+/// as the world cache's prism) or a prop's (`props`: every child, type 13 = 8-corner box, as the entity-bounds
+/// generator reads `.zft` fragments).
 #[derive(Clone, Copy)]
-struct Vt(Option<u64>);
+struct Vt(Option<u64>, bool);
 impl Vt {
     fn ok(&self, vt: u64, ty: u8) -> bool {
         let Some(img) = self.0 else { return true };
@@ -286,7 +290,7 @@ fn walk_in(m: &impl Mem, vt: Vt, o: u64, mat: &Mat, flags: (u64, u64), depth: u8
         }
         return Ok(());
     }
-    let keep = keep_child(flags.0, flags.1);
+    let keep = vt.1 || keep_child(flags.0, flags.1);
     if !keep {
         st.child_dropped += 1;
         return Ok(());
@@ -350,6 +354,11 @@ fn walk_in(m: &impl Mem, vt: Vt, o: u64, mat: &Mat, flags: (u64, u64), depth: u8
         let loc = [[mn[0], mn[1], mn[2]], [mx[0], mx[1], mn[2]], [mx[0], mn[1], mx[2]], [mn[0], mx[1], mx[2]]];
         box_tris(loc.map(|p| xf(mat, p)), out);
         st.primitives += 1;
+    } else if t == T_HEX8 && vt.1 {
+        // 8 corners (vec4, w = flags) inline at +0x70 (world/notes/2026-12-08-zbn-bounds-format.md, corrected 2026-12-10)
+        let c = rd(m, o + 0x70, 0x80)?;
+        hex8_tris((0..8).map(|i| xf(mat, vec3_at(&c, 16 * i))).collect::<Vec<V3>>().try_into().unwrap(), out);
+        st.primitives += 1;
     } else if ROUND.contains(&t) {
         let (cx, cy, cz) = ((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5);
         let (r, hy) = ((mx[0] - mn[0]) * 0.5, (mx[1] - mn[1]) * 0.5);
@@ -364,9 +373,39 @@ fn walk_in(m: &impl Mem, vt: Vt, o: u64, mat: &Mat, flags: (u64, u64), depth: u8
 
 /// Decodes one bound tree (a `.zbn` root) into world triangles; Err when any read or vtable fails.
 pub fn decode_root(m: &impl Mem, image: Option<u64>, root: u64, st: &mut Stats) -> Result<Vec<[V3; 3]>, ()> {
+    decode_bound(m, image, root, false, st)
+}
+
+/// `decode_root` with the rule set chosen: `props` = every child kept, type 13 an 8-corner box (a prop's archetype
+/// bound, model space); else the static map's (flag rule, type 13 prism).
+pub fn decode_bound(m: &impl Mem, image: Option<u64>, root: u64, props: bool, st: &mut Stats) -> Result<Vec<[V3; 3]>, ()> {
     let mut out = Vec::new();
-    walk(m, Vt(image), root, &None, (0, 0), 0, &mut out, st).map_err(|_| ())?;
+    walk(m, Vt(image, props), root, &None, (0, 0), 0, &mut out, st).map_err(|_| ())?;
     Ok(out)
+}
+
+/// The 12 triangles of a type 13 box: top (+y) and bottom (-y) faces of 4 corners each, each ring ordered by angle
+/// around its centre in local x / z (the faces are not the same size, so `box_tris`' mirror rule does not hold).
+fn hex8_tris(p: [V3; 8], out: &mut Vec<[V3; 3]>) {
+    let c = mulv(p.iter().fold([0.0; 3], |a, &q| add(a, q)), 0.125);
+    let mut idx: Vec<usize> = (0..8).collect();
+    idx.sort_by(|&a, &b| p[a][1].total_cmp(&p[b][1]));
+    let ring = |ids: &[usize]| {
+        let m = mulv(ids.iter().fold([0.0; 3], |a, &i| add(a, p[i])), 0.25);
+        let mut r = ids.to_vec();
+        r.sort_by(|&a, &b| (p[a][2] - m[2]).atan2(p[a][0] - m[0]).total_cmp(&(p[b][2] - m[2]).atan2(p[b][0] - m[0])));
+        r
+    };
+    let (lo, hi) = (ring(&idx[..4]), ring(&idx[4..]));
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        out_tri(out, [p[lo[i]], p[lo[j]], p[hi[j]]], c);
+        out_tri(out, [p[lo[i]], p[hi[j]], p[hi[i]]], c);
+    }
+    for r in [&lo, &hi] {
+        out_tri(out, [p[r[0]], p[r[1]], p[r[2]]], c);
+        out_tri(out, [p[r[0]], p[r[2]], p[r[3]]], c);
+    }
 }
 
 #[cfg(windows)]
@@ -378,7 +417,7 @@ unsafe extern "system" {
 
 /// The 1.0.2.1 image: a loaded module whose PE header has this build's size and timestamp.
 #[cfg(windows)]
-fn find_image() -> Option<u64> {
+pub(crate) fn find_image() -> Option<u64> {
     let mut mods = vec![0usize; 1024];
     let mut need = 0u32;
     // SAFETY: the buffer holds 1024 handles and its size is passed.
@@ -396,7 +435,7 @@ fn find_image() -> Option<u64> {
     })
 }
 #[cfg(not(windows))]
-fn find_image() -> Option<u64> {
+pub(crate) fn find_image() -> Option<u64> {
     None
 }
 

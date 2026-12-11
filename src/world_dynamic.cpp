@@ -36,6 +36,7 @@
 #include "object_rails.hpp"   // 2026-12-09 rail-editor: user rails may replace a model's auto lips
 #include "ped_shapes_core.hpp"  // 2026-12-09 dynbounds: ped body parts (capsules / rounded boxes) for sv_set_ped_parts
 #include "mover_core.hpp"       // 2026-12-10 (user): mover / fixed tiers, pose deltas, derived turn speed
+#include "board.hpp"            // 2026-12-11 live prop shapes: board::game_image (build-checked image base)
 
 #include <skatev_runtime.h>
 
@@ -241,6 +242,18 @@ struct State {
     std::atomic<bool> toggle{true};
     HMODULE bound = nullptr;
     SetBodiesFn set_bodies = nullptr;
+    SvNotePropEntityFn note_prop = nullptr;  // 2026-12-11 live prop shapes (null: mode off or an older runtime)
+    bool props_shadow = false;               // 2026-12-11: live_prop_shapes=shadow (unlisted-mover log)
+    bool props_off = false;                  // 2026-12-11: ResolveEntity failed its checks / faulted, or runtime off
+    int notes_left = 0;                      // 2026-12-11: notes per object scan
+    std::unordered_map<uint64_t, int32_t> mem;  // 2026-12-11: per model 0 retry, -1 settled, n > 0 memory tris in use
+    // 2026-12-11 (user, shadow only): models outside dyn_mover_patterns seen moving: track id, where it stood, returned
+    struct Unlisted {
+        uint32_t id;
+        vise::Vec3 spawn;
+        bool returned;
+    };
+    std::unordered_map<uint64_t, Unlisted> unlisted;
     GetHitsFn get_hits = nullptr;
     GetImpulsesFn get_impulses = nullptr;
     std::map<std::pair<uint64_t, uint64_t>, Track> tracks;
@@ -449,6 +462,13 @@ void bind(HMODULE mod) {
     s.get_hits = mod ? reinterpret_cast<GetHitsFn>(GetProcAddress(mod, "sv_get_dynamic_hits")) : nullptr;
     s.get_impulses = mod ? reinterpret_cast<GetImpulsesFn>(GetProcAddress(mod, "sv_get_dynamic_impulses")) : nullptr;
     s.set_parts = mod ? reinterpret_cast<SetPartsFn>(GetProcAddress(mod, "sv_set_ped_parts")) : nullptr;  // dynbounds
+    {  // 2026-12-11 live prop shapes: only with live_prop_shapes=shadow|on (plugin_entry sets the variable)
+        wchar_t m[8] = {};
+        const bool want = GetEnvironmentVariableW(L"SKATEV_LIVE_PROP_SHAPES", m, 8) > 0;
+        s.props_shadow = want && !wcscmp(m, L"shadow");
+        s.note_prop = mod && want ? reinterpret_cast<SvNotePropEntityFn>(GetProcAddress(mod, "sv_note_prop_entity")) : nullptr;
+        if (mod && want) DLOGI("live prop shapes (%ls): sv_note_prop_entity %s", m, s.note_prop ? "yes" : "NO (file shapes only)");
+    }
     if (mod)
         DLOGI("runtime exports: sv_set_dynamic_bodies %s, sv_get_dynamic_hits %s, sv_get_dynamic_impulses %s, "
               "sv_set_ped_parts %s",
@@ -538,6 +558,8 @@ SvQuat quat_from_axes(const float r[3], const float f[3], const float u[3]) {
 }
 
 // Fills one body. Returns false (and counts why) when the entity is skipped.
+int mem_tris(uint64_t model);  // 2026-12-11 live prop shapes (below scan_props)
+
 bool make_body(Track& t, SvDynamicBody& b) {
     State& s = S();
     if (t.kind == kKindPed) {
@@ -643,7 +665,9 @@ bool make_body(Track& t, SvDynamicBody& b) {
         }
         if (ebounds::cfg().on) {
             const ebounds::Status st = t.kind == kKindPed ? ebounds::kNone : ebounds::status(t.model);
-            if (st == ebounds::kReady && ebounds::note_dims(t.model, dm.lo, dm.hi)) {
+            if (t.kind == kKindObject && mem_tris(t.model) > 0) {
+                t.exact = true;  // 2026-12-11 live_prop_shapes=on: the runtime has the model's shape from memory
+            } else if (st == ebounds::kReady && ebounds::note_dims(t.model, dm.lo, dm.hi)) {
                 t.exact = true;
             } else {  // no template, still loading, or rejected by note_dims (index.tsv lists it: not wanted.txt)
                 if (st == ebounds::kNone) ebounds::note_missing(t.model, t.kind, dm.lo, dm.hi);
@@ -1015,12 +1039,140 @@ bool obj_evict_farther(float d, const std::vector<const Track*>& taken, ULONGLON
     return true;
 }
 
+// ---- 2026-12-11 live prop shapes (vise-skate.ini live_prop_shapes=shadow|on) -------------------------------------
+// Script handle -> CObject entity through the engine's ResolveEntity (RVA 0x007BA630, `const scrGuid*` -> entity, RTTI
+// 0x291DD2F1; VISE scarlett_runtime kRvaEntityResolve, used there for peds). Its bytes were checked against the running
+// game 2026-12-11 (extracted/_analysis/engine-decomp/2026-12-11-live-prop-shapes/resolve_entity_bytes_live.txt).
+// Called from the tick right after the scan that returned the handle; build + signature checked once, SEH-wrapped,
+// off for the session on a fault. The runtime does the rest (entity -> instance -> archetype -> bound, prop_shapes.rs).
+constexpr uintptr_t kRvaResolveEntity = 0x007BA630;
+constexpr uint8_t kResolveSig0[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8};
+constexpr uint8_t kResolveSig1[] = {0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48, 0x89, 0xC6, 0x48, 0x8B, 0x00,
+                                    0xBA, 0xF1, 0xD2, 0x1D, 0x29, 0x48, 0x89, 0xF1, 0xFF, 0x50, 0x08};  // at +0x0A
+
+uintptr_t resolve_fn() {
+    static uintptr_t fn = [] {
+        const uintptr_t img = board::game_image();
+        uint8_t b[0x20] = {};
+        SIZE_T got = 0;
+        const bool ok = img && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(img + kRvaResolveEntity), b,
+                                                 sizeof(b), &got) && got == sizeof(b) &&
+                        !std::memcmp(b, kResolveSig0, sizeof(kResolveSig0)) && !std::memcmp(b + 0x0A, kResolveSig1, sizeof(kResolveSig1));
+        DLOGI("live prop shapes: ResolveEntity image+0x%llX %s", static_cast<unsigned long long>(kRvaResolveEntity),
+              ok ? "signature ok" : img ? "SIGNATURE MISMATCH: off" : "no 1.0.2.1 image: off");
+        return ok ? img + kRvaResolveEntity : uintptr_t{0};
+    }();
+    return fn;
+}
+
+// UINTPTR_MAX = faulted. POD only (__try).
+uintptr_t seh_resolve(uintptr_t fn, uint64_t lo, uint64_t hi) noexcept {
+    alignas(16) uint64_t ref[2] = {lo, hi};
+    __try {
+        return reinterpret_cast<uintptr_t(__fastcall*)(const void*)>(fn)(ref);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return UINTPTR_MAX;
+    }
+}
+
+// 2026-12-11 (user): GTA's own fields that may say "this moves", read fault-free from the entity (offsets [live]
+// 2026-12-11, note 2026-12-11-live-prop-shapes.md): entity vtable RVA, type byte +0x30, model info (+0x20) vtable RVA,
+// physics instance (+0x38) vtable RVA, archetype (instance +0x8) type / include flags (+0x28 / +0x2C).
+std::string game_class(uintptr_t e) {
+    const uintptr_t img = board::game_image();
+    auto q = [](uintptr_t a) {
+        uint64_t v = 0;
+        SIZE_T got = 0;
+        return a > 0x10000 && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(a), &v, 8, &got) ? v : 0ull;
+    };
+    auto rva = [&](uint64_t vt) { return vt > img && vt < img + 0x0B06D000u ? vt - img : 0ull; };
+    const uint64_t inst = q(e + 0x38), arch = inst ? q(inst + 8) : 0, fl = arch ? q(arch + 0x28) : 0;
+    char b[200];
+    std::snprintf(b, sizeof(b), "entity vt %llX type %u, model info vt %llX, instance vt %llX, archetype vt %llX flags %08X/%08X",
+                  rva(q(e)), static_cast<unsigned>(q(e + 0x30) & 0xFF), rva(q(q(e + 0x20))), rva(inst ? q(inst) : 0),
+                  rva(arch ? q(arch) : 0), static_cast<unsigned>(fl), static_cast<unsigned>(fl >> 32));
+    return b;
+}
+
+const char* tier_name(uint8_t t) { return t == mover::kMover ? "pattern mover" : t == mover::kFixed ? "fixed" : "prop"; }
+
+// One object per unsettled model (at most notes_left per scan): its entity goes to the runtime, which reads the
+// model's bound from memory (shadow: compare and log; on: use it).
+void note_prop(void* rt, const ebounds::Obj& o) {
+    State& s = S();
+    if (!s.note_prop || s.props_off || !rt || s.notes_left <= 0) return;
+    if (const auto it = s.mem.find(o.model); it != s.mem.end() && it->second != 0) return;
+    const uintptr_t fn = resolve_fn();
+    if (!fn) {
+        s.props_off = true;
+        return;
+    }
+    --s.notes_left;
+    const uintptr_t e = seh_resolve(fn, o.h.lo, o.h.hi);
+    if (e == UINTPTR_MAX) {
+        s.props_off = true;
+        DLOGW("live prop shapes: ResolveEntity FAULTED: off for this session (file shapes)");
+        return;
+    }
+    if (!e) return;  // handle already dead: another object of the model next scan
+    if (s.props_shadow && !s.mem.count(o.model))  // 2026-12-11 (user): ours vs GTA's own fields, once per model
+        DLOGI("prop class %s (%016llX) at (%.1f, %.1f, %.1f): ours %s; game: %s", ebounds::name_of(o.model),
+              static_cast<unsigned long long>(o.model), o.pos.x, o.pos.y, o.pos.z, tier_name(ebounds::tier(o.model)),
+              game_class(e).c_str());
+    const uint32_t r = s.note_prop(rt, static_cast<uint32_t>(o.model), e, o.pos.x, o.pos.y, o.pos.z);
+    if (r == 0) {
+        s.props_off = true;
+        DLOGI("live prop shapes: the runtime is off (mode off, or no GTA VI 1.0.2.1 image)");
+        return;
+    }
+    s.mem[o.model] = r == 1 ? 0 : r == 2 ? -1 : static_cast<int32_t>(r & 0x7FFFFFFFu);
+}
+
+// Memory shape triangles in use for the model (live_prop_shapes=on), else 0.
+int mem_tris(uint64_t model) {
+    const auto it = S().mem.find(model);
+    return it != S().mem.end() && it->second > 0 ? it->second : 0;
+}
+
+// 2026-12-11 (user, live_prop_shapes=shadow only, log only): a tracked object outside dyn_mover_patterns whose
+// position changed between two scans of the same handle (> 5 cm), not knocked by the skater, logged once per model
+// (name, where, how far / fast) and once more if it comes back to where it stood: candidates for dyn_mover_patterns
+// (gates, garage doors, lifts, swinging barriers). Same handle only: a place match may be another object of the model.
+void note_unlisted_move(const Track& t, const ebounds::Obj& o, ULONGLONG now) {
+    State& s = S();
+    if (!s.props_shadow || t.tier == mover::kMover || t.knocked || now < t.follow_until || now < t.ghost_until ||
+        t.h.lo != o.h.lo || t.h.hi != o.h.hi || !t.scanned)
+        return;
+    const float d = dist3(o.pos, t.pos);
+    const auto it = s.unlisted.find(t.model);
+    if (it != s.unlisted.end()) {
+        if (it->second.id == t.id && !it->second.returned && d > 0.05f && dist3(o.pos, it->second.spawn) < 0.05f) {
+            it->second.returned = true;
+            DLOGI("unlisted mover %s (%016llX) #%u returned to (%.2f, %.2f, %.2f)", ebounds::name_of(t.model),
+                  static_cast<unsigned long long>(t.model), t.id, o.pos.x, o.pos.y, o.pos.z);
+        }
+        return;
+    }
+    if (!(d > 0.05f)) return;
+    s.unlisted[t.model] = {t.id, t.spawn, false};
+    const float dt = static_cast<float>(now - t.scanned) / 1000.0f;
+    const uintptr_t fn = s.props_off ? 0 : resolve_fn();
+    const uintptr_t e = fn ? seh_resolve(fn, o.h.lo, o.h.hi) : 0;
+    if (e == UINTPTR_MAX) s.props_off = true;
+    DLOGI("unlisted mover %s (%016llX) #%u moved %.2f m in %.2f s (%.2f m/s) at (%.2f, %.2f, %.2f), %.2f m from where it "
+          "stood; ours %s (not in dyn_mover_patterns); game: %s", ebounds::name_of(t.model),
+          static_cast<unsigned long long>(t.model), t.id, d, dt, dt > 0 ? d / dt : 0.0f, o.pos.x, o.pos.y, o.pos.z,
+          dist3(o.pos, t.spawn), tier_name(ebounds::tier(t.model)),
+          e && e != UINTPTR_MAX ? game_class(e).c_str() : "entity not resolved");
+}
+
 // Full scan every bnd_props_ms: refresh handles, add new props (nearest first, bnd_props_max), count misses.
-void scan_props(const vise::Vec3& me, ULONGLONG now) {
+void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
     State& s = S();
     const ebounds::Cfg& bc = ebounds::cfg();
     if (!bc.on || !bc.props || now < s.next_obj_scan || !finite3(me)) return;
     s.next_obj_scan = now + static_cast<ULONGLONG>(bc.props_ms);
+    s.notes_left = 4;  // 2026-12-11 live prop shapes: a model's read is a few hundred us; bounded per scan
     std::vector<ebounds::Obj> objs;
     if (!ebounds::scan_objects(me, bc.props_radius, std::max(bc.props_max * 4, 64), objs)) {
         ++s.sec.o_scan_fail;  // a failed scan counts no misses
@@ -1039,6 +1191,7 @@ void scan_props(const vise::Vec3& me, ULONGLONG now) {
         Track* t = obj_match(o, s.cfg.obj_match_m, taken, now);
         if (t) {
             (t->h.lo == o.h.lo && t->h.hi == o.h.hi ? s.sec.o_by_handle : s.sec.o_by_place) += 1;
+            note_unlisted_move(*t, o, now);  // 2026-12-11 (user): shadow log of non-pattern objects that move
             obj_refresh(*t, o, now);
         } else if (count < bc.props_max || ebounds::tier(o.model) == mover::kMover) {  // 2026-12-10 (user): movers always
             t = obj_new(o, now);
@@ -1053,6 +1206,7 @@ void scan_props(const vise::Vec3& me, ULONGLONG now) {
             continue;
         }
         taken.push_back(t);
+        note_prop(rt, o);  // 2026-12-11 live prop shapes
     }
     // misses: a tracked prop well inside the scan radius that no scanned object matched
     for (auto it = s.tracks.begin(); it != s.tracks.end();) {
@@ -1327,7 +1481,7 @@ bool obj_body(Track& t, SvDynamicBody& b, ULONGLONG now) {
             b.angular_velocity = {0, 0, 0};
         }
         if (ebounds::cfg().on) {  // template loads are budgeted per tick: the status may have changed
-            t.exact = ebounds::status(t.model) == ebounds::kReady;
+            t.exact = ebounds::status(t.model) == ebounds::kReady || mem_tris(t.model) > 0;  // 2026-12-11 memory shape
             b.model_hash = t.exact ? static_cast<uint32_t>(t.model) : 0u;
         }
         ++s.sec.o_reused;
@@ -1658,7 +1812,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         }
     }
     ebounds::begin_tick();  // 2026-12-09 entity bounds
-    scan_props(me, now);    // 2026-12-09 entity bounds; 2026-12-09 dynobj: identity, misses, nearest-first cap
+    scan_props(me, now, rt);  // 2026-12-09 entity bounds; 2026-12-09 dynobj: identity, misses, nearest-first cap
     obj_follow_tick(now);   // 2026-12-09 dynobj: knocked props
     mover_tick(now);        // 2026-12-10 (user): movers re-found at their tier's cadence
     std::vector<Track*> nearby;
@@ -1781,7 +1935,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         }
         if (t->exact) {  // 2026-12-09 entity bounds: over the triangle budget the rest go as boxes
             const ebounds::Model* m = ebounds::model(t->model);
-            const int n = m ? static_cast<int>(m->n_tris) : 0;
+            const int n = mem_tris(t->model) ? mem_tris(t->model) : m ? static_cast<int>(m->n_tris) : 0;  // 2026-12-11
             // 2026-12-09 dynobj2: props have their own budget (bnd_tri_budget_props), cars / peds bnd_tri_budget
             // 2026-12-10 (user): movers have their own (bnd_tri_budget_movers: a bridge deck is ~8.5k triangles)
             const bool mv = t->obj && t->tier == mover::kMover;
@@ -1860,8 +2014,9 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         }
         if (ebounds::cfg().on)  // 2026-12-09 entity bounds
             DLOGI("1 s exact: avg %.1f bodies with exact templates (%.0f triangles), %.1f props (object scan listed %u), "
-                  "%u sends over the triangle budget, %zu entity rails",
-                  c.exact_sum / tk, c.exact_tris_sum / tk, c.obj_sum / tk, c.objects_listed, c.over_budget, s.rails_count);
+                  "%u sends over the triangle budget, %zu entity rails; unlisted movers seen %zu",
+                  c.exact_sum / tk, c.exact_tris_sum / tk, c.obj_sum / tk, c.objects_listed, c.over_budget, s.rails_count,
+                  s.unlisted.size());
         if (ebounds::cfg().on && ebounds::cfg().props) {  // 2026-12-09 dynobj: prop identity / presence / knocks
             uint32_t tracked = 0, fallen = 0, marked = 0;
             for (const auto& kv : s.tracks)
@@ -1908,7 +2063,8 @@ void boxes(std::vector<SvBox>& out, int which) {  // 0.8.0 collision view
         }
         if (s.bodies[i].model_hash != 0 && ebounds::cfg().on && ebounds::cfg().view && i < s.sent_keys.size()) {
             auto it = s.tracks.find(s.sent_keys[i]);  // 2026-12-09 entity bounds: exact ones are drawn by exact_lines
-            if (it != s.tracks.end() && it->second.exact) continue;
+            // 2026-12-11: a memory-only shape (no template edges to draw) keeps its box in the view
+            if (it != s.tracks.end() && it->second.exact && ebounds::model(it->second.model)) continue;
         }
         out.push_back(s.bodies[i].fallback);
     }
