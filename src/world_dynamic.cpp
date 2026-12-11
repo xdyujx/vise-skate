@@ -1349,7 +1349,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.ped_bones_radius = std::clamp(static_cast<float>(ini_num(ini, "dyn_ped_bones_radius", 15)), 1.0f, 60.0f);
     c.ped_radius = std::clamp(static_cast<float>(ini_num(ini, "dyn_ped_radius", 0.25)), 0.1f, 0.6f);
     c.ped_part_scale = std::clamp(static_cast<float>(ini_num(ini, "dyn_ped_part_scale", 1.0)), 0.5f, 2.0f);
-    c.ped_mass = std::clamp(static_cast<float>(ini_num(ini, "dyn_ped_mass", 75)), 20.0f, 200.0f);
+    c.ped_mass = std::clamp(static_cast<float>(ini_num(ini, "dyn_ped_mass", 75)), 1.0f, 200.0f);  // 2026-12-10 (user): >= 1 kg (light NPCs: the skater plows through)
     // 2026-12-09 dynobj
     c.obj_miss_scans = std::clamp(static_cast<int>(ini_num(ini, "dyn_obj_miss_scans", 3)), 1, 50);
     c.obj_match_m = std::clamp(static_cast<float>(ini_num(ini, "dyn_obj_match_m", 0.75)), 0.05f, 5.0f);
