@@ -3738,7 +3738,6 @@ constexpr int kRightHand = 22798;                             // SKEL_R_Hand id1
 constexpr uint64_t SHOOT_TRIGGER = 0xEAAB194FB3A80D82ull;  // PED::_SHOOT_TRIGGER_AT_COORDS h, v3, b, f32, i32, f32 -> h [dis, scr]
 constexpr uint64_t FORCED_AIM = 0x514D02F02A033E99ull;  // PLAYER::SET_PLAYER_FORCED_AIM i32, b, h, i32, b, b [corroborated]
 constexpr uint64_t IS_PED_AIMING = 0x4A3021953243129Dull;     // PED::_IS_PED_AIMING h -> b [scr]
-constexpr uint64_t IS_FREE_AIMING = 0xB41E31626C906982ull;    // PLAYER::IS_PLAYER_FREE_AIMING i32 -> b [name]
 constexpr uint64_t PED_FORCE_AIM = 0x5B0D5C1759968CEC;  // PED::_SET_PED_FORCE_AIM h, b (RE note 3c: bit 9 at +0x174)
 bool aiming = false;
 uint32_t weapon = 0;
@@ -3750,7 +3749,6 @@ uint32_t clip_weapon = 0;
 int clip = 0, clip_max = 0;
 ULONGLONG reload_until = 0;
 bool aim_started = false;  // set when an aim starts (the camera drift check resets)
-bool aim_diag_reset = false;  // set when an aim starts (the state log prints its first line)
 constexpr uint64_t GAMEPLAY_CAM_COORD = 0xF467A691A6ACDFDFull;  // CAMERA::GET_GAMEPLAY_CAM_COORD -> v3 [name]
 bool reloading() { return reload_until && GetTickCount64() < reload_until; }
 
@@ -3770,7 +3768,6 @@ void set_aim(bool on, const char* why) {
     if (aiming == on) return;
     aiming = on;
     aim_started = on;
-    aim_diag_reset = on;
     {  // 2026-12-10 experiments (RE note 3c): GTA actions enabled this aim? (gun_free_controls 2 = every other aim)
         static uint32_t aims = 0;
         const int m = g->cfg.gun_free_controls;
@@ -3870,6 +3867,25 @@ void fire(const vise::NativeHandle& ped) {
     // starts at the drawn (Skate-posed) right hand, not the body.
     vise::Vec3 to{cp.x + dx * 300.0f, cp.y + dy * 300.0f, cp.z + dz * 300.0f};
     const bool hit = aimmark::centre_hit(ped, to);
+    // 2026-12-10 RE (brain world/skate/notes/2026-12-10-native-shooting-re.md): _SHOOT_TRIGGER_AT_COORDS fires the gun
+    // in the ped's hand from its muzzle through CWeapon::Fire (ammo, flash, sound); only the direction comes from `to`.
+    // Layout as the scripts call it: (ped, coord, 1, -1.0f, attach point 0 = primary hand, -1.0f). ini gun_native_fire=0:
+    // the script bullet below instead (only it needs the start point, review D11).
+    if (g->cfg.gun_native_fire) {
+        vise::NativeCall t;
+        t.push_handle(ped);
+        t.push_vec3(to);
+        t.push_bool(true);
+        t.push_f32(-1.0f);
+        t.push_i32(0);
+        t.push_f32(-1.0f);
+        if (nat(SHOOT_TRIGGER, t, "_SHOOT_TRIGGER_AT_COORDS")) {
+            if (++shots <= 3 || shots % 50 == 0)
+                LOGI("gun: shot #%u: the gun's muzzle (_SHOOT_TRIGGER_AT_COORDS) to %s (%.1f, %.1f, %.1f), weapon 0x%08X",
+                     shots, hit ? "the crosshair hit" : "300 m out", to.x, to.y, to.z, weapon);
+            return;
+        }
+    }
     vise::Vec3 from{NAN, NAN, NAN};
     // 2026-12-10: _GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE gave (-0.2, -0.3, -0.2) (not world space): every shot came
     // from near the map origin. GET_PED_BONE_COORDS (world), kept only within 3 m of the ped.
@@ -3903,26 +3919,6 @@ void fire(const vise::NativeHandle& ped) {
         const float ux = to.x - from.x, uy = to.y - from.y, uz = to.z - from.z;
         const float len = std::sqrt(ux * ux + uy * uy + uz * uz);
         if (len > 0.5f) from = {from.x + ux / len * 0.3f, from.y + uy / len * 0.3f, from.z + uz / len * 0.3f};
-    }
-    // 2026-12-10 RE (brain world/skate/notes/2026-12-10-native-shooting-re.md): _SHOOT_TRIGGER_AT_COORDS fires the gun
-    // in the ped's hand from its muzzle through CWeapon::Fire (ammo, flash, sound); only the direction comes from `to`.
-    // Layout as the scripts call it: (ped, coord, 1, -1.0f, attach point 0 = primary hand, -1.0f). ini gun_native_fire=0:
-    // the script bullet below instead.
-    if (g->cfg.gun_native_fire) {
-        vise::NativeCall t;
-        t.push_handle(ped);
-        t.push_vec3(to);
-        t.push_bool(true);
-        t.push_f32(-1.0f);
-        t.push_i32(0);
-        t.push_f32(-1.0f);
-        if (nat(SHOOT_TRIGGER, t, "_SHOOT_TRIGGER_AT_COORDS")) {
-            src = "the gun's muzzle (_SHOOT_TRIGGER_AT_COORDS)";
-            if (++shots <= 3 || shots % 50 == 0)
-                LOGI("gun: shot #%u: %s to %s (%.1f, %.1f, %.1f), weapon 0x%08X", shots, src,
-                     hit ? "the crosshair hit" : "300 m out", to.x, to.y, to.z, weapon);
-            return;
-        }
     }
     vise::NativeCall c;
     c.push_vec3(from);
@@ -3959,7 +3955,6 @@ void force_aim() {
 // INPUT_AIM forced with SET_CONTROL_VALUE_NEXT_FRAME lasts one frame, so a tick gap >= 2 leaves a frame unforced. While
 // aiming, each such tick is logged ("beat:", first 50 per aim) to compare with the flicker times; gap-0 ticks (two
 // ticks in one frame) and gap >= 2 ticks are counted for the lean line.
-int32_t frame_gap = 1;
 uint64_t gap0 = 0, gap2 = 0;
 void beat_tick(bool riding) {
     static int32_t last = 0;
@@ -3967,12 +3962,12 @@ void beat_tick(bool riding) {
     static bool was_aiming = false;
     static int64_t aim_q = 0;
     if (!riding) {
-        last = 0, frame_gap = 1, was_aiming = false;
+        last = 0, was_aiming = false;
         return;
     }
     vise::NativeCall fc;
     const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
-    frame_gap = last && frame ? frame - last : 1;
+    const int32_t frame_gap = last && frame ? frame - last : 1;
     last = frame;
     if (frame_gap == 0) ++gap0;
     else if (frame_gap >= 2) ++gap2;
@@ -4047,32 +4042,24 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
     const ULONGLONG now = GetTickCount64();
     const bool rt = pad.right_trigger > 128;
     // 2026-12-10 (user): GTA's camera was left behind the rider after a few aims (forced aim suspected). Once a second:
-    // gameplay camera to ped distance; past 12 m the forced aim stops for the rest of this aim, to test that.
+    // gameplay camera to ped distance; past 12 m the forced aim (reticle) stops for the rest of this aim.
     static bool no_force = false;
     static ULONGLONG next_drift = 0;
     if (aim_started) no_force = false, next_drift = now + 1000, aim_started = false;
-    if (now >= next_drift) {
+    if (now >= next_drift && !no_force) {
         next_drift = now + 1000;
         vise::NativeCall c;
         if (nat(GAMEPLAY_CAM_COORD, c, "GET_GAMEPLAY_CAM_COORD")) {
             const vise::Vec3 cp = c.return_vec3(0), pp = coords(player_ped());
             const float d = std::sqrt((cp.x - pp.x) * (cp.x - pp.x) + (cp.y - pp.y) * (cp.y - pp.y) + (cp.z - pp.z) * (cp.z - pp.z));
-            vise::NativeCall pa, fa;
-            pa.push_handle(player_ped());
-            fa.push_i32(0);
-            const int ped_aim = nat(IS_PED_AIMING, pa, "_IS_PED_AIMING") ? pa.return_bool(0) : -1;
-            const int free_aim = nat(IS_FREE_AIMING, fa, "IS_PLAYER_FREE_AIMING") ? fa.return_bool(0) : -1;
-            LOGI("gun: GTA camera %.1f m from the rider%s; GTA aiming: ped %d, free aim %d (upper body from GTA: %d)", d,
-                 no_force ? " (forced aim off)" : "", ped_aim, free_aim, g->cfg.gun_upper_gta ? 1 : 0);
-            if (d > 12.0f && !no_force) {
+            if (d > 12.0f) {
                 no_force = true;
                 LOGW("gun: GTA camera left behind (%.1f m): forced aim (reticle) off for this aim", d);
             }
         }
     }
-    // 2026-12-10 experiments (RE note 3c): #1 _SET_PED_FORCE_AIM(ped, 1) every tick (its bit is copied into the parent
-    // task when the gun task 0x152 is made, then cleared); #3 game frames between our ticks; #5 only 2 state reads.
-    // Logged on change: aiming, task 0x152 active, frames since the last tick.
+    // 2026-12-10 experiment (RE note 3c, #1): _SET_PED_FORCE_AIM(ped, 1) every tick (its bit is copied into the parent
+    // task when the gun task 0x152 is made, then cleared). _IS_PED_AIMING feeds the camera hand-off.
     {
         const vise::NativeHandle pp = player_ped();
         if (g->cfg.gun_force_aim) {
@@ -4081,21 +4068,9 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
             c.push_bool(true);
             nat(PED_FORCE_AIM, c, "_SET_PED_FORCE_AIM");
         }
-        static uint32_t prev = 0xFFFFFFFFu;
-        vise::NativeCall a, tk;
+        vise::NativeCall a;
         a.push_handle(pp);
-        tk.push_handle(pp);
-        tk.push_i32(0x152);
-        const uint32_t aim = nat(IS_PED_AIMING, a, "_IS_PED_AIMING") && a.return_bool(0) ? 1u : 0u;
-        camera::g_gta_aiming.store(aim != 0);
-        const uint32_t task = nat(0x3855BEAA4F89FCCEull, tk, "GET_IS_TASK_ACTIVE") && tk.return_bool(0) ? 1u : 0u;
-        const int32_t gap = frame_gap;  // beat_tick, earlier this tick
-        const uint32_t bits = aim | task << 1 | static_cast<uint32_t>(std::clamp(gap, 0, 9)) << 2;
-        if (aim_diag_reset) prev = 0xFFFFFFFFu, aim_diag_reset = false;
-        if (bits != prev) {
-            prev = bits;
-            LOGI("gun state: aiming %u, gun task 0x152 %u, game frames since last tick %d", aim, task, gap);
-        }
+        camera::g_gta_aiming.store(nat(IS_PED_AIMING, a, "_IS_PED_AIMING") && a.return_bool(0));
     }
     if (!no_force) force_aim();  // GTA's reticle
     if (rt && now >= next_shot && !reloading() && clip > 0) {
