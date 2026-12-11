@@ -3940,6 +3940,36 @@ void force_aim() {
     nat(SET_CONTROL_VALUE, c, "SET_CONTROL_VALUE_NEXT_FRAME");
 }
 
+// 2026-12-10 review H1 / S8 (tick/frame beat probe): game frames between skating ticks, one GET_FRAME_COUNT per tick.
+// INPUT_AIM forced with SET_CONTROL_VALUE_NEXT_FRAME lasts one frame, so a tick gap >= 2 leaves a frame unforced. While
+// aiming, each such tick is logged ("beat:", first 50 per aim) to compare with the flicker times; gap-0 ticks (two
+// ticks in one frame) and gap >= 2 ticks are counted for the lean line.
+int32_t frame_gap = 1;
+uint64_t gap0 = 0, gap2 = 0;
+void beat_tick(bool riding) {
+    static int32_t last = 0;
+    static uint32_t logged = 0;
+    static bool was_aiming = false;
+    static int64_t aim_q = 0;
+    if (!riding) {
+        last = 0, frame_gap = 1, was_aiming = false;
+        return;
+    }
+    vise::NativeCall fc;
+    const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
+    frame_gap = last && frame ? frame - last : 1;
+    last = frame;
+    if (frame_gap == 0) ++gap0;
+    else if (frame_gap >= 2) ++gap2;
+    if (aiming && !was_aiming) logged = 0, aim_q = perf::now();
+    was_aiming = aiming;
+    if (aiming && frame_gap >= 2 && logged < 50) {
+        ++logged;
+        LOGI("beat: aim +%.1f ms: %d game frames since the last tick (frame %d)",
+             static_cast<double>(perf::now() - aim_q) * 1e3 / static_cast<double>(g->qpc_freq.QuadPart), frame_gap, frame);
+    }
+}
+
 
 // Tick, before skate_tick: changes the pad Skate gets.
 void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
@@ -4037,22 +4067,19 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
             nat(PED_FORCE_AIM, c, "_SET_PED_FORCE_AIM");
         }
         static uint32_t prev = 0xFFFFFFFFu;
-        static int32_t last_frame = 0;
-        vise::NativeCall a, tk, fc;
+        vise::NativeCall a, tk;
         a.push_handle(pp);
         tk.push_handle(pp);
         tk.push_i32(0x152);
         const uint32_t aim = nat(IS_PED_AIMING, a, "_IS_PED_AIMING") && a.return_bool(0) ? 1u : 0u;
         camera::g_gta_aiming.store(aim != 0);
         const uint32_t task = nat(0x3855BEAA4F89FCCEull, tk, "GET_IS_TASK_ACTIVE") && tk.return_bool(0) ? 1u : 0u;
-        const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
-        const int32_t gap = last_frame ? frame - last_frame : 0;
-        last_frame = frame;
-        const uint32_t bits = aim | task << 1 | static_cast<uint32_t>(std::min(gap, 9)) << 2;
+        const int32_t gap = frame_gap;  // beat_tick, earlier this tick
+        const uint32_t bits = aim | task << 1 | static_cast<uint32_t>(std::clamp(gap, 0, 9)) << 2;
         if (aim_diag_reset) prev = 0xFFFFFFFFu, aim_diag_reset = false;
         if (bits != prev) {
             prev = bits;
-            LOGI("gun state: aiming %u, gun task 0x152 %u, game frames since last tick %d (frame %d)", aim, task, gap, frame);
+            LOGI("gun state: aiming %u, gun task 0x152 %u, game frames since last tick %d", aim, task, gap);
         }
     }
     if (!no_force) force_aim();  // GTA's reticle
@@ -4455,6 +4482,7 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
     const uint64_t now = GetTickCount64();
     if (!skating) {
         n = 0, pose_sum = pose_max = rest_sum = rest_max = 0, next = now + 5000;
+        gun::gap0 = gun::gap2 = 0;
         return;
     }
     const double pu = static_cast<double>(pose_q) * f, ru = static_cast<double>(rest_q) * f;
@@ -4467,10 +4495,12 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
     next = now + 5000;
     skel::LeanPerf lp;
     skel::lean_perf(lp);
-    logf(VISE_LOG_INFO, "lean (5 s): %llu ticks; pose tick %.0f us avg / %.0f max; garment+cloth+diag ticks %.0f us avg / %.0f "
+    logf(VISE_LOG_INFO, "lean (5 s): %llu ticks (game frames since the last tick: 0 in %llu, 2+ in %llu); pose tick %.0f us "
+             "avg / %.0f max; garment+cloth+diag ticks %.0f us avg / %.0f "
              "max; pose writer hook (ours, player) %.1f us avg / %.0f max over %llu calls; cloth job hook (ours) %.1f us "
              "avg / %.0f max over %llu jobs",
-             static_cast<unsigned long long>(n), pose_sum / static_cast<double>(n), pose_max,
+             static_cast<unsigned long long>(n), static_cast<unsigned long long>(gun::gap0),
+             static_cast<unsigned long long>(gun::gap2), pose_sum / static_cast<double>(n), pose_max,
              rest_sum / static_cast<double>(n), rest_max, lp.writer_avg_us, lp.writer_max_us,
              static_cast<unsigned long long>(lp.writer_n), lp.cloth_avg_us, lp.cloth_max_us,
              static_cast<unsigned long long>(lp.cloth_n));
@@ -4492,6 +4522,7 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
          static_cast<unsigned long long>(lp.path_n[2]), lp.path_avg_us[3], lp.path_max_us[3],
          static_cast<unsigned long long>(lp.path_n[3]));
     n = 0, pose_sum = pose_max = rest_sum = rest_max = 0;
+    gun::gap0 = gun::gap2 = 0;
 }
 
 void VISE_CALL on_pose_toggle(void*, int32_t on) { pose::set_enabled(on != 0); }
@@ -5089,6 +5120,7 @@ void tick_body() {
         const quickmenu::TickOut qo = quickmenu::tick(qi);
         run_pad.buttons = static_cast<uint16_t>((run_pad.buttons & ~qo.mask) | qo.add);
         if (qo.rs_override) run_pad.right_x = qo.rs_x, run_pad.right_y = qo.rs_y;
+        gun::beat_tick(qi.riding);  // 2026-12-10 review H1: tick/frame beat probe (before gun::tick)
         gun::tick(pad, run_pad, qi.riding && !qi.menu_open, qi.on_board);  // 2026-12-10 (user): gun mode
         switch (qo.host) {
             case quickmenu::Action::open_boards: skate_ui::menu_request_direct(skate_ui::Direct::boards); break;
