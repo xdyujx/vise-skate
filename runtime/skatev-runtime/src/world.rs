@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles from the GTA VI plugin as the static world (sv_set_host_world; Apache-2.0, see NOTICE).
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live StaticBounds merged over the host's tiles (live_static_bounds=on, around_on).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live StaticBounds merged over the host's tiles (live_static_bounds=on, around_on); build counters for the live stats (stats.rs).
 //! Static GTA collision around the skater, as Skate collision + grind rails.
 //! The static map is GTA's own loaded collision, read from its physics level
 //! (`live.rs`), never from per-frame GTA raycasts; moving GTA entities are
@@ -126,6 +126,15 @@ impl StaticWorld {
     /// Collision and rails around GTA point `center`, from GTA's loaded
     /// collision (which already holds whatever map states are active).
     pub fn around(&mut self, center: Vec3) -> Result<Area, String> {
+        let t = std::time::Instant::now();
+        let area = self.around_any(center);
+        if let Ok(a) = &area {
+            crate::stats::build(t.elapsed(), a.triangles.len()); // 2026-12-11 live stats
+        }
+        area
+    }
+
+    fn around_any(&mut self, center: Vec3) -> Result<Area, String> {
         let Some(level) = self.live else {
             return match self.host.clone() {
                 Some(host) => match self.on.clone() {
@@ -232,6 +241,13 @@ impl StaticWorld {
             area.changed.map_or(String::new(), |n| format!(", {n} triangles changed"))
         );
         on.log(&line);
+        {
+            use crate::stats::*; // 2026-12-11 live stats
+            set(WALK_LAST_NS, walked.as_nanos() as u64);
+            for (i, v) in [(LIVE_PIECES, walk.decoded), (LIVE_FAILED, walk.failed), (LIVE_STALE, walk.stale), (LIVE_TRIS, m.live), (HOST_TRIS, m.host), (TILE_TRIS, m.tiles_kept)] {
+                set(i, v as u64);
+            }
+        }
         area.note = format!("{line}; {}", area.note);
         on.record_build(Some(crate::static_bounds::Built { pieces: walk.pieces, cells: m.fallback, sig }));
         Ok(area)

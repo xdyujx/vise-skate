@@ -1,6 +1,7 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: prop_shapes module and the sv_note_prop_entity export (prop / mover shapes from memory).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: stats module and the sv_get_stats export (live stats for tools/debug-view).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
 #![allow(non_snake_case)]
@@ -28,6 +29,7 @@ pub mod world;
 pub mod live;
 pub mod static_bounds;
 pub mod prop_shapes;
+pub mod stats;
 pub mod materials;
 pub mod surfaces;
 pub mod ground;
@@ -446,6 +448,7 @@ fn file_logger(path: Option<PathBuf>) -> worker::Log {
     });
     let file = Mutex::new(file);
     let start = std::time::Instant::now();
+    stats::log_started(); // 2026-12-11 live stats: sv_get_stats reports times on this log's clock
     Arc::new(move |msg: &str| {
         if let Ok(mut f) = file.lock()
             && let Some(f) = f.as_mut()
@@ -1841,6 +1844,19 @@ pub unsafe extern "C" fn sv_note_prop_entity(rt: *mut c_void, model_hash: u32, e
             return prop_shapes::OFF;
         }
         prop_shapes::note(model_hash, entity, [x, y, z])
+    })
+}
+
+/// 2026-12-11 live stats (optional export): the runtime's counters for the host's once-a-second stats record
+/// (`stats::SvStats`; `out.size` must be set by the caller). Atomic reads only. Returns 1, 0 on a size mismatch.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_get_stats(_rt: *const c_void, out: *mut stats::SvStats) -> u32 {
+    guard(0, || {
+        if out.is_null() || unsafe { (*out).size } as usize != size_of::<stats::SvStats>() {
+            return 0;
+        }
+        unsafe { *out = stats::read() };
+        1
     })
 }
 

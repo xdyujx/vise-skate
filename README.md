@@ -242,7 +242,7 @@ shapes, X switches its skating collision (body: Off / Cars / On), B its walking 
 | `Setup - Player.cmd`, `Setup - Developer.cmd`, `setup-gui.ps1` | the setup wizard |
 | `downloads.json`, `downloads/` | pinned external files (`downloads/` not committed; the release pre-fills it) |
 | `tools/automesh`, `tools/card_render`, `tools/clearance`, `tools/mapapproach` | offline harnesses (not part of the build) |
-| `tools/debug-view/` | stutter debug view: open `index.html` in Chrome / Edge, follow `bin\` live or open the logs (`?selftest`; header of `app.js` explains the time axis) |
+| `tools/debug-view/` | stutter debug view: open `index.html` in Chrome / Edge, follow `bin\` live (numbers from `plugins\skate\skate-stats.jsonl`, one record a second written by the plugin) or open the logs (`?selftest`; header of `app.js` explains the time axis) |
 | `setup.ps1`, `install.ps1`, `setup.config.example.ps1`, `tools/skate-config.ps1` | setup, install, configuration |
 | `generated/` | **not committed**: everything built from your game files |
 

@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles and the velocity boost on the Skate worker (GTA VI port; Apache-2.0, see NOTICE).
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host worlds handed to the live StaticBounds shadow thread.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host worlds handed to the live StaticBounds shadow thread; step / install counters for the live stats (stats.rs).
 //! The Skate session thread. Mirrors the pinned mashup's `iw4l-skate` worker
 //! (crates/render_anim/src/skate.rs): one retained session, fixed-period
 //! advancement owned by Skate (`Session::period`), collision rebuilt off the
@@ -1337,6 +1337,7 @@ fn run(
                         s.install_collision(prepared)?;
                         s.set_dynamic_surfaces(&latest_dynamic);
                         perf.install(t.elapsed());
+                        crate::stats::install(t.elapsed(), n, r); // 2026-12-11 live stats
                         let first = built_at == PRELOAD_AT;
                         built_at = centre;
                         installed_bounds = Arc::new(bounds);
@@ -1409,6 +1410,10 @@ fn run(
                         ),
                         None => "host world withdrawn".to_string(),
                     });
+                    if let Some(h) = &host {
+                        crate::stats::set(crate::stats::HOST_GEN, h.generation as u64); // 2026-12-11 live stats
+                        crate::stats::set(crate::stats::HOST_WORLD_TRIS, h.tris.len() as u64);
+                    }
                     w.set_host(host);
                     // live_static_bounds=on with a merged area installed: the live-bounds thread decides whether this
                     // set changes anything the area uses (static_bounds::host_sig), not every push
@@ -1580,6 +1585,7 @@ fn run(
             }
             s.advance()?;
             perf.tick(t.elapsed());
+            crate::stats::step(t.elapsed()); // 2026-12-11 live stats
             let boost_report = s.take_velocity_boost_report();
             if let Some(r) = &boost_report {
                 log(&boost_report_line(r));

@@ -23,6 +23,7 @@
 #include "skate_data.hpp"  // 2026-12-09 runtime-data: park rails / templates / statics from park_rails.bin
 #include "rail_clearance.hpp"  // 2026-12-09 clearfast: the clearance pass (pure part, worker threads)
 #include "world_cache.hpp"  // 2026-12-09 dynobj2: map rails approach check (walkable surface below)
+#include "stats.hpp"        // 2026-12-11 live stats
 
 #include <algorithm>
 #include <atomic>
@@ -2654,6 +2655,11 @@ bool tick(const vise::NativeHandle& ped, bool active, HMODULE rt_mod, void* rt) 
     if (now >= s.next_log) {
         s.next_log = now + 1000;
         if (en && active && (s.sec.ticks || s.sec.wall_skips || s.sec.reprobes)) {
+            {  // 2026-12-11 live stats
+                stats::Rec& r = stats::cur();
+                r.have_rails = true, r.r_in_range = s.in_range, r.r_total = static_cast<uint32_t>(s.rails.size());
+                r.r_emitted = s.emitted, r.r_tris = static_cast<uint32_t>(s.tris.size());
+            }
             RLOGI("1 s: %u of %zu rails in range (map rails %u, %u capped) -> %u emitted (%zu tris) | verify: %llu probes (%llu failed), "
                   "%u rails checked, %u with GTA collision on the line, %u aligned | helpers: %llu wall columns "
                   "skipped, %llu fine samples re-probed under a rail (%llu landed lower) | clearance %u runs %.0f us avg "
