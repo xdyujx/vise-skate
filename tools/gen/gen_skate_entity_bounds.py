@@ -85,6 +85,8 @@ BOX_ENVELOPE = 0.5      # a box child with more volume than this share of the ot
 MAX_CELL = 0.12        # clustering never moves a vertex more than about this (keeps roofs and tops in place)
 MIN_PIECE = 0.06        # pieces smaller than this in every axis are dropped (hinges, lamp markers)
 T_WHEEL = 8
+T_HEX8 = 13  # 8-corner convex box (zbn.ROUND lists it for find_root; walk reads its corners)
+DECODER = 'decoder 2026-12-10'  # in index.tsv's header; an index without it is rebuilt (same string as bounds.rs)
 
 M64 = (1 << 64) - 1
 
@@ -320,6 +322,10 @@ def walk(b, o, mat, out, counts):
         r = max(mx[1] - mn[1], mx[2] - mn[2]) * 0.5
         a, c = zbn._xf(mat, (mn[0], cy, cz)), zbn._xf(mat, (mx[0], cy, cz))
         out.append(Piece('convex', pts=ring_points(a, c, r), src='wheel'))
+    elif t == T_HEX8:
+        # 2026-12-10: not round: 8 corners (vec4, w = flags) inline at +0x70 (see vise-skate-gen bounds.rs T_HEX8)
+        pts = [zbn._xf(mat, struct.unpack_from('<3f', b, o + 0x70 + 16 * i)) for i in range(8)]
+        out.append(Piece('convex', pts=pts, src='hex8'))
     elif t in zbn.ROUND:
         cx, cy, cz = [(mn[k] + mx[k]) * 0.5 for k in range(3)]
         r, hy = (mx[0] - mn[0]) * 0.5, (mx[1] - mn[1]) * 0.5
@@ -386,6 +392,7 @@ def make_template(pieces, budget, log):
         lo = [min(b_[0][k] for b_ in boxes) for k in range(3)]
         hi = [max(b_[1][k] for b_ in boxes) for k in range(3)]
         union = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
+        ulo, uhi = lo, hi
     kept = []
     dropped_env = dropped_small = 0
     for p in pieces:
@@ -394,7 +401,9 @@ def make_template(pieces, budget, log):
         if max(ext) < MIN_PIECE:
             dropped_small += 1
             continue
-        if p.is_box and union and ext[0] * ext[1] * ext[2] > BOX_ENVELOPE * union:
+        # 2026-12-10: an envelope also encloses the other pieces (door panels, car bodies were dropped by volume alone)
+        if p.is_box and union and all(mn[k] <= ulo[k] + 0.05 and mx[k] >= uhi[k] - 0.05 for k in range(3)) \
+                and ext[0] * ext[1] * ext[2] > BOX_ENVELOPE * union:
             dropped_env += 1
             log('    envelope box dropped: %.2f x %.2f x %.2f m (%.0f %% of the other pieces\' union box)'
                 % (ext[0], ext[1], ext[2], 100.0 * ext[0] * ext[1] * ext[2] / union))
@@ -672,9 +681,13 @@ def main():
         want[k] = 'prop'
     rows = []
     old = {}
+    stale = False  # templates of an older decoder: rebuilt, not kept
     ipath = os.path.join(a.out, 'index.tsv')
     if os.path.exists(ipath):
-        for line in open(ipath):
+        for n, line in enumerate(open(ipath)):
+            if n == 0 and DECODER not in line:
+                stale = True
+                log('%s is from an older decoder (no %r in its header): every template is rebuilt' % (ipath, DECODER))
             if line.startswith('#'):
                 continue
             f = line.rstrip('\n').split('\t')
@@ -692,7 +705,7 @@ def main():
         cls = want[key] or ('vehicle' if '/vehicles/' in arch else 'prop')
         out_svwc = os.path.join(a.out, '%016X.svwc' % key)
         old_cls = old[key].split('\t')[3] if key in old else ''
-        if key in old and os.path.exists(out_svwc) and not a.force and old_cls == cls:  # dynobj: a class change rebuilds
+        if key in old and os.path.exists(out_svwc) and not a.force and not stale and old_cls == cls:  # dynobj: a class change rebuilds
             rows.append(old[key])
             skipped += 1
             continue
@@ -749,7 +762,7 @@ def main():
     done = {int(r.split('\t', 1)[0], 16) for r in rows}
     rows += [line for k, line in old.items() if k not in want and k not in done]  # dynobj: --marked-only keeps the rest
     with open(ipath, 'w') as f:
-        f.write('# key64\tlow32\tname\tclass\ttris_before\ttris\tpieces\trails\tlo.x\tlo.y\tlo.z\thi.x\thi.y\thi.z\tarchive\n')
+        f.write('# key64\tlow32\tname\tclass\ttris_before\ttris\tpieces\trails\tlo.x\tlo.y\tlo.z\thi.x\thi.y\thi.z\tarchive\t%s\n' % DECODER)
         for r in sorted(rows):
             f.write(r + '\n')
     # 2026-12-09 dynobj: model names for the plugin's aim cursor / logs

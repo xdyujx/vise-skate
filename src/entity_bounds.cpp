@@ -336,6 +336,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.rail_width = std::clamp(static_cast<float>(ini_num(ini, "bnd_rail_width", 0.05)), 0.01f, 0.5f);
     c.view = ini_num(ini, "bnd_view", 1) != 0;
     c.view_max_lines = std::clamp(static_cast<int>(ini_num(ini, "bnd_view_max_lines", 8000)), 0, 50000);
+    c.mismatch_m = std::clamp(static_cast<float>(ini_num(ini, "bnd_mismatch_m", 0.3)), 0.0f, 100.0f);
 
     const size_t slash = ini.find_last_of(L"\\/");
     const std::wstring plugins = slash == std::wstring::npos ? L"." : ini.substr(0, slash);
@@ -412,7 +413,7 @@ bool listed(uint64_t key, uint8_t* cls) {
 Status status(uint64_t key) {
     State& s = S();
     if (!s.cfg.on) return kNone;
-    if (auto it = s.models.find(key); it != s.models.end()) return it->second.copied ? kReady : kNone;
+    if (auto it = s.models.find(key); it != s.models.end()) return it->second.copied && !it->second.rejected ? kReady : kNone;
     auto e = s.index.find(key);
     if (e == s.index.end() || s.failed.count(key)) return kNone;
     if (s.loads_left <= 0) return kPending;
@@ -429,7 +430,7 @@ Status status(uint64_t key) {
 const Model* model(uint64_t key) {
     State& s = S();
     auto it = s.models.find(key);
-    return it != s.models.end() && it->second.copied ? &it->second : nullptr;
+    return it != s.models.end() && it->second.copied && !it->second.rejected ? &it->second : nullptr;
 }
 
 void note_missing(uint64_t key, uint32_t kind, const float lo[3], const float hi[3]) {
@@ -447,10 +448,12 @@ void note_missing(uint64_t key, uint32_t kind, const float lo[3], const float hi
           static_cast<unsigned long long>(key), kind == 0 ? "vehicle" : "object");
 }
 
-void note_dims(uint64_t key, const float lo[3], const float hi[3]) {
+bool note_dims(uint64_t key, const float lo[3], const float hi[3]) {
     State& s = S();
-    const Model* m = model(key);
-    if (!m || !s.dims_logged.insert(key).second) return;
+    auto it = s.models.find(key);
+    if (it == s.models.end()) return false;
+    Model* m = &it->second;
+    if (!s.dims_logged.insert(key).second) return !m->rejected;
     float dl = 0, dh = 0;
     for (int k = 0; k < 3; ++k) dl = std::max(dl, std::fabs(m->lo[k] - lo[k])), dh = std::max(dh, std::fabs(m->hi[k] - hi[k]));
     BLOGI("model %016llX %s: template bbox vs GET_MODEL_DIMENSIONS: min (%.2f %.2f %.2f) vs (%.2f %.2f %.2f), max (%.2f %.2f "
@@ -458,6 +461,19 @@ void note_dims(uint64_t key, const float lo[3], const float hi[3]) {
           static_cast<unsigned long long>(key), m->name.c_str(), m->lo[0], m->lo[1], m->lo[2], lo[0], lo[1], lo[2], m->hi[0],
           m->hi[1], m->hi[2], hi[0], hi[1], hi[2], dl, dh,
           dl < 0.3f && dh < 0.3f ? "same model space" : "DIFFERENT (check the template's origin)");
+    // 2026-12-10: the dims are the drawable's bbox, which holds the collision; only a template sticking OUT of it is
+    // wrong (type-13 shapes read as cylinders: 49 of the 63 DIFFERENT). Smaller is normal (buried posts, foliage, roll
+    // bars without collision: the other 14).
+    float out = 0;
+    for (int k = 0; k < 3; ++k) out = std::max({out, lo[k] - m->lo[k], m->hi[k] - hi[k]});
+    const float lim = s.cfg.mismatch_m;
+    if (lim > 0 && out > lim) {
+        m->rejected = true;
+        BLOGW("model %016llX %s: template rejected: it sticks out of the GET_MODEL_DIMENSIONS box by %.2f m (> "
+              "bnd_mismatch_m %.2f): the game's dimension box is used instead (no exact shape, no template rails)",
+              static_cast<unsigned long long>(key), m->name.c_str(), out, lim);
+    }
+    return !m->rejected;
 }
 
 bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out) {

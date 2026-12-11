@@ -629,10 +629,9 @@ bool make_body(Track& t, SvDynamicBody& b) {
         }
         if (ebounds::cfg().on) {
             const ebounds::Status st = t.kind == kKindPed ? ebounds::kNone : ebounds::status(t.model);
-            if (st == ebounds::kReady) {
+            if (st == ebounds::kReady && ebounds::note_dims(t.model, dm.lo, dm.hi)) {
                 t.exact = true;
-                ebounds::note_dims(t.model, dm.lo, dm.hi);
-            } else {
+            } else {  // no template, still loading, or rejected by note_dims (index.tsv lists it: not wanted.txt)
                 if (st == ebounds::kNone) ebounds::note_missing(t.model, t.kind, dm.lo, dm.hi);
                 b.model_hash = 0;
             }

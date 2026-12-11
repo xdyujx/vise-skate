@@ -32,6 +32,10 @@ const BOX_ENVELOPE: f64 = 0.5;
 const MAX_CELL: f64 = 0.12;
 const MIN_PIECE: f64 = 0.06;
 const T_WHEEL: u8 = 8;
+/// In index.tsv's header; an index without it was written by an older decoder and is rebuilt (not kept). Change it
+/// whenever the templates of the same game data would come out different.
+const DECODER: &str = "decoder 2026-12-10";
+const T_HEX8: u8 = 13; // 8-corner convex box (zbn::ROUND lists it for find_root; walk reads its corners)
 const BUDGET: usize = 700;
 const RAIL_MIN: f64 = 0.6;
 const EPS: f64 = 1e-5;
@@ -227,6 +231,27 @@ impl Piece {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn envelope_only_when_enclosing() {
+    // 3 small cubes near z = 1 (the "light"); a 0.6 x 0.05 x 0.8 m leg below them is real geometry, a 2 m box around
+    // everything is the envelope
+    let cube = |c: V3, h: f64, is_box: bool| {
+        let pts = (0..8).map(|i| [c[0] + h * ((i & 1) as f64 * 2.0 - 1.0), c[1] + h * ((i >> 1 & 1) as f64 * 2.0 - 1.0), c[2] + h * ((i >> 2 & 1) as f64 * 2.0 - 1.0)]).collect();
+        let mut p = Piece::new(true, pts, Vec::new());
+        p.is_box = is_box;
+        p
+    };
+    let mut leg = cube([0.0, 0.0, 0.4], 0.4, true);
+    leg.pts.iter_mut().for_each(|p| (p[0], p[1]) = (p[0] * 0.6, p[1] * 0.05));
+    let small = || vec![cube([0.0, 0.0, 1.0], 0.05, false), cube([0.1, 0.0, 1.0], 0.05, false), cube([0.2, 0.0, 1.0], 0.05, false)];
+    let mut log = Vec::new();
+    let t = make_template(small().into_iter().chain([leg]).collect(), &mut log).unwrap();
+    assert_eq!((t.kept.len(), t.env), (4, 0));
+    let t = make_template(small().into_iter().chain([cube([0.0, 0.0, 1.0], 1.0, true)]).collect(), &mut log).unwrap();
+    assert_eq!(t.env, 1);
+}
+
 fn max3(e: V3) -> f64 {
     py_max(py_max(e[0], e[1]), e[2])
 }
@@ -360,6 +385,12 @@ fn walk(b: &[u8], o: usize, mat: &Mat, out: &mut Vec<Piece>, counts: &mut BTreeM
         let r = py_max(mx[1] - mn[1], mx[2] - mn[2]) * 0.5;
         let (a, c) = (zbn::xf(mat, [mn[0], cy, cz]), zbn::xf(mat, [mx[0], cy, cz]));
         out.push(Piece::new(true, ring_points(a, c, r), Vec::new()));
+    } else if t == T_HEX8 {
+        // 2026-12-10: type 13 is not round: 8 corners (vec4, w = flags) inline at +0x70, a box with independent top
+        // (+y) and bottom (-y) faces; read as a Y cylinder of radius x/2 it bulged 0.4-1.5 m sideways (63 props DIFFERENT
+        // from GET_MODEL_DIMENSIONS). [static: all 2428 type-13 bounds of 4 prop archives fit their bbox]
+        let pts = (0..8).map(|i| Ok(zbn::xf(mat, vec3_at(b, o + 0x70 + 16 * i)?))).collect::<R<Vec<V3>>>()?;
+        out.push(Piece::new(true, pts, Vec::new()));
     } else if zbn::ROUND.contains(&t) {
         let (cx, cy, cz) = ((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5);
         let (r, hy) = ((mx[0] - mn[0]) * 0.5, (mx[1] - mn[1]) * 0.5);
@@ -430,7 +461,7 @@ fn make_template(pieces: Vec<Piece>, log: &mut Vec<String>) -> R<Template> {
         let boxes = nb.iter().map(|p| p.bbox()).collect::<R<Vec<_>>>()?;
         let lo: Vec<f64> = (0..3).map(|k| boxes.iter().map(|b| b.0[k]).reduce(py_min).unwrap()).collect();
         let hi: Vec<f64> = (0..3).map(|k| boxes.iter().map(|b| b.1[k]).reduce(py_max).unwrap()).collect();
-        union = Some((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]));
+        union = Some(((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]), [lo[0], lo[1], lo[2]], [hi[0], hi[1], hi[2]]));
     }
     let (mut kept, mut env, mut small) = (Vec::new(), 0, 0);
     for p in pieces {
@@ -440,8 +471,11 @@ fn make_template(pieces: Vec<Piece>, log: &mut Vec<String>) -> R<Template> {
             small += 1;
             continue;
         }
-        if let Some(u) = union.filter(|&u| u != 0.0) {
-            if p.is_box && ext[0] * ext[1] * ext[2] > BOX_ENVELOPE * u {
+        if let Some((u, ulo, uhi)) = union.filter(|x| x.0 != 0.0) {
+            // 2026-12-10: an envelope also encloses the other pieces; a big leg box next to a small light (traffic
+            // barricade: 11 boxes around 4 small round pieces) was dropped by the volume test alone
+            let encloses = (0..3).all(|k| mn[k] <= ulo[k] + 0.05 && mx[k] >= uhi[k] - 0.05);
+            if p.is_box && encloses && ext[0] * ext[1] * ext[2] > BOX_ENVELOPE * u {
                 env += 1;
                 log.push(format!(
                     "    envelope box dropped: {:.2} x {:.2} x {:.2} m ({:.0} % of the other pieces' union box)",
@@ -852,8 +886,14 @@ pub fn run(game: &Game, opts: &Opts, log: &Log, prog: &Progress) -> Result<()> {
     }
     let ipath = out.join("index.tsv");
     let mut old: HashMap<u64, String> = HashMap::new();
+    let mut stale = false; // templates of an older decoder: rebuilt, not kept
     if ipath.exists() {
-        for line in std::fs::read_to_string(&ipath)?.lines() {
+        let txt = std::fs::read_to_string(&ipath)?;
+        stale = !txt.lines().next().unwrap_or("").contains(DECODER);
+        if stale {
+            log.line(&format!("{} is from an older decoder (no '{DECODER}' in its header): every template is rebuilt", ipath.display()));
+        }
+        for line in txt.lines() {
             let f: Vec<&str> = line.split('\t').collect();
             if !line.starts_with('#') && f.len() > 3 {
                 if let Some(k) = hex(f[0]) {
@@ -871,7 +911,7 @@ pub fn run(game: &Game, opts: &Opts, log: &Log, prog: &Progress) -> Result<()> {
             let w = &want[&key];
             let cls = if !w.is_empty() { w.clone() } else if arch.contains("/vehicles/") { "vehicle".into() } else { "prop".into() };
             let old_cls = old.get(&key).map(|l| l.split('\t').nth(3).unwrap_or("").to_string()).unwrap_or_default();
-            if old.contains_key(&key) && out.join(format!("{key:016X}.svwc")).exists() && !opts.force && old_cls == cls {
+            if old.contains_key(&key) && out.join(format!("{key:016X}.svwc")).exists() && !opts.force && !stale && old_cls == cls {
                 return Item::Keep(old[&key].clone()); // a class change rebuilds
             }
             Item::Job { key, name: name.clone(), arch: arch.clone(), cls }
@@ -937,7 +977,7 @@ pub fn run(game: &Game, opts: &Opts, log: &Log, prog: &Progress) -> Result<()> {
     let done_keys: HashSet<u64> = rows.iter().filter_map(|r| hex(r.split('\t').next().unwrap())).collect();
     rows.extend(old.iter().filter(|(k, _)| !want.contains_key(k) && !done_keys.contains(k)).map(|(_, l)| l.clone())); // --marked-only keeps the rest
     rows.sort();
-    let mut lines = vec!["# key64\tlow32\tname\tclass\ttris_before\ttris\tpieces\trails\tlo.x\tlo.y\tlo.z\thi.x\thi.y\thi.z\tarchive".to_string()];
+    let mut lines = vec![format!("# key64\tlow32\tname\tclass\ttris_before\ttris\tpieces\trails\tlo.x\tlo.y\tlo.z\thi.x\thi.y\thi.z\tarchive\t{DECODER}")];
     lines.extend(rows);
     std::fs::write(&ipath, crlf(&lines))?;
     // model names for the plugin's aim cursor / logs
