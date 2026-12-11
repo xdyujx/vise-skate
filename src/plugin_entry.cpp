@@ -762,6 +762,7 @@ struct Guard {
     // 0.7.1: after a respawn, wait until the world under the spot is valid (coarse cell, fine cell, runtime
     // sv_ground_at) before restarting; give up after fall_guard_restart_s (the player stays on foot)
     bool wait = false;
+    const char* who = "safeguard";  // 2026-12-11: or "teleport" (world_wait_begin)
     vise::Vec3 spot{};
     ULONGLONG wait_t0 = 0, next_check = 0, next_wait_log = 0;
     uint32_t wait_gen = 0;    // the respawn resample's generation
@@ -2277,6 +2278,9 @@ void start_skating(const char* why = "user", bool on_board = false) {
 // fall_guard_depth_m below the ground probed from above (for 0.25 s), or falling (> 2 m/s down) with no ground within
 // 3 m below for fall_guard_s. Then: stop (sv_deactivate), place the ped at the safe spot, resample there, and start
 // again a few ticks later (the same start path as the menu: sv_request_activate on the ground under the player).
+void world_wait_begin(const vise::Vec3& spot, const char* who);
+const char* g_active_note = nullptr;  // 2026-12-11 teleport: log the arrival state on the next runtime ACTIVE
+
 void fall_guard_tick(const SvOutput& o, float dt) {
     Guard& gd = g->guard;
     const ULONGLONG now = GetTickCount64();
@@ -2334,13 +2338,22 @@ void fall_guard_tick(const SvOutput& o, float dt) {
     place_ped(ped, {safe.x, safe.y, safe.z + g->cfg.ped_z_offset});
     set_heading(ped, wrap_pi((heading + 180.0f) * kDegToRad));
     const vise::Vec3 rb = coords(ped);
-    sample_begin("safeguard respawn", &safe, safe.z + g->cfg.follow_up);
-    fine::force_pass(safe.x, safe.y, safe.z);  // 0.7.1: the fine grid re-probes around the spot from the safe ground
+    world_wait_begin(safe, "safeguard");
     LOGI("safeguard: ped placed, readback (%.2f, %.2f, %.2f); resampling coarse g%u + fine grid there; restart once the "
          "coarse cell, the fine cell and the runtime's ground under the spot are valid (at most %.0f s)",
          rb.x, rb.y, rb.z, g->smp.generation, g->cfg.restart_wait_s);
+}
+
+// 0.7.1 / 2026-12-11 teleport: resample the host world around `spot` (a ground point) and start skating on the board
+// there once respawn_world_valid holds (fall_guard_restart_tick). who = "safeguard" (fall guard) or "teleport".
+void world_wait_begin(const vise::Vec3& spot, const char* who) {
+    Guard& gd = g->guard;
+    const ULONGLONG now = GetTickCount64();
+    sample_begin(who, &spot, spot.z + g->cfg.follow_up);
+    fine::force_pass(spot.x, spot.y, spot.z);  // 0.7.1: the fine grid re-probes around the spot from the safe ground
+    gd.who = who;
     gd.wait = true;
-    gd.spot = safe;
+    gd.spot = spot;
     gd.wait_t0 = now;
     gd.next_check = now + 250;
     gd.next_wait_log = now + 2000;
@@ -2411,23 +2424,25 @@ void fall_guard_restart_tick() {
     const bool ok = respawn_world_valid(gd, miss, cz, fz, rz);
     if (ok) {
         gd.wait = false;
-        LOGI("safeguard: world valid under the spot (%.2f, %.2f) after %llu ms: coarse z %.2f, fine z %.2f, runtime z %.2f "
+        LOGI("%s: world valid under the spot (%.2f, %.2f) after %llu ms: coarse z %.2f, fine z %.2f, runtime z %.2f "
              "(safe ground %.2f): restarting skating",
-             gd.spot.x, gd.spot.y, now - gd.wait_t0, cz, fz, rz, gd.spot.z);
-        start_skating("safeguard restart", true);  // 2026-12-09 lifecycle: back on the board
+             gd.who, gd.spot.x, gd.spot.y, now - gd.wait_t0, cz, fz, rz, gd.spot.z);
+        const bool tp = std::strcmp(gd.who, "teleport") == 0;
+        start_skating(tp ? "teleport" : "safeguard restart", true);  // 2026-12-09 lifecycle: back on the board
+        if (tp) g_active_note = g->skate != SkateState::off ? "teleport" : nullptr;
         return;
     }
     if (now - gd.wait_t0 > static_cast<ULONGLONG>(g->cfg.restart_wait_s * 1000.0f)) {
         gd.wait = false;
-        LOGW("safeguard: NOT restarting: the world under the spot (%.2f, %.2f, %.2f) is still not valid after %.0f s (%s). "
+        LOGW("%s: NOT restarting: the world under the spot (%.2f, %.2f, %.2f) is still not valid after %.0f s (%s). "
              "You are on foot; start again from the menu / LB + d-pad right.",
-             gd.spot.x, gd.spot.y, gd.spot.z, g->cfg.restart_wait_s, miss.c_str());
+             gd.who, gd.spot.x, gd.spot.y, gd.spot.z, g->cfg.restart_wait_s, miss.c_str());
         return;
     }
     if (miss != gd.last_miss || now >= gd.next_wait_log) {
         gd.next_wait_log = now + 2000;
         gd.last_miss = miss;
-        LOGI("safeguard: waiting %llu ms before the restart: %s", now - gd.wait_t0, miss.c_str());
+        LOGI("%s: waiting %llu ms before the restart: %s", gd.who, now - gd.wait_t0, miss.c_str());
     }
     // The plugin side is valid but the runtime has no ground there: if nothing was pushed for 1.5 s, push the current
     // world (coarse + fine as they are now) so the runtime builds it.
@@ -3101,6 +3116,14 @@ void skate_tick(const SvPad& pad, float dt) {
         g->active_since = now;
         LOGI("skating: runtime ACTIVE after %llu ms", now - g->skate_since);
         transition::mark("runtime ACTIVE");  // 2026-12-09 transition
+        if (g_active_note) {  // 2026-12-11 teleport: read back the arrival (on the board = sv_request_activate)
+            LOGI("%s: skating standing (lifecycle %s, board %s, Skate state %s; output state '%s') at (%.2f, %.2f, %.2f)",
+                 g_active_note, g->life_have ? life_phase_name(g->life.phase) : "?",
+                 g->life_have ? possession_name(g->life.board_possession) : "?",
+                 g->life_have ? skate_state_name(g->life.skate_state) : "?", o.state_utf8, o.skater_position.x,
+                 o.skater_position.y, o.skater_position.z);
+            g_active_note = nullptr;
+        }
     }
     const SvVec3 p = o.skater_position;
     g->stale_now = false;
@@ -5348,12 +5371,20 @@ void tick_body() {
         LOGI("park: teleport requested");
         if (p.skate != SkateState::off) stop_skating("teleport: skate park");
         if (p.hold.held) release_player("teleport: skate park");
+        p.guard.wait = false;  // 2026-12-11: no restart at the old spot while the teleport loads
         float to[3], th = 0;
         const bool saved = tp_pick >= 0 && teleports::get(tp_pick, to, th);
         tp_pick = -1;
         skate_ui::park_begin(player_ped(), p.cfg.ped_z_offset, saved ? to : nullptr, th);
     }
-    if (skate_ui::park_tick()) sample_begin("teleport");  // placed on the ground: ready the Skate host world there
+    {  // placed on the preloaded ground: build the Skate host world there, then start on the board (2026-12-11 user:
+       // "when we teleport, i want to arrive in skate standing mode"); the park editor keeps the player on foot
+        vise::Vec3 tp_ground{};
+        if (skate_ui::park_tick(&tp_ground)) {
+            if (forge::active()) sample_begin("teleport");
+            else world_wait_begin(tp_ground, "teleport");
+        }
+    }
     if (r & kRSkelProbe) skeleton_probe();
     if (r & kRPoseTest) pose_test_start();
     if (r & kRWatch) watch_start_req();

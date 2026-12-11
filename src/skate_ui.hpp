@@ -63,8 +63,10 @@ void menu_close(const char* why);
 // Starts the teleport of `ped` (not skating, not held). `origin_guess` = ped origin above ground if it can't be measured.
 // 2026-12-10: to = x, y, z (null = park_pos / park_heading)
 void park_begin(const vise::NativeHandle& ped, float origin_guess, const float* to = nullptr, float heading_deg = 0);
-// True once, on the tick the ped was placed on the ground (then start the host-world resample).
-bool park_tick();
+// 2026-12-11: VISE Menu's preload first (frozen in place; focus + collision + 60 m load scene, up to park_wait_ms),
+// then the move. True once, when the ped is placed and released (focus / load scene cleared); ground = the ground point
+// there (then resample the host world and start skating).
+bool park_tick(vise::Vec3* ground = nullptr);
 bool park_busy();
 
 // Plugin unload (no natives): logs what is left on screen.
