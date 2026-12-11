@@ -72,6 +72,9 @@ function parseStat(S, line, n) {
   let r;
   try { r = JSON.parse(line); } catch { return; }
   const k = r.sk, p = r.push || {}, t = k ? k.rt : r.t;
+  // the runtime was recreated (recovery): its log clock restarted, and the logs show that as a new session
+  if (k && k.rt < S.lastRt) S.ev.length = 0;
+  if (k) S.lastRt = k.rt;
   const add = (kind, o) => { o.k = kind; o.n = n; o.t = t; S.ev.push(o); };
   add('perf', { riding: !!r.riding, frameAvg: r.frame_avg, frameMax: r.frame_max, gapAvg: r.gap_avg, gapMax: r.gap_max,
     ourAvg: r.tick_avg_us, ourMax: r.tick_max_us, statsUs: r.stats_us });
@@ -262,6 +265,9 @@ function selftest(sample) {
   check('stats: movers', s.by.movers1s[0].reads, 7);
   check('stats: log-only kinds stay', n('mover'), 3);
   check('stats: an older session stays log-only', collect(st, vs[0]).live, false);
+  const before = st.st.ev.length, again = sample.stats.split('\n')[1].replace('"rt":12.500', '"rt":2.000') + '\n';
+  ingest(st, 'st', enc.encode(again), 0);
+  check('stats: runtime clock going back drops the old records', st.st.ev.length < before && st.st.ev[0].t, 2);
   return out;
 }
 

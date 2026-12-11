@@ -4562,6 +4562,7 @@ void stats_second(const perf::Window& w, bool riding) {
     static const int64_t q0 = perf::now();
     static PushStats prev{};
     static SvStats sk_prev{};
+    static bool have_prev = false;
     static HMODULE mod = nullptr;
     static SvGetStatsFn fn = nullptr;
     const int64_t t0 = perf::now();
@@ -4581,8 +4582,14 @@ void stats_second(const perf::Window& w, bool riding) {
         s.size = sizeof(s);
         uint32_t ok = 0;
         auto call = [&] { ok = fn(rt.rt, &s); };
-        if (fn && guarded(call) && ok) r.have_sk = true, r.sk = s, r.sk_prev = sk_prev, sk_prev = s;
+        if (fn && guarded(call) && ok) {
+            // the first read only sets the baseline (the counters run since the DLL loaded, across hot reloads)
+            if (have_prev) r.have_sk = true, r.sk = s, r.sk_prev = sk_prev;
+            sk_prev = s, have_prev = true;
+        }
     }
+    if (const unsigned long e = stats::write_error())
+        LOGW("live stats: writing skate-stats.jsonl failed (error %lu); logged once, records may be missing", e);
     r.stats_us = static_cast<double>(perf::now() - t0) * 1e6 / f;
     stats::submit();
 }

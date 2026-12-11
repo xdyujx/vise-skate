@@ -10,6 +10,7 @@
 #endif
 #include <Windows.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
@@ -28,11 +29,13 @@ std::vector<Rec> g_q;
 bool g_stop = false;
 std::thread g_th;
 HANDLE g_file = INVALID_HANDLE_VALUE;
+std::atomic<unsigned long> g_error{0};
 
 void worker() {
     std::vector<Rec> work;
     work.reserve(8);
     LONGLONG size = 0;
+    bool failed = false;
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(g_mu);
@@ -48,7 +51,10 @@ void worker() {
                 size = 0;
             }
             DWORD n = 0;
-            WriteFile(g_file, line.data(), static_cast<DWORD>(line.size()), &n, nullptr);
+            if (!WriteFile(g_file, line.data(), static_cast<DWORD>(line.size()), &n, nullptr) && !failed) {
+                failed = true;  // the tick logs it (write_error): the first failure only
+                g_error.store(GetLastError() ? GetLastError() : 1);
+            }
             size += n;
         }
         work.clear();
@@ -109,6 +115,8 @@ bool init(const std::wstring& path) {
 }
 
 Rec& cur() { return g_cur; }
+
+unsigned long write_error() { return g_error.exchange(0); }
 
 void submit() {
     if (g_th.joinable()) {

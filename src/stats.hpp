@@ -39,6 +39,7 @@ std::string to_json(const Rec& r);  // one line, no newline
 bool init(const std::wstring& path);  // opens the file (truncated), starts the writer; false: stats off
 Rec& cur();                           // tick thread: the record being filled
 void submit();                        // tick thread, once a second: cur() goes to the writer and starts again
+unsigned long write_error();          // tick thread: the first failed write's error code, once; else 0
 void shutdown();
 
 }  // namespace stats
