@@ -3818,6 +3818,17 @@ float face_aim(float board_hdg, float dt) {
         const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);
         const float step = g->cfg.gun_face_rate_dps * kDegToRad * std::clamp(dt, 0.0f, 0.1f);
         off += std::clamp(target - off, -step, step);
+        // 2026-12-10 diag (user: the first aim swings ~135 deg left, later aims don't): per tick for the aim's first
+        // 1.5 s: does GTA's camera follow the ped's turn (camera relative to the ped constant = feedback loop)?
+        if (GetTickCount64() - t_aim < 1500) {
+            vise::NativeCall rh;
+            const float relh = nat(0xFB7667553B540AC9ull, rh, "GET_GAMEPLAY_CAM_RELATIVE_HEADING") ? rh.return_f32(0) : NAN;
+            LOGI("gun aim trace +%llu ms: camera %.1f (%s), cam rel to ped %.1f, ped now %.1f, board %.1f, turn %.1f -> "
+                 "target %.1f deg",
+                 static_cast<unsigned long long>(GetTickCount64() - t_aim), rot.z * kRadToDeg,
+                 GetTickCount64() - t_aim < 300 ? "skate view" : "GTA", relh * kRadToDeg,
+                 heading_rad(player_ped()) * kRadToDeg, board_hdg * kRadToDeg, off * kRadToDeg, target * kRadToDeg);
+        }
     } else {
         off = 0.0f;
     }
