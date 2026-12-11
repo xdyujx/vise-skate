@@ -13,19 +13,23 @@ inline bool on() { return g_on.load(std::memory_order_relaxed); }
 inline void set(bool v) { g_on.store(v, std::memory_order_relaxed); }
 }  // namespace autocoll
 
-// 2026-12-09 (user: which collider causes the ramp / ledge mess-ups): Debug switches, live, not saved. ped = the GTA
-// ped's own collision while skating (normally off, apply_hold); body / deck = the Skate solve's world contacts of the
-// skater's parts / the board deck + trucks (wheels always), sent with sv_set_world_collision. Menu thread sets.
+// 2026-12-09 (user: which collider causes the ramp / ledge mess-ups): Debug switches, live. body / deck = the Skate
+// solve's world contacts of the skater's parts / the board deck + trucks (wheels always), sent with
+// sv_set_world_collision; ped = the GTA ped's own collision while held (normally off, apply_hold). Menu thread sets.
+// 2026-12-10 (user): one Debug row per collider with a skating (X) and a walking (B) value; ini *_coll_skating /
+// *_coll_walking. Body skating: Off / Cars / On (Cars = cars and dynamic bodies only, not the static map: fixed the bowl
+// glitches and the mega-ramp floor snag); the rest On / Off. Walking = every non-riding state (bails, biped, get-up).
 namespace diagcoll {
-enum Which : int { kPed = 0, kBody = 1, kDeck = 2 };  // kBody: the row is the 3-way g_body below (2026-12-10)
-inline std::atomic<bool> g_on[3] = {false, true, true};
-inline bool on(int w) { return g_on[w].load(std::memory_order_relaxed); }
-
-// 2026-12-10 (user: body collision off fixed the bowl glitches and the mega-ramp floor snag, but bails fell through
-// the world and on foot walked through walls): "Skater body collision: Auto / On / Off", ini body_collision.
-enum BodyMode : int { kBodyAuto = 0, kBodyOn = 1, kBodyOff = 2 };
-inline std::atomic<int> g_body{kBodyAuto};
-inline const char* body_mode_name(int m) { return m == kBodyOn ? "On" : m == kBodyOff ? "Off" : "Auto"; }
+enum Body : int { kBody = 0, kPed = 1, kDeck = 2 };
+enum Skate : int { kOff = 0, kCars = 1, kOn = 2 };  // g_skate[kBody] only; the others are 0 / 1
+inline std::atomic<int> g_skate[3] = {kCars, 0, 1};
+inline std::atomic<int> g_walk[3] = {1, 0, 1};
+inline const char* body_name(int b) { return b == kBody ? "Skater body" : b == kPed ? "GTA ped" : "Board deck"; }
+inline const char* skate_name(int b, int v) {
+    return b != kBody ? (v ? "On" : "Off") : v == kOn ? "On" : v == kCars ? "Cars" : "Off";
+}
+inline int next_skate(int b, int v) { return b == kBody ? (v + 1) % 3 : !v; }  // body: Off -> Cars -> On
+inline bool on(int b, bool riding) { return (riding ? g_skate : g_walk)[b].load(std::memory_order_relaxed) != 0; }
 // Riding on the board (Skate PhysicalStateId, skate-core player/state.rs): ground 100-105 (PhysicsGround, SlideGround,
 // RevertGround, GroundAnimation, Skitching, FollowPath), air 200-202, grinds 400-405, plants 600-602. Everything else
 // keeps the body on the world: WipeoutGround 300 (air bails too), biped 500-503 (BipedGround, BipedAir,
@@ -34,12 +38,12 @@ inline bool riding_state(uint32_t s) {
     return (s >= 100 && s <= 105) || (s >= 200 && s <= 202) || (s >= 400 && s <= 405) || (s >= 600 && s <= 602);
 }
 // sv_set_world_collision mask: bit 0 body vs the world, bit 1 deck + trucks, bit 2 (bit 0 off) body vs cars / props
-// only. Auto riding = 4: the body skips the static world but still meets cars.
-inline uint32_t world_mask(int body, bool riding, bool deck) {
-    const uint32_t b = body == kBodyOn ? 1u : body == kBodyOff ? 0u : riding ? 4u : 1u;
-    return b | (deck ? 2u : 0u);
+// only. body = kOff / kCars / kOn.
+inline uint32_t world_mask(int body, bool deck) {
+    return (body == kOn ? 1u : body == kCars ? 4u : 0u) | (deck ? 2u : 0u);
 }
 inline uint32_t world_mask(bool riding) {
-    return world_mask(g_body.load(std::memory_order_relaxed), riding, on(kDeck));
+    const int body = riding ? g_skate[kBody].load(std::memory_order_relaxed) : on(kBody, false) ? kOn : kOff;
+    return world_mask(body, on(kDeck, riding));
 }
 }  // namespace diagcoll
