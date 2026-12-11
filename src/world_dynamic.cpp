@@ -69,6 +69,8 @@ constexpr uint64_t GET_ENTITY_VELOCITY = 0x27306B56B7FA2D4Eull;
 constexpr uint64_t GET_ENTITY_ROTATION_VELOCITY = 0x9749C5EA51F1FB46ull;
 constexpr uint64_t GET_ENTITY_BONE_INDEX_BY_NAME = 0x3893EDB145357016ull;
 constexpr uint64_t GET_WORLD_POSITION_OF_ENTITY_BONE = 0xCB97E35A7D305AF1ull;
+// 2026-12-11 hinge movers: h, i32 bone index -> v3 world rotation (order 2, radians) [game: Luau drawbridge probe run 3]
+constexpr uint64_t GET_WORLD_ROTATION_OF_ENTITY_BONE = 0x8D09B8C0C54C5889ull;
 constexpr uint64_t IS_PED_IN_ANY_VEHICLE = 0xE2DA35F466854298ull;
 constexpr uint64_t IS_PED_DEAD_OR_DYING = 0x7736AFC7CCE82124ull;
 constexpr uint64_t GET_PED_BONE_INDEX = 0x41A551CEC0BD72F7ull;   // 2026-12-09 dynbounds
@@ -197,6 +199,11 @@ struct Track {
     mover::Pose ref, start;
     bool have_ref = false, moving = false;
     float vlin[3] = {}, vang[3] = {};
+    // 2026-12-11 (user): hinge-following movers: hinge bone (-1 none yet; bones scanned at most once a second), its
+    // angle from the entity (deg), tip bone (farthest, > 5 m) local to the hinge frame and its read-back drift (m)
+    int8_t hinge = -1, tip = -1;
+    ULONGLONG next_bone_scan = 0;
+    float hinge_deg = 0, tip_local[3] = {}, tip_drift = 0;
 };
 
 struct Dims {
@@ -557,6 +564,87 @@ SvQuat quat_from_axes(const float r[3], const float f[3], const float u[3]) {
     return q;
 }
 
+// ---- 2026-12-11 (user): hinge-following movers (mover_core.hpp pick_hinge / hinge_pose) --------------------------
+mover::BoneRead read_bone(const Track& t, int i, bool rotation = true) {
+    mover::BoneRead r;
+    vise::NativeCall c;
+    c.push_handle(t.h);
+    c.push_i32(i);
+    const vise::Vec3 p = nat(nh::GET_WORLD_POSITION_OF_ENTITY_BONE, c, "GET_WORLD_POSITION_OF_ENTITY_BONE")
+                             ? c.return_vec3(0)
+                             : vise::Vec3{NAN, NAN, NAN};
+    vise::Vec3 q{0, 0, 0};
+    if (rotation) {
+        vise::NativeCall d;
+        d.push_handle(t.h);
+        d.push_i32(i);
+        q = nat(nh::GET_WORLD_ROTATION_OF_ENTITY_BONE, d, "GET_WORLD_ROTATION_OF_ENTITY_BONE") ? d.return_vec3(0)
+                                                                                                : vise::Vec3{NAN, NAN, NAN};
+    }
+    r.ok = finite3(p) && finite3(q);
+    r.p[0] = p.x, r.p[1] = p.y, r.p[2] = p.z;
+    r.rot[0] = q.x, r.rot[1] = q.y, r.rot[2] = q.z;
+    return r;
+}
+
+// A mover whose model has a bone at its origin turned away from the entity (the drawbridge leaf's hinge) is posed
+// from that bone: r / f / u (the entity's axes, scale included) are replaced by the hinge's, so the template and box
+// turn with the leaf and mover_read sees the turn as motion (fast reads, derived velocity). Bones 0..7 are scanned
+// until a hinge is found (at most once a second), then the hinge and the tip (read-back) are read each pose read.
+void mover_hinge(Track& t, float r[3], float f[3], float u[3]) {
+    mover::Pose ent;
+    for (int k = 0; k < 3; ++k) ent.ax[0][k] = r[k], ent.ax[1][k] = f[k], ent.ax[2][k] = u[k];
+    ent.o[0] = t.pos.x, ent.o[1] = t.pos.y, ent.o[2] = t.pos.z;
+    mover::BoneRead hb;
+    float ang = 0;
+    bool found = false;
+    if (t.hinge < 0) {
+        const ULONGLONG now = GetTickCount64();
+        if (now < t.next_bone_scan) return;
+        t.next_bone_scan = now + 1000;
+        mover::BoneRead b[8];
+        for (int i = 0; i < 8; ++i) b[i] = read_bone(t, i);
+        const int h = mover::pick_hinge(b, 8, ent, &ang);
+        if (h < 0) return;
+        t.hinge = static_cast<int8_t>(h), hb = b[h], found = true;
+        float far2 = 25.0f;  // tip: the farthest bone over 5 m from the origin
+        for (int i = 0; i < 8; ++i) {
+            const float d[3] = {b[i].p[0] - ent.o[0], b[i].p[1] - ent.o[1], b[i].p[2] - ent.o[2]};
+            const float d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (b[i].ok && d2 > far2) far2 = d2, t.tip = static_cast<int8_t>(i);
+        }
+    } else {
+        hb = read_bone(t, t.hinge);
+        if (!hb.ok) return;  // the entity pose this read
+        ang = mover::delta(ent, mover::pose_from_euler(hb.rot, hb.p), 0).angle_deg / 57.29578f;
+    }
+    const mover::Pose p = mover::hinge_pose(ent, hb.rot);
+    for (int k = 0; k < 3; ++k) r[k] = p.ax[0][k], f[k] = p.ax[1][k], u[k] = p.ax[2][k];
+    t.hinge_deg = ang * 57.29578f;
+    if (t.tip >= 0) {  // read-back: the tip bone should stay put in the hinge frame (else the euler order is wrong)
+        const mover::BoneRead tb = read_bone(t, t.tip, false);
+        float un[3][3];
+        mover::unit_axes(p, un);
+        const float d[3] = {tb.p[0] - p.o[0], tb.p[1] - p.o[1], tb.p[2] - p.o[2]};
+        if (found && !tb.ok) {
+            t.tip = -1;
+        } else if (found) {
+            for (int i = 0; i < 3; ++i) t.tip_local[i] = un[i][0] * d[0] + un[i][1] * d[1] + un[i][2] * d[2];
+        } else if (tb.ok) {
+            float e2 = 0;
+            for (int k = 0; k < 3; ++k) {
+                const float e = un[0][k] * t.tip_local[0] + un[1][k] * t.tip_local[1] + un[2][k] * t.tip_local[2] - d[k];
+                e2 += e * e;
+            }
+            t.tip_drift = std::sqrt(e2);
+        }
+    }
+    if (found)
+        DLOGI("mover #%u %s hinge bone %d at %.2f deg from the entity (rot %.3f, %.3f, %.3f rad); tip bone %d; "
+              "the body turns with it",
+              t.id, ebounds::name_of(t.model), t.hinge, t.hinge_deg, hb.rot[0], hb.rot[1], hb.rot[2], t.tip);
+}
+
 // Fills one body. Returns false (and counts why) when the entity is skipped.
 int mem_tris(uint64_t model);  // 2026-12-11 live prop shapes (below scan_props)
 
@@ -606,6 +694,7 @@ bool make_body(Track& t, SvDynamicBody& b) {
         r[0] = ox.x - o0.x, r[1] = ox.y - o0.y, r[2] = ox.z - o0.z;
         f[0] = oy.x - o0.x, f[1] = oy.y - o0.y, f[2] = oy.z - o0.z;
         u[0] = oz.x - o0.x, u[1] = oz.y - o0.y, u[2] = oz.z - o0.z;
+        if (t.kind == kKindObject && t.tier == mover::kMover) mover_hinge(t, r, f, u);  // 2026-12-11 (user)
     } else {
         vise::NativeCall c;
         c.push_handle(t.h);
@@ -1383,12 +1472,16 @@ void obj_follow_tick(ULONGLONG now) {
 // ---- 2026-12-10 (user): movers (bridge decks / barriers) ----------------------------------------------------------
 void log_move(const Track& t, const char* what, const mover::Pose& now_pose) {
     const mover::Delta d = mover::delta(t.start, now_pose, 0);
+    char hg[96] = "";  // 2026-12-11 (user): hinge movers
+    if (t.hinge >= 0)
+        std::snprintf(hg, sizeof hg, "; hinge bone %d at %.2f deg, tip bone %d drift %.2f m", t.hinge, t.hinge_deg,
+                      t.tip, t.tip_drift);
     DLOGI("mover #%u %s %s at (%.2f, %.2f, %.2f): moved %.3f m, turned %.2f deg (yaw %+.2f, pitch %+.2f, roll %+.2f) "
-          "in %llu ms; speed %.2f m/s, turn %.2f deg/s",
+          "in %llu ms; speed %.2f m/s, turn %.2f deg/s%s",
           t.id, ebounds::name_of(t.model), what, now_pose.o[0], now_pose.o[1], now_pose.o[2], d.moved_m, d.angle_deg,
           d.dypr[0], d.dypr[1], d.dypr[2], static_cast<unsigned long long>(t.moved_at - t.move_start),
           std::sqrt(t.vlin[0] * t.vlin[0] + t.vlin[1] * t.vlin[1] + t.vlin[2] * t.vlin[2]),
-          std::sqrt(t.vang[0] * t.vang[0] + t.vang[1] * t.vang[1] + t.vang[2] * t.vang[2]) * 57.29578f);
+          std::sqrt(t.vang[0] * t.vang[0] + t.vang[1] * t.vang[1] + t.vang[2] * t.vang[2]) * 57.29578f, hg);
 }
 
 // After a live make_body: compare with the reference pose (the last read that showed motion, or <= 1 s old), derive

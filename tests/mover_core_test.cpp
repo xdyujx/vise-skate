@@ -80,6 +80,37 @@ int main() {
     CHECK(next_read(10000, 9000, 100, 3000, 500) == 10100);
     CHECK(next_read(10000, 6000, 100, 3000, 500) == 10500);
     CHECK(next_read(10000, 0, 100, 3000, 500) == 10500);
+    // 2026-12-11 hinge: euler order 2 matches yaw-only poses and board.cpp's extraction (x = asin(forward.z))
+    {
+        const float r0[3] = {0, 0, 30 / 57.29578f}, o0[3] = {};
+        CHECK(near(delta(pose_from_euler(r0, o0), yawed(30), 0).angle_deg, 0, 0.01f));
+        const float r1[3] = {0.2f, 0.3f, 0.4f};
+        const Pose pe = pose_from_euler(r1, o0);
+        CHECK(near(std::asin(pe.ax[1][2]), 0.2f) && near(std::atan2(-pe.ax[0][2], pe.ax[2][2]), 0.3f) &&
+              near(std::atan2(-pe.ax[1][0], pe.ax[1][1]), 0.4f));
+        // drawbridge leaf (run 3): entity yaw 0.317, bone 1 = origin with the entity's rotation, bone 3 = hinge at the
+        // origin turned y 0.341, bone 4 = tip 22 m out, bone 5 = 2.5 m below; invalid slots not ok
+        const float yaw = 0.317f;
+        Pose ent = yawed(yaw * 57.29578f, 0, 2.0f);  // scaled axes: the scale must survive the hinge pose
+        ent.o[0] = 1264.11f, ent.o[1] = 1464.01f, ent.o[2] = 6.57f;
+        BoneRead b[8];
+        auto set = [&](int i, float dx, float dz, float rx, float ry) {
+            b[i].ok = true, b[i].p[0] = ent.o[0] + dx, b[i].p[1] = ent.o[1], b[i].p[2] = ent.o[2] + dz;
+            b[i].rot[0] = rx, b[i].rot[1] = ry, b[i].rot[2] = yaw;
+        };
+        set(0, 0, 0, 0, 0), set(1, 0, 0, 0, 0), set(3, 0.001f, 0, 0, 0.341f), set(4, -21.0f, 7.0f, 0, 0.341f),
+            set(5, 0, -2.5f, 0.5f, 0.5f);
+        float a = 0;
+        CHECK(pick_hinge(b, 8, ent, &a) == 3 && near(a, 0.341f));
+        set(3, 0.001f, 0, 0, 0.001f);  // lowered: under 0.002 rad -> none (entity pose)
+        CHECK(pick_hinge(b, 8, ent, &a) == -1 && a == 0);
+        const float hr[3] = {0, 0.341f, yaw};
+        const Pose hp = hinge_pose(ent, hr);
+        CHECK(near(hp.o[0], 1264.11f) && near(hp.o[2], 6.57f));
+        CHECK(near(std::sqrt(hp.ax[0][0] * hp.ax[0][0] + hp.ax[0][1] * hp.ax[0][1] + hp.ax[0][2] * hp.ax[0][2]), 2.0f));
+        CHECK(near(delta(ent, hp, 0).angle_deg, 0.341f * 57.29578f, 0.01f));
+        CHECK(hp.ax[0][2] < 0);  // y > 0 rolls right down: a tip on local -x rises (bone 4 above)
+    }
     std::printf(g_fail ? "mover_core_test: %d FAILED\n" : "mover_core_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -129,6 +129,57 @@ inline bool moved(const Delta& d, float min_m = 0.01f, float min_deg = 0.2f) {
     return d.moved_m > min_m || d.angle_deg > min_deg;
 }
 
+// ---- 2026-12-11 (user): hinge-following movers ----------------------------------------------------------------------
+// A fragment mover (the drawbridge leaf prefab_am_bridge_03_slod) lifts by turning a bone at the entity origin (bone 3,
+// game: notes/2026-12-11-live-prop-shapes.md run 3), never the entity: the leaf is posed from that bone's rotation.
+// GTA rotation order 2 (radians x, y, z): R = Rz(z) * Rx(x) * Ry(y), columns right, forward, up [guess, as board.cpp
+// euler_yxz; world_dynamic logs the tip bone's drift in the posed frame to check it in game].
+inline Pose pose_from_euler(const float rot[3], const float o[3]) {
+    const float cx = std::cos(rot[0]), sx = std::sin(rot[0]), cy = std::cos(rot[1]), sy = std::sin(rot[1]),
+                cz = std::cos(rot[2]), sz = std::sin(rot[2]);
+    Pose p;
+    p.ax[0][0] = cz * cy - sz * sx * sy, p.ax[0][1] = sz * cy + cz * sx * sy, p.ax[0][2] = -cx * sy;  // right
+    p.ax[1][0] = -sz * cx, p.ax[1][1] = cz * cx, p.ax[1][2] = sx;                                    // forward
+    p.ax[2][0] = cz * sy + sz * sx * cy, p.ax[2][1] = sz * sy - cz * sx * cy, p.ax[2][2] = cx * cy;  // up
+    for (int k = 0; k < 3; ++k) p.o[k] = o[k];
+    return p;
+}
+
+struct BoneRead {
+    bool ok = false;  // both natives answered with finite values
+    float p[3] = {};  // world position
+    float rot[3] = {};  // world rotation, order 2, radians
+};
+
+// The hinge: among bones within max_m of the entity origin, the one turned most from the entity (over min_rad).
+// Returns its index (angle in *angle_rad) or -1.
+inline int pick_hinge(const BoneRead* b, int n, const Pose& ent, float* angle_rad = nullptr, float max_m = 0.5f,
+                      float min_rad = 0.002f) {
+    int best = -1;
+    float best_a = min_rad;
+    for (int i = 0; i < n; ++i) {
+        if (!b[i].ok) continue;
+        const float d[3] = {b[i].p[0] - ent.o[0], b[i].p[1] - ent.o[1], b[i].p[2] - ent.o[2]};
+        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > max_m * max_m) continue;
+        const float a = delta(ent, pose_from_euler(b[i].rot, b[i].p), 0).angle_deg / 57.29578f;
+        if (a > best_a) best = i, best_a = a;
+    }
+    if (angle_rad) *angle_rad = best >= 0 ? best_a : 0.0f;
+    return best;
+}
+
+// The entity's pose turned to the hinge's rotation about the entity origin (axis lengths = the entity's scale kept).
+// shortcut: the whole template turns with the hinge bone (parts not on that bone turn too); upgrade to per-part
+// fragment child matrices if a mover needs it
+inline Pose hinge_pose(const Pose& ent, const float rot[3]) {
+    Pose p = pose_from_euler(rot, ent.o);
+    for (int i = 0; i < 3; ++i) {
+        const float l = std::sqrt(ent.ax[i][0] * ent.ax[i][0] + ent.ax[i][1] * ent.ax[i][1] + ent.ax[i][2] * ent.ax[i][2]);
+        for (int k = 0; k < 3; ++k) p.ax[i][k] *= l;
+    }
+    return p;
+}
+
 // Next pose read for a mover: fast while it moved in the last idle_ms, else the slow (prop scan) cadence.
 inline unsigned long long next_read(unsigned long long now, unsigned long long moved_at, int fast_ms, int idle_ms,
                                     int slow_ms) {
