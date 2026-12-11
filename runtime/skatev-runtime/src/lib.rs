@@ -1,4 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
 #![allow(non_snake_case)]
@@ -24,6 +25,7 @@ mod crash;
 mod boost_tests;
 pub mod world;
 pub mod live;
+pub mod static_bounds;
 pub mod materials;
 pub mod surfaces;
 pub mod ground;

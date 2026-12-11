@@ -338,6 +338,10 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.world_cache = resolve_path(bin, ini_str(path, "world_cache", ""));
     c.runtime_log = resolve_path(bin, ini_str(path, "runtime_log", "plugins\\skate\\skatev-runtime.log"));
     c.presentation_flags = static_cast<uint32_t>(ini_num(path, "presentation_flags", 1));
+    // 2026-12-11: the runtime's GTA VI StaticBounds reader (static_bounds.rs) reads its mode from the environment;
+    // off (default) leaves the variable unset, as before
+    if (const std::string lsb = ini_str(path, "live_static_bounds", "off"); lsb == "shadow" || lsb == "on")
+        SetEnvironmentVariableW(L"SKATEV_LIVE_STATIC_BOUNDS", lsb == "on" ? L"on" : L"shadow");
     {
         const char* keys[4] = {"gesture_up", "gesture_down", "gesture_left", "gesture_right"};
         for (int i = 0; i < 4; ++i)

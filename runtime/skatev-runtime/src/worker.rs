@@ -1,4 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles and the velocity boost on the Skate worker (GTA VI port; Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host worlds handed to the live StaticBounds shadow thread.
 //! The Skate session thread. Mirrors the pinned mashup's `iw4l-skate` worker
 //! (crates/render_anim/src/skate.rs): one retained session, fixed-period
 //! advancement owned by Skate (`Session::period`), collision rebuilt off the
@@ -710,6 +711,8 @@ fn run(
     let stream_check = start_stream_check()
         .map_err(|e| log(&format!("live collision streaming check not started: {e}")))
         .ok();
+    // GTA VI StaticBounds store read beside the host world (SKATEV_LIVE_STATIC_BOUNDS=shadow; off: not started)
+    let live_bounds_shadow = crate::static_bounds::Shadow::start(log.clone());
     let mut checking = false;
     let mut live_checked = std::time::Instant::now();
     let mut live_rebuilt = std::time::Instant::now();
@@ -1075,7 +1078,12 @@ fn run(
                     }
                 }
                 Job::PhysicsLevel(level) => pending_live = Some(level),
-                Job::HostWorld(host) => pending_host = Some(host),
+                Job::HostWorld(host) => {
+                    if let Some(s) = &live_bounds_shadow {
+                        s.offer(&host);
+                    }
+                    pending_host = Some(host)
+                }
                 Job::SkitchStandoff(metres) => {
                     log(&format!("skitch standoff: {metres:.2} m behind the rear"));
                     prop_templates.standoff = metres;
