@@ -180,6 +180,7 @@ struct Cfg {
     bool flinch = true;            // react_bump_flinch
     uint32_t flinch_type = kFlinchScript;  // react_bump_flinch_type
     float flinch_arg = -90.0f;     // react_bump_flinch_arg
+    bool rumble = true;                     // react_rumble (2026-12-10 user): pad shake on an NPC hit
     uint32_t bump_speech = 0x9912B1F5u;     // react_bump_speech = BUMP
     uint32_t bump_task = 0x502D5CE1u;       // react_bump_task = default_angry
     float task_s = 3.0f;           // react_task_s (TASK_REACT 5th arg, seconds)
@@ -662,6 +663,19 @@ void ped_contact(const vise::NativeHandle& h, uint32_t id, const vise::Vec3& pus
     const bool use_closing = c.tier_closing && std::isfinite(closing);
     const float sp = use_closing ? closing : skater;
     ++s.sec.contacts;
+    // 2026-12-10 (user): controller rumble on an NPC hit, harder and longer with speed. PAD::SET_CONTROL_SHAKE(control,
+    // duration ms, frequency 0..255) as the scripts call it ([scr] (0, 2000, 150)); react_rumble=0 off.
+    if (c.rumble && sp >= c.bump_min) {
+        static ULONGLONG next = 0;
+        if (now >= next) {
+            next = now + 150;
+            vise::NativeCall sc;
+            sc.push_i32(0);
+            sc.push_i32(static_cast<int32_t>(std::clamp(120.0f + sp * 25.0f, 120.0f, 400.0f)));
+            sc.push_i32(static_cast<int32_t>(std::clamp(90.0f + sp * 18.0f, 90.0f, 255.0f)));
+            nat(0xECA72F2AB74C7793ull, sc, "SET_CONTROL_SHAKE");
+        }
+    }
     RLOGD("ped #%u contact (%s): skater %.2f m/s, closing %.2f m/s, |J| %.0f N s, mass %.0f kg -> tier speed %.2f (%s)",
           id, from, skater, closing, jmag, mass, sp, use_closing ? "closing" : "skater");
     if (!c.bump) {
@@ -901,6 +915,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.flinch = ini_num(ini, "react_bump_flinch", 1) != 0;
     c.flinch_type = hash_or_name(ini_s(ini, "react_bump_flinch_type", "0x551FFE92"));
     c.flinch_arg = static_cast<float>(ini_num(ini, "react_bump_flinch_arg", -90.0));
+    c.rumble = ini_num(ini, "react_rumble", 1) != 0;
     c.bump_speech = hash_or_name(ini_s(ini, "react_bump_speech", "BUMP"));
     c.bump_task = hash_or_name(ini_s(ini, "react_bump_task", "default_angry"));
     c.task_s = std::clamp(static_cast<float>(ini_num(ini, "react_task_s", 3.0)), -1.0f, 60.0f);
