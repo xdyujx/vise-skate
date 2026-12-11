@@ -194,15 +194,16 @@ int coll_layer(int body) {
     return body == diagcoll::kBody ? cview::kSkater : body == diagcoll::kPed ? cview::kGtaPed : cview::kBoard;
 }
 
-// X = the skating value (body: Off -> Cars -> On), B = the walking value. Atomic only: plugin_entry's ticks apply it
+// X = the skating value (body: Off -> Cars -> On), B = the walking value, Y = the falling value. Atomic only: plugin_entry's ticks apply it
 // on the next skating / walking mask change and log the readback.
-void coll_switch(int body, bool skating) {
-    std::atomic<int>& v = (skating ? diagcoll::g_skate : diagcoll::g_walk)[body];
+void coll_switch(int body, int mode) {
+    const bool skating = mode == diagcoll::kRide;
+    std::atomic<int>& v = diagcoll::mode_values(mode)[body];
     const int m = skating ? diagcoll::next_skate(body, v.load()) : !v.load();
     v.store(m);
     const char* val = skating ? diagcoll::skate_name(body, m) : m ? "On" : "Off";
-    logf(VISE_LOG_INFO, "Debug: %s - %s -> %s", diagcoll::body_name(body), skating ? "skating" : "walking", val);
-    flash("%s - %s: %s", diagcoll::body_name(body), skating ? "skating" : "walking", val);
+    logf(VISE_LOG_INFO, "Debug: %s - %s -> %s", diagcoll::body_name(body), diagcoll::mode_name(mode), val);
+    flash("%s - %s: %s", diagcoll::body_name(body), diagcoll::mode_name(mode), val);
 }
 
 // The current page's rows (rebuilt every tick from the live state: current board, placed ramps, toggle states).
@@ -277,14 +278,14 @@ void build(List& l, int page, int level, bool view_on) {
                 break;
             }
             std::snprintf(l.title, sizeof(l.title), "Debug");
-            std::snprintf(l.hint, sizeof(l.hint), "A: show/toggle  X: skate coll  B: walk coll");
+            std::snprintf(l.hint, sizeof(l.hint), "A: show  X: skate  B: walk  Y: fall");
             // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
             // (their code and the VISE Menu pages stay)
             // 2026-12-10 (user): one collision row per body first: the swatch = its view layer (A), skate = X, walk = B
             for (int b : {diagcoll::kBody, diagcoll::kPed, diagcoll::kDeck})
-                if (Item* it = add(l, Kind::dbg_coll, b, cview::layer_on(coll_layer(b)) ? 1 : 0, "%s  skate: %s  walk: %s",
+                if (Item* it = add(l, Kind::dbg_coll, b, cview::layer_on(coll_layer(b)) ? 1 : 0, "%s  skate: %s  walk: %s  fall: %s",
                                    diagcoll::body_name(b), diagcoll::skate_name(b, diagcoll::g_skate[b].load()),
-                                   diagcoll::g_walk[b].load() ? "On" : "Off"))
+                                   diagcoll::g_walk[b].load() ? "On" : "Off", diagcoll::g_fall[b].load() ? "On" : "Off"))
                     it->swatch = static_cast<int8_t>(cview::legend_colour(coll_layer(b)));
             add(l, Kind::dbg_view, 0, view_on ? 1 : 0, "Show Skate collision");
             {  // 2026-12-09 debuglegend: one row per view layer; its check box is the layer's colour (legend)
@@ -633,10 +634,10 @@ TickOut tick(const TickIn& in) {
             build(s.list, s.page, s.level[s.page], in.view_on);  // a sub-list opened / a state changed
             int& sel2 = cur_sel();
             sel2 = s.list.n > 0 ? std::clamp(sel2, 0, s.list.n - 1) : 0;
-        } else if ((rise & (kXX | kXB)) && n > 0 && s.list.items[sel].kind == Kind::dbg_coll) {
+        } else if ((rise & (kXX | kXB | kXY)) && n > 0 && s.list.items[sel].kind == Kind::dbg_coll) {
             // 2026-12-10 (user): on the collision rows X = skating, B = walking collision; B does not go back here
             // (Debug's collision rows are on level 0 anyway); B goes back on every other row
-            coll_switch(s.list.items[sel].arg, (rise & kXX) != 0);
+            coll_switch(s.list.items[sel].arg, rise & kXX ? diagcoll::kRide : rise & kXY ? diagcoll::kFall : diagcoll::kWalk);
             build(s.list, s.page, s.level[s.page], in.view_on);
         } else if ((rise & kXB) && s.level[s.page] > 0) {
             s.level[s.page] = 0;

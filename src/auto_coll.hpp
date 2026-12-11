@@ -24,12 +24,18 @@ enum Body : int { kBody = 0, kPed = 1, kDeck = 2 };
 enum Skate : int { kOff = 0, kCars = 1, kOn = 2 };  // g_skate[kBody] only; the others are 0 / 1
 inline std::atomic<int> g_skate[3] = {kCars, 0, 1};
 inline std::atomic<int> g_walk[3] = {1, 0, 1};
+// 2026-12-10 (user): a third value for falling (Y): WipeoutGround 300 (bails, air bails) and BipedAir 501 (off the
+// board in the air); defaults = the walking ones (what falling used before)
+inline std::atomic<int> g_fall[3] = {1, 0, 1};
+enum Mode : int { kWalk = 0, kRide = 1, kFall = 2 };  // kWalk / kRide match the old riding bool (false / true)
+inline const char* mode_name(int m) { return m == kRide ? "skating" : m == kFall ? "falling" : "walking"; }
+inline std::atomic<int>* mode_values(int m) { return m == kRide ? g_skate : m == kFall ? g_fall : g_walk; }
 inline const char* body_name(int b) { return b == kBody ? "Skater body" : b == kPed ? "GTA ped" : "Board deck"; }
 inline const char* skate_name(int b, int v) {
     return b != kBody ? (v ? "On" : "Off") : v == kOn ? "On" : v == kCars ? "Cars" : "Off";
 }
 inline int next_skate(int b, int v) { return b == kBody ? (v + 1) % 3 : !v; }  // body: Off -> Cars -> On
-inline bool on(int b, bool riding) { return (riding ? g_skate : g_walk)[b].load(std::memory_order_relaxed) != 0; }
+inline bool on(int b, int mode) { return mode_values(mode)[b].load(std::memory_order_relaxed) != 0; }
 // Riding on the board (Skate PhysicalStateId, skate-core player/state.rs): ground 100-105 (PhysicsGround, SlideGround,
 // RevertGround, GroundAnimation, Skitching, FollowPath), air 200-202, grinds 400-405, plants 600-602. Everything else
 // keeps the body on the world: WipeoutGround 300 (air bails too), biped 500-503 (BipedGround, BipedAir,
@@ -42,8 +48,9 @@ inline bool riding_state(uint32_t s) {
 inline uint32_t world_mask(int body, bool deck) {
     return (body == kOn ? 1u : body == kCars ? 4u : 0u) | (deck ? 2u : 0u);
 }
-inline uint32_t world_mask(bool riding) {
-    const int body = riding ? g_skate[kBody].load(std::memory_order_relaxed) : on(kBody, false) ? kOn : kOff;
-    return world_mask(body, on(kDeck, riding));
+inline int mode_of(uint32_t s) { return riding_state(s) ? kRide : s == 300 || s == 501 ? kFall : kWalk; }
+inline uint32_t world_mask(int mode) {
+    const int body = mode == kRide ? g_skate[kBody].load(std::memory_order_relaxed) : on(kBody, mode) ? kOn : kOff;
+    return world_mask(body, on(kDeck, mode));
 }
 }  // namespace diagcoll

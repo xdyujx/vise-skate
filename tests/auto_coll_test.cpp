@@ -30,6 +30,10 @@ int main() {
     // body skating cycles Off -> Cars -> On -> Off; the others toggle
     CHECK(next_skate(kBody, kOff) == kCars && next_skate(kBody, kCars) == kOn && next_skate(kBody, kOn) == kOff);
     CHECK(next_skate(kPed, 0) == 1 && next_skate(kDeck, 1) == 0);
+    // falling: wipeouts and off-board air; its own values (default = walking)
+    CHECK(mode_of(300) == kFall && mode_of(501) == kFall && mode_of(500) == kWalk && mode_of(200) == kRide);
+    g_fall[kBody] = 0, g_fall[kDeck] = 0;
+    CHECK(world_mask(kFall) == 0u && world_mask(kWalk) == 2u);
     std::printf(g_fail ? "auto_coll_test: %d FAILED\n" : "auto_coll_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

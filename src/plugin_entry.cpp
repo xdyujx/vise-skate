@@ -366,6 +366,10 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
         g_walk[kPed].store(ini_num(path, "ped_coll_walking", 0) != 0);
         g_skate[kDeck].store(ini_num(path, "deck_coll_skating", 1) != 0);
         g_walk[kDeck].store(ini_num(path, "deck_coll_walking", 1) != 0);
+        // 2026-12-10 (user): falling (bails, off-board air); missing key = the walking value (the old behaviour)
+        g_fall[kBody].store(ini_num(path, "body_coll_falling", g_walk[kBody].load()) != 0);
+        g_fall[kPed].store(ini_num(path, "ped_coll_falling", g_walk[kPed].load()) != 0);
+        g_fall[kDeck].store(ini_num(path, "deck_coll_falling", g_walk[kDeck].load()) != 0);
     }
     camera::g_type.store(ini_str(path, "camera_type", "high") == "low" ? 0 : 1);  // 2026-12-10 (user)
     camera::g_goofy.store((c.presentation_flags >> 3) & 1);  // the runtime's first stance (create flag bit 3)
@@ -1809,7 +1813,7 @@ void sample_tick() {
 
 // 2026-12-10 (user): Debug "GTA ped" skating / walking collision for the current Skate state
 bool ped_coll_want() {
-    return g->hold.for_skate && diagcoll::on(diagcoll::kPed, diagcoll::riding_state(g->life_have ? g->life.skate_state : 0));
+    return g->hold.for_skate && diagcoll::on(diagcoll::kPed, diagcoll::mode_of(g->life_have ? g->life.skate_state : 0));
 }
 
 void apply_hold(const vise::NativeHandle& ped, bool hold) {
@@ -1893,7 +1897,7 @@ void hold_tick() {
         }
         if (want != was)
             LOGI("Debug: GTA ped collision -> %s (%s); readback collisionDisabled=%d", want ? "on" : "off",
-                 diagcoll::riding_state(g->life_have ? g->life.skate_state : 0) ? "skating" : "walking",
+                 diagcoll::mode_name(diagcoll::mode_of(g->life_have ? g->life.skate_state : 0)),
                  coll_disabled(ped) ? 1 : 0);
     }
     if (h.check_at && now >= h.check_at) {
@@ -3682,7 +3686,7 @@ void world_coll_tick() {
     static uint32_t sent = 3;  // the runtime's default (retail): nothing to send until the mask changes
     Runtime& r = g->run;
     const uint32_t state = g->life_have ? g->life.skate_state : 0;
-    const uint32_t want = diagcoll::world_mask(diagcoll::riding_state(state));
+    const uint32_t want = diagcoll::world_mask(diagcoll::mode_of(state));
     if (!r.live() || want == sent) return;
     sent = want;
     auto fn = reinterpret_cast<SvSetWorldCollisionFn>(GetProcAddress(r.mod, "sv_set_world_collision"));
@@ -3692,7 +3696,7 @@ void world_coll_tick() {
     if (!guarded(f)) return runtime_fault("sv_set_world_collision");
     LOGI("Skate world collision: skater body %s (%s, Skate state %s %u), board deck/trucks %s "
          "(sv_set_world_collision(%u) readback %u%s)",
-         want & 1 ? "on" : want & 4 ? "cars only" : "off", diagcoll::riding_state(state) ? "skating" : "walking",
+         want & 1 ? "on" : want & 4 ? "cars only" : "off", diagcoll::mode_name(diagcoll::mode_of(state)),
          skate_state_name(state), state, want & 2 ? "on" : "off", want, ret,
          ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }
