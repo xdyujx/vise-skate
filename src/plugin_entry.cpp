@@ -205,7 +205,11 @@ std::wstring module_dir() {
     const DWORD n = GetModuleFileNameW(self, buf, MAX_PATH);
     std::wstring p(buf, n);
     const size_t slash = p.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::wstring() : p.substr(0, slash);
+    std::wstring dir = slash == std::wstring::npos ? std::wstring() : p.substr(0, slash);
+    // VISE 0.4.0 hot reload runs a shadow copy from plugins\.vise-hot\: our files live one level up.
+    const size_t s2 = dir.find_last_of(L"\\/");
+    if (s2 != std::wstring::npos && _wcsicmp(dir.c_str() + s2 + 1, L".vise-hot") == 0) dir.resize(s2);
+    return dir;
 }
 
 std::wstring widen(const std::string& s) {
