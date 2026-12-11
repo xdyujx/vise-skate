@@ -15,6 +15,7 @@
 #include "reactions.hpp"  // 2026-12-09 nativebump: Hulk row
 #include "skate_ui.hpp"
 #include "world_cache.hpp"
+#include "world_rails.hpp"  // 2026-12-11 menu-cleanup: the Rails editor list
 
 #ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
@@ -40,8 +41,12 @@ constexpr uint16_t kXDpadUp = 0x0001, kXDpadDown = 0x0002, kXLShoulder = 0x0100,
 constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // list pages: hidden from Skate / quick menu
 
 // 2026-12-09 (user): Review merged into Debug ("Mark aimed object" is Debug's last row)
-enum Page : int { kMarker = 0, kBoards, kTeleport, kRamps, kDebug, kPageCount };
-constexpr const char* kPageName[kPageCount] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
+// 2026-12-11 menu-cleanup: kMarker = the LB-hold card (its only page); the rest are the skate menu's lists (kHome first)
+enum Page : int { kMarker = 0, kHome, kBoards, kTeleport, kRamps, kSettings, kRailsEd, kDebug, kDbgAB, kDbgTools, kPageCount };
+constexpr const char* kPageName[kPageCount] = {"Marker", "Skate menu", "Boards", "Teleport", "Ramps", "Settings",
+                                               "Rails editor", "Debug", "A/B switches", "Logs and tools"};
+constexpr int parent(int page) { return page == kDbgAB || page == kDbgTools ? kDebug : kHome; }
+constexpr int ext_which(int page) { return page == kSettings ? 0 : page == kDbgAB ? 1 : 2; }  // pad_menu.hpp ext_rows
 
 constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 19
 constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the selection)
@@ -79,6 +84,11 @@ enum class Kind : uint8_t {
     pos_move,          // arg: 0 left, 1 right, 2 up, 3 down (A held repeats)
     pos_reset,
     pos_save,
+    // 2026-12-11 menu-cleanup
+    open_page,  // arg = Page
+    free_cam,   // World Labels free camera (Host::free_cam)
+    ext,        // arg = row of ext_rows(ext_which(page))
+    rail_ed,    // arg = rails::editor_row index
 };
 
 struct Item {
@@ -100,14 +110,14 @@ struct List {
 
 struct State {
     const vise_host_api_v1* host = nullptr;
-    bool on = true, gate_on_foot = true, page_reset = false, vise_pages = true;
+    bool on = true, gate_on_foot = true, vise_pages = true;
+    bool latched = false, toggle_req = false;  // 2026-12-11 menu-cleanup: the static skate menu is up / asked for
     bool start_left = true;  // 2026-12-09 cardstyle2: ini pad_menu_start_dpad=left (default) | right (old map)
     ULONGLONG a_rep_next = 0;  // 2026-12-09 cardstyle2: A held on a Card position move row repeats
     // input
     uint16_t prev = 0, masked = 0;
     uint16_t rep_bit = 0;
     ULONGLONG rep_next = 0;
-    bool next_req = false;
     // pages: level 0 = the page's list, 1 = its sub-list (Boards: a group's models; Ramps: the models)
     int page = kMarker;
     int level[kPageCount] = {};
@@ -214,6 +224,35 @@ void build(List& l, int page, int level, bool view_on) {
     State& s = S();
     l = List{};
     switch (page) {
+        case kHome:  // 2026-12-11 menu-cleanup: the skate menu's first list
+            std::snprintf(l.title, sizeof(l.title), "Skate menu");
+            std::snprintf(l.hint, sizeof(l.hint), "A open   B close");
+            add(l, Kind::open_page, kBoards, -1, "Board: %s  >", board::model_display(board::model_selected()));
+            add(l, Kind::open_page, kTeleport, -1, "Teleport  >");
+            add(l, Kind::open_page, kRamps, -1, "Ramps  >");
+            if (forge::enabled()) add(l, Kind::forge_open, 0, -1, "Park editor (free camera)");
+            add(l, Kind::free_cam, 0, -1, "Free camera (World Labels)");
+            add(l, Kind::open_page, kSettings, -1, "Settings  >");
+            add(l, Kind::open_page, kRailsEd, -1, "Rails editor  >");
+            add(l, Kind::open_page, kDebug, -1, "Debug  >");
+            break;
+        case kRailsEd:  // the rows of the old VISE Menu page "Skate: rails editor" (world_rails.cpp editor_row)
+            std::snprintf(l.title, sizeof(l.title), "Rails editor");
+            std::snprintf(l.hint, sizeof(l.hint), "A do   B back");
+            for (int i = 0; i < rails::editor_row_count(); ++i) {
+                const rails::EditorRow er = rails::editor_row(i);
+                add(l, Kind::rail_ed, i, er.toggle ? (er.on ? 1 : 0) : -1, "%s", er.label);
+            }
+            break;
+        case kDbgAB:
+        case kDbgTools: {
+            std::snprintf(l.title, sizeof(l.title), "Debug > %s", kPageName[page]);
+            std::snprintf(l.hint, sizeof(l.hint), "A do / toggle   B back");
+            ExtRow rows[kMaxItems];
+            const int n = ext_rows(ext_which(page), rows, kMaxItems);
+            for (int i = 0; i < n; ++i) add(l, Kind::ext, i, rows[i].get ? (rows[i].get() ? 1 : 0) : -1, "%s", rows[i].text);
+            break;
+        }
         case kBoards:
             if (level == 0) {
                 const int cur = board::model_selected();
@@ -234,7 +273,7 @@ void build(List& l, int page, int level, bool view_on) {
             break;
         case kTeleport:
             std::snprintf(l.title, sizeof(l.title), "Teleport");
-            std::snprintf(l.hint, sizeof(l.hint), "A go  X save here  B delete");
+            std::snprintf(l.hint, sizeof(l.hint), "A go  X save here  Y delete");
             add(l, Kind::park, 0, -1, "Skate park");
             for (int i = 0; i < teleports::count(); ++i)  // 2026-12-10 (user): built-ins, then saved (B deletes)
                 add(l, Kind::tp, i, -1, "%s%s", teleports::name(i), teleports::user(i) ? "  (saved)" : "");
@@ -265,7 +304,18 @@ void build(List& l, int page, int level, bool view_on) {
                             it->cur = i == ramps::model_selected();
             }
             break;
+        case kSettings:  // 2026-12-11 menu-cleanup: Settings; level 1 = Card position (was under Debug)
         case kDebug: {
+            if (page == kSettings && level == 0) {
+                std::snprintf(l.title, sizeof(l.title), "Settings");
+                std::snprintf(l.hint, sizeof(l.hint), "A toggle   B back");
+                add(l, Kind::dbg_wipeouts, 0, -1, "Fall mode: %s", wipeouts_name());
+                ExtRow rows[kMaxItems];
+                const int n = ext_rows(ext_which(page), rows, kMaxItems);
+                for (int i = 0; i < n; ++i) add(l, Kind::ext, i, rows[i].get ? (rows[i].get() ? 1 : 0) : -1, "%s", rows[i].text);
+                add(l, Kind::pos_open, 0, -1, "Card position  >");
+                break;
+            }
             if (level == 1) {  // 2026-12-09 cardstyle2: Card position sub-page
                 char pt[64];
                 hud_overlay::pos_format(pt, sizeof(pt));
@@ -286,7 +336,7 @@ void build(List& l, int page, int level, bool view_on) {
             std::snprintf(l.hint, sizeof(l.hint), "A: show  X: skate  B: walk  Y: fall");
             // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
             // (their code and the VISE Menu pages stay)
-            add(l, Kind::dbg_wipeouts, 0, -1, "Fall mode: %s", wipeouts_name());  // 2026-12-10 (user): top row
+            // 2026-12-11 menu-cleanup: "Fall mode" moved to Settings
             // 2026-12-10 (user): one collision row per body first: the swatch = its view layer (A), skate = X, walk = B
             for (int b : {diagcoll::kBody, diagcoll::kPed, diagcoll::kDeck})
                 if (Item* it = add(l, Kind::dbg_coll, b, cview::layer_on(coll_layer(b)) ? 1 : 0, "%s  skate: %s  walk: %s  fall: %s",
@@ -310,12 +360,16 @@ void build(List& l, int page, int level, bool view_on) {
             }
             // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
             // aim cursor shows while this page is open, its info rows under the action
-            add(l, Kind::mark_review, 0, -1, "Mark aimed  A: OK  X: bad shape  B: not solid");  // 2026-12-10 (user)
+            add(l, Kind::mark_review, 0, -1, "Mark aimed  A: OK  X: bad shape  Y: not solid");  // 2026-12-10 (user)
             char info[3][48] = {};
             const int ni = aimmark::card_rows(info, 3);
             for (int i = 0; i < ni; ++i)
                 if (Item* it = add(l, Kind::none, 0, -1, "%s", info[i])) it->dim = true;
             add(l, Kind::dbg_dirs, 0, cview::g_dirs.load() ? 1 : 0, "Show directions");  // 2026-12-10 (user): last
+            // 2026-12-11 menu-cleanup: the collision-test switches of the old VISE Menu pages, then the two sub-lists
+            add(l, Kind::dbg_wcache, 0, wcache::enabled() ? 1 : 0, "World cache: exact map collision");
+            add(l, Kind::open_page, kDbgAB, -1, "A/B switches  >");
+            add(l, Kind::open_page, kDbgTools, -1, "Logs and tools  >");
             break;
         }
         default: break;
@@ -495,10 +549,46 @@ Host activate(const Item& it, bool view_on) {
             return Host::none;
         }
         case Kind::pos_open:
-            s.level[kDebug] = 1;
-            s.sel[kDebug][1] = 2;  // "Move left"
-            logf(VISE_LOG_INFO, "Debug: Card position opened");
+            s.level[kSettings] = 1;
+            s.sel[kSettings][1] = 2;  // "Move left"
+            logf(VISE_LOG_INFO, "Settings: Card position opened");
             return Host::none;
+        // ---- 2026-12-11 menu-cleanup ----
+        case Kind::open_page:
+            s.page = it.arg;
+            s.level[s.page] = 0;
+            logf(VISE_LOG_INFO, "skate menu: open '%s'", kPageName[s.page]);
+            return Host::none;
+        case Kind::free_cam:
+            logf(VISE_LOG_INFO, "skate menu: Free camera (World Labels)");
+            return Host::free_cam;
+        case Kind::ext: {
+            ExtRow rows[kMaxItems];
+            const int n = ext_rows(ext_which(s.page), rows, kMaxItems);
+            if (it.arg >= n) return Host::none;
+            const ExtRow& r = rows[it.arg];
+            if (r.get) {
+                const bool on = !r.get();
+                r.fn(r.user, on ? 1 : 0);
+                logf(VISE_LOG_INFO, "%s: '%s' -> %s (reads back %s)", kPageName[s.page], r.text, on ? "on" : "off",
+                     r.get() ? "on" : "off");
+                flash("%.36s %s", r.text, on ? "on" : "off");
+            } else {
+                r.act(r.user);
+                logf(VISE_LOG_INFO, "%s: '%s'", kPageName[s.page], r.text);
+                flash("%.44s", r.text);
+            }
+            return Host::none;
+        }
+        case Kind::rail_ed: {
+            const rails::EditorRow er = rails::editor_row(it.arg);
+            void* user = reinterpret_cast<void*>(static_cast<uintptr_t>(it.arg));
+            if (er.toggle) rails::menu_editor_toggle(user, er.on ? 0 : 1);
+            else rails::menu_editor_action(user);
+            logf(VISE_LOG_INFO, "Rails editor: '%s'%s", er.label, er.toggle ? (er.on ? " -> off" : " -> on") : "");
+            flash("%.44s", er.label);
+            return Host::none;
+        }
         case Kind::pos_mode:
             hud_overlay::pos_set_edit_mode(hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate ? hud_overlay::kModeWheel
                                                                                                    : hud_overlay::kModeSkate);
@@ -530,10 +620,13 @@ Host activate(const Item& it, bool view_on) {
     return Host::none;
 }
 
-void reset_pages() {
+// 2026-12-11 menu-cleanup: the static skate menu closes (the LB-hold card is the Marker page again)
+void close_menu(const char* why) {
     State& s = S();
+    if (!s.latched) return;
+    s.latched = false;
     s.page = kMarker;
-    for (int& l : s.level) l = 0;
+    logf(VISE_LOG_INFO, "skate menu: closed (%s)", why);
 }
 
 }  // namespace
@@ -544,17 +637,16 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     s.on = ini_num(ini, L"pad_menu", 1) != 0;
     const std::string gate = ini_str(ini, L"pad_menu_gate", L"lb");
     s.gate_on_foot = gate != "lb_riding";
-    s.page_reset = ini_num(ini, L"pad_menu_page_reset", 0) != 0;
     s.vise_pages = ini_num(ini, L"pad_menu_vise_pages", 1) != 0;
     s.start_left = ini_str(ini, L"pad_menu_start_dpad", L"left") != "right";
-    logf(VISE_LOG_INFO, "settings: pad_menu_start_dpad=%s: LB + d-pad %s = start / stop skating, LB + d-pad %s = next "
-                        "card page (or the skate list menu without the card)",
+    logf(VISE_LOG_INFO, "settings: pad_menu_start_dpad=%s: LB + d-pad %s = start / stop skating; LB + Back or LB + "
+                        "d-pad %s = skate menu (the card, or the game's list menu without the overlay)",
          s.start_left ? "left" : "right", s.start_left ? "left" : "right", s.start_left ? "right" : "left");
-    logf(VISE_LOG_INFO, "settings: pad_menu=%d pad_menu_gate=%s (%s) pad_menu_page_reset=%d pad_menu_vise_pages=%d; %d "
-                        "pages; needs legend=overlay (borderless / windowed)",
+    logf(VISE_LOG_INFO, "settings: pad_menu=%d pad_menu_gate=%s (%s) pad_menu_vise_pages=%d; skate menu: %d lists; "
+                        "needs legend=overlay (borderless / windowed)",
          s.on ? 1 : 0, s.gate_on_foot ? "lb" : "lb_riding",
-         s.gate_on_foot ? "LB held: riding or on foot" : "LB held while riding only", s.page_reset ? 1 : 0,
-         s.vise_pages ? 1 : 0, static_cast<int>(kPageCount));
+         s.gate_on_foot ? "LB held: riding or on foot" : "LB held while riding only", s.vise_pages ? 1 : 0,
+         static_cast<int>(kPageCount) - 1);
 }
 
 bool configured() { return S().on; }
@@ -562,12 +654,9 @@ bool vise_pages() { return S().vise_pages; }
 
 bool start_left() { return S().start_left; }
 
-bool takes_next() {
-    const State& s = S();
-    return s.on && overlay_ok() && !skate_ui::menu_open() && (s.gate_on_foot || s.last_riding);
-}
-
-void request_next_page() { S().next_req = true; }
+bool takes_menu() { return S().on && overlay_ok(); }
+void request_toggle() { S().toggle_req = true; }
+bool menu_wanted() { return S().latched || S().toggle_req; }
 int page() { return S().page; }
 
 // aim cursor: 2026-12-09 (user) only while Debug's "Mark aimed object" row is selected (not every Debug row)
@@ -587,15 +676,32 @@ TickOut tick(const TickIn& in) {
     s.masked &= b;  // a masked button is Skate's again once released (even after LB went up)
     s.last_riding = in.riding;
     const bool lb = (b & kXLShoulder) != 0;
-    const bool next = s.next_req;
-    s.next_req = false;
+    // 2026-12-11 menu-cleanup: the static skate menu (stays up without LB). Opens when the player is free or the board
+    // is out; closes on the chord again, B on the first list, a pick that leaves (teleport, editors), pause, a blocked
+    // player, or when the overlay can't draw.
+    const bool toggle = s.toggle_req;
+    s.toggle_req = false;
+    const bool menu_ok = s.on && overlay_ok() && !in.list_menu_open && !in.paused &&
+                         (in.riding || in.board_out || in.on_foot_ok);
+    if (toggle && s.latched) {
+        close_menu("the chord again");
+    } else if (toggle && !menu_ok) {
+        logf(VISE_LOG_INFO, "skate menu: not now (paused / player not free / game list menu open / overlay off)");
+    } else if (toggle) {
+        s.latched = true;
+        s.page = kHome;
+        s.rep_bit = 0;
+        logf(VISE_LOG_INFO, "skate menu: opened (%s)", in.riding ? "riding" : "on foot");
+    } else if (s.latched && !menu_ok) {
+        close_menu("paused / player not free / overlay off");
+    }
     // 2026-12-09 cardstyle2: board out (skating / activating / bail handoff) too; on foot only without wheel mode (the
     // wheel slot is not a card)
     // 2026-12-10 (user): the card type is chosen at the LB press: start skating from the weapon wheel (LB + d-pad) and
     // the card waits for the next press; stop with LB held and the card stays until LB is released
     if (!lb) s.lb_skate = in.riding || in.board_out;
-    const bool active = s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
-                        (s.lb_skate || (s.gate_on_foot && in.on_foot_ok && !hud_overlay::wheel_mode_on()));
+    const bool active = s.latched || (s.on && lb && overlay_ok() && !in.list_menu_open && !in.paused &&
+                                      (s.lb_skate || (s.gate_on_foot && in.on_foot_ok && !hud_overlay::wheel_mode_on())));
     if (active != s.active) {
         if (s.shows < 200) {
             ++s.shows;
@@ -604,21 +710,13 @@ TickOut tick(const TickIn& in) {
         }
         s.active = active;
     }
-    if (!lb && s.page_reset) reset_pages();
     if (!active) {
         s.rep_bit = 0;
-        if (next) logf(VISE_LOG_INFO, "next-page chord: card not up (on foot / player not free / paused / menu open), ignored");
         out.mask = s.masked;
         return out;
     }
     out.active = true;
-    if (next) {
-        s.page = (s.page + 1) % kPageCount;
-        s.rep_bit = 0;
-        logf(VISE_LOG_INFO, "LB + %s -> page %d/%d '%s'", s.start_left ? "right" : "left", s.page + 1,
-             static_cast<int>(kPageCount), kPageName[s.page]);
-    }
-    out.marker_page = s.page == kMarker;
+    out.marker_page = !s.latched;  // 2026-12-11 menu-cleanup: LB-hold = the Marker page only
     if (!out.marker_page) {
         s.masked |= static_cast<uint16_t>((rise & kNav) | (b & (kXDpadUp | kXDpadDown)));
         out.suppress_game = !in.riding;
@@ -650,11 +748,14 @@ TickOut tick(const TickIn& in) {
             const Item it = s.list.items[sel];
             out.host = activate(it, in.view_on);
             out.tp = s_tp;
+            // 2026-12-11 menu-cleanup: a pick that takes the player elsewhere closes the skate menu
+            if (out.host == Host::park || out.host == Host::tp_go || out.host == Host::free_cam || it.kind == Kind::forge_open)
+                close_menu("picked");
             build(s.list, s.page, s.level[s.page], in.view_on);  // a sub-list opened / a state changed
             int& sel2 = cur_sel();
             sel2 = s.list.n > 0 ? std::clamp(sel2, 0, s.list.n - 1) : 0;
-        } else if ((rise & (kXX | kXB)) && n > 0 && s.list.items[sel].kind == Kind::mark_review) {
-            // 2026-12-10 (user): X = solid but the wrong shape, B = should not be solid (notes; B does not go back here)
+        } else if ((rise & (kXX | kXY)) && n > 0 && s.list.items[sel].kind == Kind::mark_review) {
+            // 2026-12-10 (user): X = solid but the wrong shape, Y = should not be solid (2026-12-11: was B; B = back)
             const int v = rise & kXX ? aimmark::kSolidBadShape : aimmark::kNotSolid;
             logf(VISE_LOG_INFO, "Review: mark aimed object -> %s", v == aimmark::kNotSolid ? "not solid" : "solid, wrong shape");
             orails::request_mark();
@@ -667,7 +768,7 @@ TickOut tick(const TickIn& in) {
             build(s.list, s.page, s.level[s.page], in.view_on);
         } else if ((rise & kXX) && s.page == kTeleport) {  // 2026-12-10 (user): save the current spot
             out.host = Host::tp_add;
-        } else if ((rise & kXB) && s.page == kTeleport && n > 0 && s.list.items[sel].kind == Kind::tp) {
+        } else if ((rise & kXY) && s.page == kTeleport && n > 0 && s.list.items[sel].kind == Kind::tp) {  // 2026-12-11: was B
             const int i = s.list.items[sel].arg;
             if (teleports::user(i)) {
                 logf(VISE_LOG_INFO, "Teleport: deleted '%s'", teleports::name(i));
@@ -682,6 +783,12 @@ TickOut tick(const TickIn& in) {
             s.level[s.page] = 0;
             logf(VISE_LOG_INFO, "B: back to '%s'", kPageName[s.page]);
             build(s.list, s.page, 0, in.view_on);
+        } else if ((rise & kXB) && s.page != kHome) {  // 2026-12-11 menu-cleanup: back one list
+            s.page = parent(s.page);
+            logf(VISE_LOG_INFO, "B: back to '%s'", kPageName[s.page]);
+            build(s.list, s.page, s.level[s.page], in.view_on);
+        } else if (rise & kXB) {
+            close_menu("B on the first list");
         }
     }
     out.mask = s.masked;
@@ -709,17 +816,12 @@ void legend(hud_overlay::LegendIn& li) {
     c = hud_overlay::LegendIn::Card{};
     if (!s.active) return;
     c.on = true;
-    c.page = s.page;
-    c.npages = kPageCount;
-    for (int i = 0; i < kPageCount && i < static_cast<int>(std::size(c.tabs)); ++i)
-        std::snprintf(c.tabs[i], sizeof(c.tabs[i]), "%s", kPageName[i]);
-    std::snprintf(c.left_text, sizeof(c.left_text), "Next page: %s", kPageName[(s.page + 1) % kPageCount]);
-    c.list = s.page != kMarker;
+    c.list = c.sticky = s.latched;  // 2026-12-11 menu-cleanup: the skate menu's list; else the Marker page (LB held)
     if (!c.list) return;
     const List& l = s.list;
     const int sel = l.n > 0 ? std::clamp(cur_sel(), 0, l.n - 1) : -1;
     preview_key(s.page, l, sel, c.preview, sizeof(c.preview));  // 2026-12-09 preview
-    c.pos_page = s.page == kDebug && s.level[kDebug] == 1;  // 2026-12-09 cardstyle2
+    c.pos_page = s.page == kSettings && s.level[kSettings] == 1;  // 2026-12-09 cardstyle2
     if (c.pos_page && sel >= 0) std::snprintf(c.pos_sel, sizeof(c.pos_sel), "%s", l.items[sel].text);
     const int vis = std::min<int>({kVisible, l.n, static_cast<int>(std::size(c.rows))});
     const int top = l.n > vis ? std::clamp(sel - vis / 2, 0, l.n - vis) : 0;

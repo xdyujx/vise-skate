@@ -54,8 +54,6 @@ int row_count();
 RowInfo row(int i);
 void VISE_CALL menu_action(void* user);            // user = row index
 void VISE_CALL menu_toggle(void* user, int32_t on);  // user = row index
-using SetItemTextFn = vise_status_t(VISE_CALL*)(uint64_t item, const char* label, const char* description);
-void set_row_item(int i, uint64_t item, SetItemTextFn fn);
 
 // ---- 0.8.2 (2026-12-08, PORT.md section 24): radio pages for detail / size / radius ----
 // Upstream vise-menu (ext ABI 1.0) cannot relabel a row, so the 0.8.x cycling rows looked stuck. Each value is now a
@@ -74,8 +72,6 @@ struct RadioInfo {
 int radio_count();
 RadioInfo radio(int i);
 void VISE_CALL menu_radio(void* user, int32_t on);  // user = radio index
-using SetToggleFn = vise_status_t(VISE_CALL*)(uint64_t item, int32_t on);
-void set_radio_item(int i, uint64_t item, SetToggleFn fn);
 
 // 0.8.2: the camera-centre aim (as "Aim select"), for the rails editor: hit point, surface normal, camera forward.
 // Tick only (natives).

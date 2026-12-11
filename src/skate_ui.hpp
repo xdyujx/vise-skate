@@ -47,14 +47,10 @@ enum class Pick { none, toggle_skate, park, close, board };
 // row's words.
 Pick menu_tick(const SvPad& pad, bool can_open, bool skating);
 bool menu_open();
-// 0.7.0: the LB + d-pad left chord. The next menu_tick treats it like the Back + LB edge (opens, or closes when open).
+// The skate menu chord (plugin_entry.cpp: LB + Back, LB + d-pad): the next menu_tick opens the list, or closes it.
+// 2026-12-11 menu-cleanup: this game list menu is only the FALLBACK now: the skate menu is the card (pad_menu.cpp)
+// whenever the overlay can draw. The chord is no longer detected in here.
 void menu_request_toggle();
-// 2026-12-09 quickmenu: open a sub-list straight away (the LB quick menu's Tools page). The next menu_tick opens it
-// when the menu is closed and can_open holds (plugin_entry computes can_open while direct_pending()); B in it goes
-// back to the skate list as usual. Ignored while the menu is open.
-enum class Direct { none, boards, teleport };
-void menu_request_direct(Direct d);
-bool direct_pending();
 // True while the menu is open and after it closed until every pad button is up: feed the runtime a neutral pad.
 bool pad_blocked(const SvPad& pad);
 void menu_close(const char* why);

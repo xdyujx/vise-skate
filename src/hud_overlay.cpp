@@ -2017,24 +2017,23 @@ bool legend_tick(const LegendIn& in) {
     else why_not = lb ? "player not free" : "LB released";
     if (in.editor) why_not = nullptr, ctx = "park editor";  // 2026-12-09 forge: always up while the editor runs
     const LegendIn::Card& cd = in.card;
+    // 2026-12-11 menu-cleanup: the static skate menu stays up without LB (pad_menu closes it on pause / blocked)
+    if (cd.on && cd.sticky && !in.editor) why_not = nullptr, ctx = "skate menu";
     const Arm arm_go = in.start_left ? kLeft : kRight, arm_next = in.start_left ? kRight : kLeft;
     const char* go_text = in.skate_on ? "Stop skating" : "Start skating";
     int mode = kModeLegacy;
     // 2026-12-10 (user): starting / stopping with LB held keeps this hold's card type (no skate card over the weapon
     // wheel); the other one shows at the next LB press
     if (!lb) s.lb_skate = in.riding || in.board_out;
-    if (s.slot_on) mode = (s.lb_skate || !s.wheel_mode) ? kModeSkate : kModeWheel;
-    // 2026-12-09 cardstyle3: skate card: start / stop lives in the slot's bottom bar (glyph + "Stop"); cardstyle4: the
-    // next-page glyph sits left of the tabs in the bar (no "Next" row); the old look (legend_slot=0) keeps both rows
-    const uint16_t go_bit = in.start_left ? kXDpadLeft : kXDpadRight, next_bit = in.start_left ? kXDpadRight : kXDpadLeft;
+    if (s.slot_on) mode = (s.lb_skate || !s.wheel_mode || cd.sticky) ? kModeSkate : kModeWheel;
+    // 2026-12-09 cardstyle3: skate card: start / stop lives in the slot's bottom bar (glyph + "Stop"); the old look
+    // (legend_slot=0) keeps both rows. 2026-12-11 menu-cleanup: no next-page glyph / tabs; the other side = skate menu.
+    const uint16_t go_bit = in.start_left ? kXDpadLeft : kXDpadRight;
     auto go_and_next = [&](const char* next_text) {
         if (mode == kModeSkate) {
             std::snprintf(f.bar_text, sizeof(f.bar_text), "%s", in.skate_on ? "Stop" : "Start");
             f.bar_arm = static_cast<uint8_t>(arm_go);
             f.bar_lit = lb && (in.buttons & go_bit);
-            f.tab_glyph = true;
-            f.tab_arm = static_cast<uint8_t>(arm_next);
-            f.tab_lit = lb && (in.buttons & next_bit);
         } else {
             set_row(f, arm_go, go_text);
             set_row(f, arm_next, next_text);
@@ -2067,11 +2066,7 @@ bool legend_tick(const LegendIn& in) {
             set_row(f, kHint, postxt);
             set_row(f, kUp, "Go to marker (hold)");
             set_row(f, kDown, "Place marker");
-            go_and_next("Next page: Boards");
-            static const char* const kTabs[] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
-            f.ntabs = static_cast<uint8_t>(std::size(kTabs));
-            f.tab_cur = 0;
-            for (int i = 0; i < f.ntabs; ++i) std::snprintf(f.tabs[i], sizeof(f.tabs[i]), "%s", kTabs[i]);
+            go_and_next("Skate menu");
         }
     } else if (!why_not && cd.on && cd.pos_page && edit_wheel) {
         // 2026-12-09 cardstyle2: pad card Card position page, wheel anchor edited: drawn as the wheel slot; its hint
@@ -2099,7 +2094,7 @@ bool legend_tick(const LegendIn& in) {
         if (cd.hint[0]) set_row(f, kHint, cd.hint);
         if (s.preview_on && mode == kModeSkate) std::snprintf(f.preview, sizeof(f.preview), "%s", cd.preview);  // 2026-12-09 preview
         const int dpad0 = f.nrows;
-        go_and_next(cd.left_text);  // 2026-12-09 cardstyle2: on the ini's sides (cardstyle3: bar + "Next")
+        go_and_next("Close menu");  // 2026-12-09 cardstyle2: on the ini's sides (cardstyle3: the bar)
         light_dpad(dpad0);
     } else if (!why_not) {
         f.visible = true;
@@ -2119,7 +2114,8 @@ bool legend_tick(const LegendIn& in) {
             if (flash) f.flash_row = static_cast<int8_t>(dpad0 + 1), f.flash_bad = s.flash_bad;
             if (lb && (in.buttons & kXDpadUp)) f.progress_row = static_cast<int8_t>(dpad0), f.progress = progress;
         }
-        go_and_next(cd.on ? cd.left_text : "Skate menu");  // 2026-12-09 padmenu: next page (cardstyle3: bar + "Next")
+        set_row(f, kHint, "LB + Back: skate menu");  // 2026-12-11 menu-cleanup
+        go_and_next("Skate menu");
         light_dpad(dpad0);
     }
     f.mode = static_cast<uint8_t>(mode);
@@ -2130,11 +2126,6 @@ bool legend_tick(const LegendIn& in) {
     // 2026-12-09 cardstyle3: the delay only in the wheel state (it matches the game's wheel); the skate card (the wheel
     // is shut there) shows on the LB press
     if (f.visible && lb && !flash && !preview_ctx && mode == kModeWheel) f.show_at = s.lb_since + s.show_delay_ms;
-    if (f.visible && !f.ed && mode != kModeWheel && cd.on && cd.npages > 0) {  // 2026-12-09 padmenu: the page tabs
-        f.ntabs = static_cast<uint8_t>(std::min(cd.npages, kMaxTabs));
-        f.tab_cur = static_cast<int8_t>(cd.page);
-        for (int i = 0; i < f.ntabs; ++i) std::snprintf(f.tabs[i], sizeof(f.tabs[i]), "%s", cd.tabs[i]);
-    }
     if (overlay) publish(f);
     if (f.visible != s.was_visible || (f.visible && std::strcmp(ctx, s.last_ctx) != 0)) {
         if (s.vis_lines < 400) {

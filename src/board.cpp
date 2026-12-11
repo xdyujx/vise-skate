@@ -334,9 +334,6 @@ struct State {
     uint32_t scan_range = 0, scan_next = 0, token = 0;
     // menu
     std::atomic<bool> menu_req{false};
-    uint64_t item = 0;
-    SetItemTextFn set_text = nullptr;
-    std::string shown;
     char label[96] = "Board: none";
     // runtime lifecycle export
     HMODULE rt_mod = nullptr;
@@ -1488,12 +1485,6 @@ void readback(const char* mode) {
           s.hidden ? 1 : 0, s.placed, cur_model().id);
 }
 
-void update_menu_text() {
-    State& s = S();
-    if (!s.set_text || !s.item || s.shown == s.label) return;
-    if (s.set_text(s.item, s.label, nullptr) == VISE_OK) s.shown = s.label;
-}
-
 }  // namespace
 
 // ---- 2026-12-09 board picker: choice, persistence, per-model ini --------------------------------------------------
@@ -2340,7 +2331,6 @@ void tick(const SvOutput* out, HMODULE rt_mod, const void* rt) {
             }
         }
     }
-    update_menu_text();
 }
 
 void VISE_CALL menu_action(void*) { S().menu_req.store(true); }
@@ -2354,13 +2344,6 @@ uintptr_t game_image() {
         s.image = find_image();
     }
     return s.image;
-}
-
-void set_menu_item(uint64_t item, SetItemTextFn set_text) {
-    State& s = S();
-    s.item = item;
-    s.set_text = set_text;
-    s.shown.clear();
 }
 
 const char* menu_label() { return S().label; }
@@ -2408,8 +2391,6 @@ void shutdown() {
     size_t others = 0;
     for (const Spawned& sp : s.spawned) others += !(sp.h.hi == s.ent.hi && sp.h.lo == s.ent.lo);
     if (others) BLOGW("unload: %zu other board handles from this session may still exist", others);
-    s.set_text = nullptr;
-    s.item = 0;
     s.host = nullptr;
 }
 

@@ -72,16 +72,16 @@ struct LegendIn {
         // -1 = the usual green check)
         int8_t swatch = -1;
     };
+    // 2026-12-11 menu-cleanup: no page tabs / next-page text any more. sticky = the static skate menu (LB + Back): the
+    // list card is drawn without LB (on foot too) until pad_menu closes it.
     struct Card {
         bool on = false;
         bool list = false;
-        int page = 0, npages = 0;
-        char tabs[8][16] = {};
+        bool sticky = false;
         char title[48] = {};
         CardRow rows[10]{};
         int nrows = 0, sel = -1;
         char hint[48] = {};
-        char left_text[40] = {};
         // 2026-12-09 cardstyle2: the Card position sub-page is open (pos_sel = its selected row's text): while the
         // wheel anchor is edited the card is drawn as the wheel slot, with pos_sel + the position in its hint pill
         bool pos_page = false;

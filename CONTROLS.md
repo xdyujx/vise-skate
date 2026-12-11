@@ -12,6 +12,7 @@ Almost everything starts from **LB**. Hold it and a card with buttons and pages 
 - [Cheat sheet](#cheat-sheet)
 - [Your first ride (1 minute)](#your-first-ride-1-minute)
 - [The LB card](#the-lb-card)
+- [The skate menu](#the-skate-menu)
 - [Riding](#riding)
 - [I want to...](#i-want-to)
   - [get somewhere fast](#get-somewhere-fast)
@@ -37,7 +38,7 @@ Almost everything starts from **LB**. Hold it and a card with buttons and pages 
 | **LT / RT** in the air | Grab |
 | **B** | Brake |
 | Hold **LB** | Show the skate card |
-| **LB** + **D-pad right** | Next card page (Marker, Boards, Teleport, Ramps, Debug) |
+| **LB** + **Back** | Open / close the skate menu (boards, teleports, ramps, park editor, settings, ...) |
 | **LB** + **A** / **LB** + **X** | Speed boost / jump boost |
 | **LB** + **B** | Gun mode on / off |
 
@@ -53,39 +54,61 @@ Almost everything starts from **LB**. Hold it and a card with buttons and pages 
 
 ## The LB card
 
-Hold **LB** to show the card; let go to hide it. It remembers the page you were on.
+Hold **LB** to show the card; let go to hide it. It has one page: the quick actions.
 
 | Press (while holding LB) | Does |
 |---|---|
-| **D-pad right** | Next page. Pages: **Marker**, **Boards**, **Teleport**, **Ramps**, **Debug** (wraps around) |
-| **D-pad left** | Start or stop skating (on every page) |
-| **D-pad up / down** | Move through a list (hold to scroll) |
-| **A** | Choose / toggle the highlighted row |
-| **B** | Back out of a sub-list (on Teleport: delete, see below) |
+| **D-pad left** | Start or stop skating |
+| **D-pad down** | Place a marker (riding) |
+| **D-pad up** (tap) | Go back to the marker (riding) |
+| **A** / **X** | Speed boost / jump boost |
+| **B** | Gun mode on / off |
+| **L3** / **R3** | Camera high / low; stance regular / goofy |
+| **Back**, or **D-pad right** | Open the skate menu (below) |
 
 Good to know:
 
 - On foot, before you start skating, LB shows only a small slot, not the full card. The full card appears once the
   board is out.
 - The card needs the game in **borderless or windowed** mode. In exclusive fullscreen it is invisible.
-- While a list page is up, your D-pad and face-button presses go to the card, not to the skater. On foot, the game's
-  own controls pause while a list page is up.
 
-### Card pages
+## The skate menu
 
-| Page | What it is for | Buttons |
+**LB** + **Back** opens the skate menu. It stays open: you can let go of LB. It works on foot and while riding.
+
+| Press | Does |
+|---|---|
+| **D-pad up / down** | Move through the list (hold to scroll) |
+| **A** | Open / choose / toggle the highlighted row |
+| **B** | Back one list. On the first list: close the menu |
+| **LB** + **Back** again | Close the menu |
+
+While the menu is open your D-pad and face buttons go to the menu, not to the skater. On foot, the game's own
+controls pause while it is open. It also closes when you pause, and after a pick that takes you somewhere (teleport,
+park editor, free camera).
+
+| List | What it is for | Buttons |
 |---|---|---|
-| **Marker** | Quick actions while riding | **D-pad down**: place a marker. **D-pad up** (tap): go back to the marker. **A**: speed boost. **X**: jump boost. **B**: gun mode. **L3**: camera high/low. **R3**: stance regular/goofy |
-| **Boards** | Pick the board model | **A** opens a group (Boards, Jokes, Weapons), **A** picks a board (saved for next time), **B** goes back |
-| **Teleport** | Jump to saved spots | **A**: go there. **X**: save where you stand. **B**: delete a saved spot (built-in spots can't be deleted) |
-| **Ramps** | Drop ramps in front of you, open the park editor | See [build a skate park](#build-a-skate-park) |
-| **Debug** | Fall mode and collision views | First row **Fall mode** (**A** cycles normal / forgiving / off). The rest is for checking collision: see below |
+| **Board** | Pick the board model | **A** opens a group (Boards, Jokes, Weapons), **A** picks a board (saved for next time) |
+| **Teleport** | Jump to saved spots | **A**: go there. **X**: save where you stand. **Y**: delete a saved spot (built-in spots can't be deleted) |
+| **Ramps** | Drop ramps in front of you | See [build a skate park](#build-a-skate-park) |
+| **Park editor (free camera)** | Opens the park editor | See [build a skate park](#build-a-skate-park) |
+| **Free camera (World Labels)** | Starts / stops the world label camera | Needs the `world_labels.luau` script, see [label things](#label-things-in-the-world-and-add-them-to-the-park-editor) |
+| **Settings** | Fall mode, Skate 3 sounds, world collision, hit reactions, hide hat / props, **Card position** (move the LB card, save to the ini) | **A** toggles |
+| **Rails editor** | Add your own rails, hide park rails | **A** runs the row |
+| **Debug** | Collision checks and logs | See below |
 
-The Debug page also has: three collision rows (Skater body, GTA ped, Board deck: **A** shows it, **X** / **B** / **Y**
-change whether it collides while skating / walking / falling), "Show Skate collision" and layer checkboxes (world,
-static objects, dynamic objects, rails, cars and NPCs), "Mark aimed" (aim at an object; **A** = solid, right shape,
-**X** = solid, wrong shape, **B** = not solid; the verdict is saved as a note and A/X make that model solid), and
-"Show directions". You can ignore all of these for normal riding.
+**Debug** has: three collision rows (Skater body, GTA ped, Board deck: **A** shows it, **X** / **B** / **Y** change
+whether it collides while skating / walking / falling; on these three rows **B** does not go back), "Show Skate
+collision" and layer checkboxes (world, static objects, dynamic objects, rails, cars and NPCs), "Mark aimed" (aim at
+an object; **A** = solid, right shape, **X** = solid, wrong shape, **Y** = not solid; the verdict is saved as a note
+and A/X make that model solid), "Show directions", "World cache: exact map collision", and two more lists:
+**A/B switches** (legend window, wall rays, fine ground probes, rails, rail prop scan, cars / peds bodies, ped body
+shapes, skating pose, use baked cells) and **Logs and tools** (perf profile, runtime verbose log, log panel, status,
+world stats, character report, rail logs, test board). You can ignore all of these for normal riding.
+
+In exclusive fullscreen the card can't draw; **LB** + **Back** then opens the game's own small list menu instead
+(Board, Teleport: skate park, Ramps, Mark aimed object, Start skating).
 
 ## Riding
 
@@ -114,12 +137,11 @@ If you fall through the map, vise-skate puts you back at the last safe spot you 
 
 | Do this | Result |
 |---|---|
-| Card **Teleport** page, highlight a spot, **A** | Teleport there. "Skate park" is always first |
-| Card **Teleport** page, **X** | Save where you stand ("Saved 1", "Saved 2", ...) |
-| Card **Teleport** page, highlight a saved spot, **B** | Delete it |
-| Card **Marker** page, **LB** + **D-pad down** while riding | Place a marker (refused if you are in the air or the ground isn't flat enough) |
-| Card **Marker** page, **LB** + tap **D-pad up** | Go back to the marker |
-| VISE Menu > Skate > **Teleport: skate park** | Same as the first Teleport row |
+| Skate menu > **Teleport**, highlight a spot, **A** | Teleport there. "Skate park" is always first |
+| Skate menu > **Teleport**, **X** | Save where you stand ("Saved 1", "Saved 2", ...) |
+| Skate menu > **Teleport**, highlight a saved spot, **Y** | Delete it |
+| **LB** + **D-pad down** while riding | Place a marker (refused if you are in the air or the ground isn't flat enough) |
+| **LB** + tap **D-pad up** | Go back to the marker |
 
 Saved spots live in `teleports_user.txt` in the plugin's `skate` folder.
 
@@ -133,8 +155,8 @@ Three fall modes, switched live:
 | **forgiving** | No falls from: board twisted off your feet, bad landing angle, hard landing, landing a grind too fast, losing balance at low speed, leaning into a wall |
 | **off** | None of Skate 3's fall reasons knock you down (a fall the engine forces can still happen) |
 
-Switch with the card **Debug** page, first row **Fall mode**, press **A**; or VISE Menu > Skate > **Wipeouts: next
-mode**. The mode you start with is set in the ini (`wipeouts`).
+Switch with the skate menu > **Settings**, first row **Fall mode**, press **A**. The mode you start with is set in
+the ini (`wipeouts`).
 
 ### use a gun while skating
 
@@ -169,14 +191,14 @@ Both reset to the ini values the next time the game starts.
 
 ### pick a different board
 
-Card **Boards** page: **A** opens a group (Boards, Jokes, Weapons), **A** on a board picks it. It is applied at once
-and remembered.
+Skate menu > **Board**: **A** opens a group (Boards, Jokes, Weapons), **A** on a board picks it. It is applied at
+once and remembered.
 
 ### build a skate park
 
-Two ways: quick placement from the card, or the park editor (a free camera).
+Two ways: quick placement from the skate menu, or the park editor (a free camera).
 
-**Quick placement** (card **Ramps** page):
+**Quick placement** (skate menu > **Ramps**):
 
 | Row | Does |
 |---|---|
@@ -189,8 +211,8 @@ Two ways: quick placement from the card, or the park editor (a free camera).
 
 If the page says "Ramp models not generated: run Setup", run Setup again.
 
-**Park editor.** Open it from the card (**Ramps** > **Edit park (free camera)**) or VISE Menu > Skate > **Park editor
-(free camera)**. If you were skating, skating stops first and starts again when you leave. You are frozen and can't
+**Park editor.** Open it from the skate menu (**Park editor (free camera)**, also under **Ramps**). If you were
+skating, skating stops first and starts again when you leave. You are frozen and can't
 be hurt while editing. The card at the bottom always shows the buttons for what you're doing.
 
 Flying and choosing:
@@ -252,8 +274,8 @@ palette. *(Park picks: not yet tested in game.)*
 | **A** | Label what you aim at (opens the label menu) |
 | Hold **B** | Leave |
 
-It is also in the Mods page (**F10** or **LB** + **RB**) > World Labels > Start / Stop Free Camera. Careful: F10 is
-also larp's settings key.
+It is also in the skate menu: **LB** + **Back** > **Free camera (World Labels)** (vise-skate presses the script's F8
+for you). The script no longer adds a Mods page (F10 / LB + RB) or a VISE Menu entry.
 
 The label menu (**A**):
 
@@ -277,30 +299,14 @@ more pick fits there. Picks that don't fit are skipped with a "section is full" 
 ## VISE Menu pages
 
 Open VISE Menu with **F4** or **Insert**, or **RB** + **D-pad left** on the pad (VISE's default; changeable in VISE
-Menu settings). D-pad moves, **A** picks, **B** goes back. vise-skate adds these pages:
-
-**Skate** (the one players need):
+Menu settings). D-pad moves, **A** picks, **B** goes back. vise-skate adds one small page, **Skate**, as a fallback;
+everything else is in the [skate menu](#the-skate-menu):
 
 | Row | Does |
 |---|---|
 | Start skating / Stop skating | Same as **LB** + **D-pad left** |
-| Teleport: skate park | Go to the skate park |
-| Park editor (free camera) | Open the park editor |
-| Board (spawn / delete) | On foot: spawn or remove a test board |
-| Delete all skate boards | Remove every board lying around |
-| Audio: Skate 3 sounds | Skate 3 sounds on / off |
-| World: walls + cars/peds | Collision with walls, cars and people on / off |
-| Hit reactions: peds + cars | People fall and cars get pushed when you hit them |
-| Wipeouts: next mode | normal / forgiving / off (see above) |
-| Pose: skating pose | Skating body pose on / off |
-| Hide hat / props while skating | Hide your hat and props while riding |
-| Skate: ... | Live status line |
-
-**Skate: debug**, **Skate: bake** (and its detail / size / radius pages), **Skate: rails editor**, **Skate: card
-position**: tools for testing collision, baking map collision in an area, editing rails and moving the LB card. You
-don't need them to ride. "Skate: card position" lets you move and resize the card and save that to the ini.
-
-There is also an older list menu: **Back** + **LB** (Board, Teleport, Ramps, Mark for rail review, Start skating).
+| Open skate menu | Same as **LB** + **Back** (close VISE Menu to use it) |
+| Status (logged) | Writes the status to the log |
 
 ## Traps and fixes
 
@@ -308,7 +314,7 @@ There is also an older list menu: **Back** + **LB** (Board, Teleport, Ramps, Mar
 |---|---|
 | Stuck frozen, or walking through things, after you stop skating | Start skating and stop again (**LB** + **D-pad left** twice) |
 | The phone won't open | It is blocked while **LB** is held, while the card is up, and for 2 seconds after you stop skating. Let go of LB and of **D-pad up**, wait, try again |
-| Can't find the Boards / Teleport / Ramps pages | They are behind **LB** + **D-pad right**: hold LB and keep tapping D-pad right |
+| Can't find the Boards / Teleport / Ramps lists | They are in the skate menu: **LB** + **Back** |
 | The LB card doesn't show | Switch the game to borderless or windowed (exclusive fullscreen hides it). On foot it shows only once the board is out |
 | LB + D-pad left does nothing | Get out of the car, finish the cutscene, or wait until you can move freely |
 | Pressing A/X/B with LB held doesn't push/brake | With LB held, face buttons are boosts and gun mode. Let go of LB |

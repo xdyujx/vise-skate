@@ -6,8 +6,8 @@
 -- "Park editor" (2026-12-11): an object label can name a park editor section (field `park`); vise-skate's
 -- ramp-models generator (Setup step gen-ramps) adds those models to the park editor palette.
 --
--- Open: F8 or RB + D-pad up (toggles the free camera); the kit's Mods page (F10 / LB + RB) >
--- "World Labels"; VISE Menu > Extensions & Custom Menus > World Labels.
+-- Open: F8 or RB + D-pad up (toggles the free camera); vise-skate's skate menu (LB + Back) > "Free camera
+-- (World Labels)".
 -- Flight (pad, read raw through vise.input): left stick move (camera yaw frame), right stick look,
 -- LT down / RT up, hold L3 fast. A: label / relabel the aimed thing. Hold B: leave the free camera.
 -- Natives (hashes checked against profiles/natives.1.0.2.1.json and vise-skate forge.cpp / aim_mark.cpp):
@@ -18,7 +18,6 @@
 --   (fallback GET_SHAPE_TEST_RESULT), DOES_ENTITY_EXIST, GET_ENTITY_TYPE, GET_ENTITY_MODEL, GET_ENTITY_COORDS.
 
 local UI = require("ui_kit")
-local MenuBridge = require("menu_bridge")
 
 local N = {
     CREATE_CAMERA = "0x15B993B9A8320786", -- u32, b -> i32
@@ -588,20 +587,9 @@ local function toggle()
     pending_toggle = true
 end
 
-local home = UI.menu("World Labels", {
-    UI.action("Start / Stop Free Camera", function()
-        pending_toggle = true
-        UI.close_all()
-    end, { desc = "Fly, aim, A to label. Hold B leaves." }),
-})
-
-UI.register("World Labels", home, { desc = "Free camera: aim at the world and keep research labels (type + descriptor)." })
+-- 2026-12-11 (user): no Mods page (F10 / LB + RB) and no VISE Menu entry any more. vise-skate's skate menu row
+-- "Free camera (World Labels)" presses F8 for us: keep this key in step with src/plugin_entry.cpp.
 UI.open_with(toggle, { key = "F8", pad = { "RB", "DPAD_UP" } })
-
-local bridge = MenuBridge.new()
-local vm = bridge:add_menu("world_labels", "World Labels", "Free-camera world label editor (research notes only).")
-vm:add_action("toggle", "Start / Stop Free Camera", "Same as F8 / RB + D-pad up.", toggle)
-bridge:sync(true)
 
 vise.events.on("vise.mods.restore_all", function()
     pending_restore = true
@@ -615,7 +603,6 @@ end)
 
 vise.on_tick(function(dt: number)
     local d = math.clamp(if dt > 0 then dt else 1 / 60, 0.001, 0.1)
-    bridge:poll()
     if vise.native.available() then
         if pending_restore then
             pending_restore, pending_toggle, pending_exit = false, false, false
