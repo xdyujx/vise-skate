@@ -98,7 +98,7 @@ bool publish();
 struct Perf {
     uint64_t ticks = 0, skate_ticks = 0, resolves = 0, cached = 0, entries = 0;
     double tick_us = 0, tick_max_us = 0, getpose_us = 0, resolve_us = 0;  // sums (max: max)
-    double read_us = 0, pass_us = 0, pub_us = 0;  // the rest: entity + root reads, pass 1 + 2, coverage/publish/siblings
+    double read_us = 0, pass_us = 0, pub_us = 0;  // the rest: entity + root reads, pass 1 + 2, coverage/publish
     uint32_t bones = 0;
 };
 void perf(Perf& out);

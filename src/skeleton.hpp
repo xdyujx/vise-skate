@@ -82,6 +82,9 @@ struct Entity {
     float t_world[3];  // t_rem + 32 * sector (x, y)
 };
 bool read_entity(const Pose& p, Entity& e);
+// 2026-12-10 review S2: the same reads through range caches (no VirtualQuery per call); pose tick only
+bool read_entity_tick(const Pose& p, Entity& e);
+bool read_rec_tick(uintptr_t at, Rec& out);
 // model-space point -> world, as the game's 0x04FB4F10 does (translation from the decoded row)
 void to_world(const Entity& e, const float p[3], float out[3]);
 

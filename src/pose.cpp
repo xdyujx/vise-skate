@@ -1157,7 +1157,7 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     skel::Entity ent{};
     LARGE_INTEGER tr;
     QueryPerformanceCounter(&tr);
-    const bool ent_ok = skel::read_entity(p, ent);
+    const bool ent_ok = skel::read_entity_tick(p, ent);
     g_s.t_read += qpc_us_since(tr);
     if (!ent_ok) return;
     // 2026-12-09 transition: the character stays with the runtime across rides; re-sent only for another model, a
@@ -1305,7 +1305,7 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     // posed after the writer (their parent's object is not known before it).
     skel::Rec root{};
     QueryPerformanceCounter(&tr);
-    const bool root_ok = skel::read_rec(p.root_at(), root);
+    const bool root_ok = skel::read_rec_tick(p.root_at(), root);
     const double root_us = qpc_us_since(tr);
     g_s.t_read += root_us;
     std::vector<uint8_t>& done = g_s.done;  // 0.8.0: reused scratch (no per-tick allocation)
@@ -1502,12 +1502,6 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     }
     skel::hook_publish();
     ++g_s.pose_frames;
-    {  // 0.8.0: plans for the skeletons posed from the player's anim output (clothes / hair / hat)
-        static std::vector<std::string> sl;
-        sl.clear();
-        skel::sib_tick(p, sl);
-        for (const std::string& line : sl) PLOG("pose: %s", line.c_str());
-    }
     ++g_s.published;
     if (g_s.clothes_diag_pending && !g_s.clothes_diag_running) {
         // 0.7.2: once per ride, at the first publish: what rewrites our bones after the write (by the next frame),

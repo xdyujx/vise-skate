@@ -366,9 +366,7 @@ bool read_bones(const Pose& p, std::vector<Bone>& out, std::string& why) {
     return true;
 }
 
-bool read_entity(const Pose& p, Entity& e) {
-    float m[16];
-    if (!read_bytes(p.ent, m, sizeof(m))) return false;
+bool entity_from(const float* m, Entity& e) {
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) e.r[r][c] = m[r * 4 + c];
     // Scale as 0x04FB4F10 builds it: shufps(row1, shufps(row2, row1, 0x33), 0x8F) = (r1.w, r1.w, r2.w) + 1. X and Y
@@ -382,6 +380,11 @@ bool read_entity(const Pose& p, Entity& e) {
     e.t_world[1] = e.t_rem[1] + 32.0f * e.sector[1];
     e.t_world[2] = e.t_rem[2];
     return std::isfinite(e.t_world[0] + e.t_world[1] + e.t_world[2]);
+}
+
+bool read_entity(const Pose& p, Entity& e) {
+    float m[16];
+    return read_bytes(p.ent, m, sizeof(m)) && entity_from(m, e);
 }
 
 void to_world(const Entity& e, const float p[3], float out[3]) {
@@ -1263,10 +1266,10 @@ struct RangeCache {
 constexpr uint32_t kRangeTtl = 240;  // ~4 s at 60 fps
 RangeCache g_rc_buf, g_rc_src, g_rc_diag;
 
-bool range_ok(RangeCache& rc, uintptr_t p, size_t n, bool write) noexcept {
+bool range_ok(RangeCache& rc, uintptr_t p, size_t n, bool write, bool hook = true) noexcept {
     if (p < 0x10000 || n == 0 || p + n < p) return false;
     if (rc.hi && p >= rc.lo && p + n <= rc.hi && ++rc.age < kRangeTtl) return true;
-    g_h.vq_calls.fetch_add(1, std::memory_order_relaxed);
+    if (hook) g_h.vq_calls.fetch_add(1, std::memory_order_relaxed);
     rc = RangeCache{};
     if (!region_ok(p, n, write)) return false;
     // cache the whole committed run that holds [p, p + n) (same protection class), so later frames inside it are free
@@ -1282,6 +1285,7 @@ bool range_ok(RangeCache& rc, uintptr_t p, size_t n, bool write) noexcept {
     rc.age = 0;
     return true;
 }
+RangeCache g_rc_tick_ent, g_rc_tick_root;  // read_entity_tick / read_rec_tick (tick thread only)
 
 inline uint64_t qpc_now() noexcept {
     LARGE_INTEGER t;
@@ -2780,6 +2784,19 @@ void hook_clear() {
     f.skel = 0;
     f.n = 0;
     hook_publish();
+}
+
+// 2026-12-10 review S2: the pose tick's per-tick entity and root reads through range caches, as the hook does, instead
+// of a VirtualQuery walk per read; the copy stays SEH-guarded
+bool read_entity_tick(const Pose& p, Entity& e) {
+    float m[16];
+    return range_ok(g_rc_tick_ent, p.ent, sizeof(m), false, false) &&
+           copy_guarded(m, reinterpret_cast<const void*>(p.ent), sizeof(m)) && entity_from(m, e);
+}
+
+bool read_rec_tick(uintptr_t at, Rec& out) {
+    return range_ok(g_rc_tick_root, at, sizeof(Rec), false, false) &&
+           copy_guarded(&out, reinterpret_cast<const void*>(at), sizeof(Rec));
 }
 
 // ---- 2026-12-09 anim-inject (skeleton.hpp) ----
