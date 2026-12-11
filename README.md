@@ -17,25 +17,12 @@ Xbox 360 as an ISO (`Skate3.iso`, a dump of your own disc).
 
 ### Controls
 
-Everything starts from **LB** (left bumper), the button that opens GTA's weapon wheel.
+Hold **LB** + **D-pad left** to start or stop skating, press **Y** to step on the board, then ride with Skate 3's
+controls (push with A, flick-it tricks on the right stick, grab with the triggers). Hold **LB** for the skate card and
+add **D-pad right** to flip through its pages (Marker, Boards, Teleport, Ramps, Debug).
 
-| Do this | Result |
-|---|---|
-| Hold **LB** (weapon wheel) + press **D-pad left** | Start skating |
-| Hold **LB** while skating | Open the skate card |
-| Hold **LB** + **D-pad left** while skating | Stop skating |
-| Hold **LB** + **D-pad right** | Next card page: Marker, Boards, Teleport, Ramps, Debug |
-| Teleport page: **A** / **X** / **B** | Go there / save where you stand / delete a saved spot |
-| Card list pages: **D-pad up / down**, **A**, **B** | Move, choose, back |
-| Marker page: **LB** + **D-pad down** / hold **D-pad up** | Place a marker / go to it |
-| Marker page, riding: **LB** + **A** / **X** | Speed boost / jump boost |
-| Riding: **LB** + **L3** / **R3** | Camera low or high / regular or goofy stance |
-| Riding: **LB** + **B** | Gun mode on / off (equip a gun on foot first) |
-| Gun mode: hold **LT**, pull **RT** | Aim through GTA's camera, fire (reloads itself when empty) |
-| Gun mode, holding **LT**: **B** | Reload |
-
-Riding itself uses Skate 3's controls (flick-it tricks on the right stick, push with A, grab with the triggers). Every
-setting is in VISE Menu > Skate, and in `vise-skate.ini`.
+**Full guide: [CONTROLS.md](CONTROLS.md)**: a first ride, every button, the park editor, the world label editor, the
+VISE Menu pages, the settings worth changing and fixes for common traps.
 
 Everything below is for developers building from source.
 
