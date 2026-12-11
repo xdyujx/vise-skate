@@ -3832,10 +3832,14 @@ float face_aim(float board_hdg, float dt) {
     cr.push_i32(2);
     if (!nat(CAM_ROT, cr, "GET_FINAL_RENDERED_CAM_ROT")) return off;
     vise::Vec3 rot = cr.return_vec3(0);  // radians: x pitch, z yaw
-    // 2026-12-10 (user: the first aim turned the body behind-left, where GTA's camera pointed before the ride): for the
-    // aim's first 300 ms GTA's rendered camera is not yet the synced one, so turn toward the skate camera's view.
-    if (GetTickCount64() - t_aim < 300 && camera::g_view_ok.load())
-        rot.x = camera::g_view_pitch.load(), rot.z = camera::g_view_yaw.load();
+    // 2026-12-10 (user: the first aim snapped behind-left; trace): until GTA's aim camera has taken over (~300 ms:
+    // waits for GTA's aim, then a 200 ms ease) GTA's gameplay camera follows the ped's heading, so turning the ped
+    // swung the camera with it and the two chased each other to the turn limit. Hold the turn until camera.cpp has
+    // handed the view to GTA and its ease is over (camera::g_gta_cam_at).
+    {
+        const ULONGLONG at = camera::g_gta_cam_at.load(), now = GetTickCount64();
+        if ((at == 0 || now < at) && now - t_aim < 1500) return off = 0.0f;  // 1.5 s cap: no skate camera to hand off
+    }
     if (max > 0.0f && g->cfg.gun_matrix_place) {
         const float rel = wrap_pi(rot.z - board_hdg);  // camera yaw and ped heading share the convention
         const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);

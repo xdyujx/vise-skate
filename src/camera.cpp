@@ -909,6 +909,7 @@ void update(const SvOutput& o) {
             render(false, true, kAimEaseMs);
             s.render_on = false;
             yielded = true;
+            g_gta_cam_at.store(t + kAimEaseMs);
             CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease %d ms)) after %llu ms, %d tick(s) of GTA "
                   "aiming, %d gameplay-cam sync(s)%s",
                   kAimEaseMs, t - aim_t0, aim_ticks, aim_syncs, late ? " (wait timed out)" : "");
@@ -919,6 +920,7 @@ void update(const SvOutput& o) {
         }
     } else if (!yield) {
         aim_t0 = 0;
+        g_gta_cam_at.store(0);
     }
     reassert();
     if (!s.on) return;

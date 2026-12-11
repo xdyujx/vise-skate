@@ -42,6 +42,9 @@ inline std::atomic<bool> g_gta_aiming{false};
 // points where it was before the ride until the aim's sync takes hold (the first aim turned the body behind).
 inline std::atomic<float> g_view_yaw{0.0f}, g_view_pitch{0.0f};
 inline std::atomic<bool> g_view_ok{false};
+// 2026-12-10 (user: the first aim snapped behind-left): GTA's gameplay camera heading is RELATIVE to the ped, so the
+// gun aim must not turn the ped until the hand-off (sync + ease) is done. Tick count when it is done; 0 = not yet.
+inline std::atomic<unsigned long long> g_gta_cam_at{0};
 
 // Plugin entry (no natives): reads the ini camera* keys.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
