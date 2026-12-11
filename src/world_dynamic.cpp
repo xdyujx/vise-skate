@@ -143,7 +143,7 @@ struct Cfg {
     int mover_ms = 100;            // dyn_mover_ms: mover re-read while it moved in the last dyn_mover_idle_ms
     int mover_idle_ms = 3000;      // dyn_mover_idle_ms
     int mover_max_per_tick = 8;    // dyn_mover_max_per_tick: mover re-finds per tick
-    int tri_budget_movers = 12000; // bnd_tri_budget_movers: movers' own template triangle budget
+    int tri_budget_movers = 24000; // bnd_tri_budget_movers: movers' own template triangle budget
     float knock_max_m = 4.0f;      // react_knock_max_m: never knock a model whose longest side is over this
 };
 
@@ -206,6 +206,7 @@ struct Track {
     float hinge_deg = 0, tip_local[3] = {}, tip_drift = 0;
     // 2026-12-11 (user): own shape key of a damaged fragment (0: the model's), last logged parts word
     uint32_t inst_key = 0, inst_parts = 0;
+    bool budget_warned = false;  // 2026-12-11: a mover sent as its box over bnd_tri_budget_movers (WARN once)
 };
 
 struct Dims {
@@ -1763,7 +1764,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.mover_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_ms", 100)), 16, 5000);
     c.mover_idle_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_idle_ms", 3000)), 0, 60000);
     c.mover_max_per_tick = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_max_per_tick", 8)), 0, 64);
-    c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 12000)), 0, 100000);
+    c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 24000)), 0, 100000);
     c.knock_max_m = std::clamp(static_cast<float>(ini_num(ini, "react_knock_max_m", 4)), 0.1f, 1000.0f);
     DLOGI("config movers: re-read every %d ms while moved in the last %d ms (else bnd_props_ms), at most %d re-finds a "
           "tick, own budget %d triangles; velocity from matrix deltas; no knock on movers / fixed / models over %.1f m",
@@ -2064,6 +2065,13 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
                 b.model_hash = 0;
                 ++s.sec.over_budget;
                 if (t->obj) ++s.sec.o_over_budget;
+                // 2026-12-11 (user, drawbridge): a mover's box is a solid block (a deck leaf's reaches 1.2 m above
+                // the road and over the seam): the rider stood on it / was pushed into the deck. Say so once.
+                if (mv && !t->budget_warned) {
+                    t->budget_warned = true;
+                    DLOGW("mover #%u %s sent as its BOX: %d + %d triangles over bnd_tri_budget_movers=%d (raise it)",
+                          t->id, ebounds::name_of(t->model), used, n, budget);
+                }
             } else {
                 used += n;
                 ++exact;

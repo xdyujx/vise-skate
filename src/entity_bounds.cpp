@@ -338,7 +338,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.rails_radius = std::clamp(static_cast<float>(ini_num(ini, "bnd_rails_radius", 30)), 5.0f, 100.0f);
     c.rail_width = std::clamp(static_cast<float>(ini_num(ini, "bnd_rail_width", 0.05)), 0.01f, 0.5f);
     c.view = ini_num(ini, "bnd_view", 1) != 0;
-    c.view_max_lines = std::clamp(static_cast<int>(ini_num(ini, "bnd_view_max_lines", 8000)), 0, 50000);
+    c.view_max_lines = std::clamp(static_cast<int>(ini_num(ini, "bnd_view_max_lines", 30000)), 0, 50000);
     c.mismatch_m = std::clamp(static_cast<float>(ini_num(ini, "bnd_mismatch_m", 0.3)), 0.0f, 100.0f);
 
     const size_t slash = ini.find_last_of(L"\\/");

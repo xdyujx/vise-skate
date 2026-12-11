@@ -76,7 +76,7 @@ struct Cfg {
     float rails_radius = 30.0f;   // bnd_rails_radius
     float rail_width = 0.05f;     // bnd_rail_width
     bool view = true;             // bnd_view
-    int view_max_lines = 8000;    // bnd_view_max_lines
+    int view_max_lines = 30000;   // bnd_view_max_lines (2026-12-11: one drawbridge leaf alone has 11.7k edges)
     float mismatch_m = 0.3f;      // bnd_mismatch_m: reject a template sticking out of the game's dims by more (0 = off)
 };
 
