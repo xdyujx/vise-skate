@@ -1,0 +1,32 @@
+{
+  "name": "stop_unfreezes",
+  "about": "Regression for the 2026-12-11 stuck-player bug (8a20629, 4029fe1: after stopping, the player stayed frozen with collision off). Where you stand: start, ride 2 s, stop, check the release now and after the 1 s release check; then a quick start / stop. Hands off the pad.",
+  "steps": [
+    {"label": "on foot", "expect": {"skate": "off"}, "required": true},
+    {"label": "start", "send": {"cmd": "skate", "to": "on"}},
+    {"label": "skating", "expect": {"skate": "active", "runtime_live": true}, "within_ms": 20000, "required": true},
+    {"label": "step on the board (Y) when off it", "if": {"off_board": true}, "pad": {"buttons": ["Y"], "ms": 200}},
+    {"label": "on the board", "expect": {"off_board": false}, "within_ms": 5000},
+    {"pad": {"buttons": ["A"], "ly": 1, "ms": 300}}, {"pad": {"ly": 1, "ms": 700}},
+    {"pad": {"buttons": ["A"], "ly": 1, "ms": 300}}, {"pad": {"ly": 1, "ms": 700}},
+    {"label": "held while riding", "record": ["held", "frozen", "collision_disabled", "speed"]},
+    {"send": {"cmd": "pad_clear"}},
+    {"label": "stop", "send": {"cmd": "skate", "to": "off"}},
+    {"label": "stopped", "expect": {"skate": "off"}, "within_ms": 8000, "required": true},
+    {"label": "released", "expect": {"frozen": false, "collision_disabled": false, "held": false}, "within_ms": 2000, "record": ["frozen", "collision_disabled", "release_bad", "z"]},
+    {"wait_ms": 2000},
+    {"label": "released after the check", "expect": {"frozen": false, "collision_disabled": false, "release_bad": false}},
+
+    {"label": "quick start", "send": {"cmd": "skate", "to": "on"}},
+    {"label": "skating again", "expect": {"skate": "active"}, "within_ms": 20000, "required": true},
+    {"label": "quick stop", "send": {"cmd": "skate", "to": "off"}},
+    {"label": "stopped again", "expect": {"skate": "off"}, "within_ms": 8000, "required": true},
+    {"wait_ms": 2000},
+    {"label": "released after a quick stop", "expect": {"frozen": false, "collision_disabled": false, "held": false, "release_bad": false}}
+  ],
+  "log": [
+    {"pattern": "release \\(", "min": 2, "show": 2},
+    {"pattern": "release check: .*released again", "max": 0},
+    {"pattern": "^\\[ERROR\\] \\[skate\\]", "max": 0}
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "name": "airport_ride",
+  "about": "Teleport to Vice City Airport Central (places.tsv, unverified ground: the teleport puts the ped on the ground there), arrive on the board, push forward ~5 s, check speed / ground / no new bail / distance, stop, check the player is released (not frozen, collision on). Hands off the pad. The bridge pad can't drive GTA's walking: 'can walk' = frozen false + collision on + no bad release.",
+  "steps": [
+    {"label": "teleport", "send": {"cmd": "teleport", "x": -1563.5, "y": -194.2, "z": 16.7, "heading_deg": 0}, "required": true},
+    {"label": "teleport finished", "expect": {"teleporting": false}, "within_ms": 45000, "required": true},
+    {"label": "at the airport", "expect": {"x": {"near": [-1563.5, 60]}, "y": {"near": [-194.2, 60]}}, "record": ["x", "y", "z"]},
+    {"label": "skating", "expect": {"skate": "active", "runtime_live": true}, "within_ms": 30000, "required": true},
+    {"label": "step on the board (Y) when off it", "if": {"off_board": true}, "pad": {"buttons": ["Y"], "ms": 200}},
+    {"label": "on the board", "expect": {"off_board": false}, "within_ms": 5000, "required": true, "record": ["life_phase", "possession", "skate_state"]},
+    {"save": "s0"},
+
+    {"pad": {"buttons": ["A"], "ly": 1, "ms": 300}}, {"pad": {"ly": 1, "ms": 700}},
+    {"pad": {"buttons": ["A"], "ly": 1, "ms": 300}}, {"pad": {"ly": 1, "ms": 700}},
+    {"pad": {"buttons": ["A"], "ly": 1, "ms": 300}}, {"pad": {"ly": 1, "ms": 700}},
+    {"pad": {"buttons": ["A"], "ly": 1, "ms": 300}}, {"pad": {"ly": 1, "ms": 700}},
+    {"pad": {"buttons": ["A"], "ly": 1, "ms": 300}}, {"pad": {"ly": 1, "ms": 700}},
+    {"label": "rolling", "expect": {"speed": {"ge": 2}, "grounded": true, "skate": "active"}, "within_ms": 1000, "record": ["speed", "out_state", "skate_state"]},
+    {"label": "no fall", "expect": {"bails_skate": "$s0.bails_skate", "bails_vehicle": "$s0.bails_vehicle", "bail_active": false}},
+    {"label": "moved", "expect": {"dist:s0": {"ge": 5}}, "record": ["x", "y", "speed"]},
+    {"send": {"cmd": "pad_clear"}},
+    {"label": "stop", "send": {"cmd": "skate", "to": "off"}},
+    {"label": "stopped", "expect": {"skate": "off"}, "within_ms": 8000, "required": true},
+    {"label": "released", "expect": {"frozen": false, "collision_disabled": false, "held": false}, "within_ms": 3000, "record": ["frozen", "collision_disabled", "held", "release_bad"]},
+    {"wait_ms": 2000},
+    {"label": "still released after the release check", "expect": {"frozen": false, "collision_disabled": false, "release_bad": false}},
+    {"screenshot": "airport_ride_end.png"}
+  ],
+  "cleanup": [
+    {"send": {"cmd": "pad_clear"}}
+  ],
+  "log": [
+    {"pattern": "park: teleport requested", "min": 1},
+    {"pattern": "release \\(", "min": 1, "show": 2},
+    {"pattern": "release check: .*released again", "max": 0},
+    {"pattern": "^\\[ERROR\\] \\[skate\\]", "max": 0}
+  ]
+}

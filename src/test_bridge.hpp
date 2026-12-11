@@ -2,7 +2,7 @@
 // OFF unless vise-skate.ini test_bridge=1. A worker thread serves \\.\pipe\vise-skate-test (local clients only), one
 // JSON command per line, one JSON reply per line. Commands are queued and run in the plugin tick (natives only there);
 // the worker returns the reply once the tick ran it (10 s timeout). `pad` / `pad_clear` are handled here; every other
-// command goes to the handler plugin_entry passes to tick(). Commands: docs/test-bridge.md.
+// command goes to the handler plugin_entry passes to tick(). Commands: docs/testing.md.
 #pragma once
 
 #include <vise.hpp>

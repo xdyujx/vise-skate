@@ -67,6 +67,8 @@ int main() {
     CHECK(!parse_args(J(R"({"a":[{"str":"x"}]})").get("a"), a, err));
     CHECK(!parse_args(J(R"({"a":[{"i32":1,"f32":2}]})").get("a"), a, err));
     CHECK(refused(0xF6B90B9A3B4F8493ull) && !refused(0x3855BEAA4F89FCCEull));
+    CHECK(refused(0x7CB2C44217AD78A0ull) && refused(0xCB938A84ADA7AA53ull) && refused(0x6938061DC7C7076Cull));
+    CHECK(!parse_args(J(R"({"a":[{"vec3":[1,"x",3]}]})").get("a"), a, err));
     CHECK(escape("a\"b\\c\n\x01") == "a\\\"b\\\\c\\n\\u0001");
 
     std::printf(g_fail ? "test_bridge_test: %d FAILED\n" : "test_bridge_test: all passed\n", g_fail);

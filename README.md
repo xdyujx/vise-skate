@@ -118,6 +118,9 @@ into the zip. It ships `bin\skate_rail_census.exe` (our tool, no game data) so t
 rails without Rust, and the bundled downloads, if any (none since 0.11.0; fetch them first: the wizard's Downloads page in Player mode, or
 `setup.ps1 -Mode Player -Fetch`; packaging fails when one is missing or its hash differs).
 
+In-game tests (developers): with `test_bridge=1` in the installed ini, `tools\test\vise-test-bridge.ps1` drives the
+running game (virtual pad, natives, state reads) and runs pass/fail scenarios: [docs/testing.md](docs/testing.md).
+
 ## Setup (manual)
 
 1. Copy `setup.config.example.ps1` to `setup.config.ps1` and set your paths (game dump, vicerpf, Python, CMake, VISE,
@@ -232,7 +235,7 @@ shapes, X switches its skating collision (body: Off / Cars / On), B its walking 
 | `src/` | the plugin |
 | `runtime/` | the Skate runtime `SkateVRuntime.dll` (Rust workspace; Apache-2.0): SK8V's crates, the patched Skate engine (`skate/`), donor HUD modules (`upstream/`), `include/skatev_runtime.h`, SK8V's engine patches for reference (`patches/skate/`, already applied) |
 | `tools/skate3/` | Skate 3 data conversion (`-SkateData`; SK8V's scripts, Apache-2.0) |
-| `tests/` | standalone tests of the pure parts; `tests/scenarios/` live game scenarios ([docs/test-bridge.md](docs/test-bridge.md)) |
+| `tests/` | standalone tests of the pure parts; `tests/scenarios/` live game scenarios ([docs/testing.md](docs/testing.md), [tests/scenarios/README.md](tests/scenarios/README.md)) |
 | `tools/test/` | `vise-test-bridge.ps1`: drives the running game through the test bridge (ini `test_bridge=1`, developers only) |
 | `tools/vise-skate-gen/` | the generators in Rust (`vise-skate-gen.exe`, the default) |
 | `tools/gen/` | generators (Python reference) + `skate_rail_census` (Rust); `skate_paths.py` resolves the configured paths |

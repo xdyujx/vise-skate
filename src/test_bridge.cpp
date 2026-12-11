@@ -1,4 +1,4 @@
-// vise-skate test bridge: pipe worker + tick queue. See test_bridge.hpp and docs/test-bridge.md.
+// vise-skate test bridge: pipe worker + tick queue. See test_bridge.hpp and docs/testing.md.
 
 #include "test_bridge.hpp"
 #include "test_bridge_core.hpp"
@@ -10,6 +10,7 @@
 #  define NOMINMAX
 #endif
 #include <Windows.h>
+#include <sddl.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -85,12 +86,37 @@ void serve(HANDLE h) {
     }
 }
 
+// DACL: the game's own user only (default pipe DACLs give Everyone / anonymous read access), network logons denied.
+bool make_sa(SECURITY_ATTRIBUTES& sa) {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+    alignas(8) unsigned char buf[256];
+    DWORD n = 0;
+    LPWSTR sid = nullptr;
+    const bool got = GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n) &&
+                     ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buf)->User.Sid, &sid);
+    CloseHandle(tok);
+    if (!got) return false;
+    const std::wstring sddl = L"D:P(D;;GA;;;NU)(A;;GA;;;" + std::wstring(sid) + L")";
+    LocalFree(sid);
+    sa = {sizeof(sa), nullptr, FALSE};
+    return ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sa.lpSecurityDescriptor,
+                                                                nullptr) != FALSE;
+}
+
 void worker() {
+    SECURITY_ATTRIBUTES sa;
+    if (!make_sa(sa)) {
+        blog(VISE_LOG_WARN, "pipe security descriptor failed, error " + std::to_string(GetLastError()) + ": bridge off");
+        g_exited = true;
+        return;
+    }
     while (!g_stop) {
-        // local only: PIPE_REJECT_REMOTE_CLIENTS; one client at a time
-        HANDLE h = CreateNamedPipeW(kPipe, PIPE_ACCESS_DUPLEX,
+        // local only: PIPE_REJECT_REMOTE_CLIENTS; one client at a time; FIRST_PIPE_INSTANCE: fail if another process
+        // already owns the name (a squatter would see our clients otherwise)
+        HANDLE h = CreateNamedPipeW(kPipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
-                                    65536, 65536, 0, nullptr);
+                                    65536, 65536, 0, &sa);
         if (h == INVALID_HANDLE_VALUE) {
             blog(VISE_LOG_WARN, "CreateNamedPipe failed, error " + std::to_string(GetLastError()) + ": bridge off");
             break;
@@ -99,6 +125,7 @@ void worker() {
         DisconnectNamedPipe(h);
         CloseHandle(h);
     }
+    LocalFree(sa.lpSecurityDescriptor);
     g_exited = true;
 }
 

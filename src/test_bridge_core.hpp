@@ -121,7 +121,11 @@ inline bool parse_args(const mini_json::Value* a, std::vector<Arg>& out, std::st
         } else if (t == "vec3") {
             if (x.kind != mini_json::Value::Array || x.arr.size() != 3) return err = "vec3 needs [x, y, z]", false;
             g.kind = Arg::Vec3;
-            for (int i = 0; i < 3; ++i) g.v[i] = static_cast<float>(x.arr[static_cast<size_t>(i)].num);
+            for (int i = 0; i < 3; ++i) {
+                const mini_json::Value& e = x.arr[static_cast<size_t>(i)];
+                if (e.kind != mini_json::Value::Number) return err = "vec3 needs numbers", false;
+                g.v[i] = static_cast<float>(e.num);
+            }
         } else if (t == "handle") {
             if (x.kind == mini_json::Value::String && x.str == "player_ped") {
                 g.kind = Arg::PlayerPed;
@@ -148,10 +152,25 @@ inline size_t cell_count(const std::vector<Arg>& a) {
 
 // Natives the bridge refuses: their last argument is a script callback (CLAUDE.md rule 6, crashed the game) or they
 // are async (task-token pattern, rule 5; a bare call would leave an unpinned task).
+// The list: rule 6's two natives, GIVE_WEAPON_TO_PED (async in 1.0.2.1) and every *_ASYNC name in VISE's
+// profiles/natives.1.0.2.1.json (31; includes PERSCHAR force spawn, CLAUDE.md rule 7).
+// shortcut: name-based, so an async native without _ASYNC in its DB name (TASK_* with a token cell) is not caught;
+// a real fix needs the program's task-type table.
 inline bool refused(uint64_t hash) {
-    return hash == 0x7CB2C44217AD78A0ull ||  // FETCH_OUTFIT_COLLECTION_KITS_ASYNC
-           hash == 0xCB938A84ADA7AA53ull ||  // ADD_INVENTORY_ITEM_TO_PED (name unverified)
-           hash == 0xF6B90B9A3B4F8493ull;    // GIVE_WEAPON_TO_PED / VI_GIVE_ITEM_TO_PED_ASYNC (async)
+    static const uint64_t kRefused[] = {
+        0x7CB2C44217AD78A0ull,  // MISC::_FETCH_OUTFIT_COLLECTION_KITS_ASYNC (rule 6)
+        0xCB938A84ADA7AA53ull,  // ADD_INVENTORY_ITEM_TO_PED (rule 6, name unverified)
+        0xF6B90B9A3B4F8493ull,  // GIVE_WEAPON_TO_PED / VI_GIVE_ITEM_TO_PED_ASYNC
+        0xBE0CD35CB9D2103Dull, 0xEC0416C84F509BFFull, 0x42687BA33EC86A16ull, 0xEEE1A7927BDBDDFDull,
+        0x28C06A9D385C0DAEull, 0xA490361132B4E30Aull, 0xC362C39E29C959CEull, 0xDA34BB10F77B476Cull,
+        0xDD0A6164C4CC9BD9ull, 0x38DF8677F06E106Cull, 0x5E25DF8A99A4AFA9ull, 0xF6BF758C39719D5Aull,
+        0x8028290CFD9E5C58ull, 0x6938061DC7C7076Cull, 0xA0A1CFBB9A79C349ull, 0x9F27CDC3B3F9CCBFull,
+        0xC1D326E309B1F532ull, 0xDE519674CF96B70Dull, 0xBAE974AEF471004Cull, 0x8BA8C1C246006184ull,
+        0x0DD97259FFBCB442ull, 0x8D3BF9249A7145EEull, 0x7C6958A17E7DE0FAull, 0xBD5AB7AE2F0DABE6ull,
+        0x6321D48241F15CF0ull, 0x60C8B2411C930723ull, 0xD726B338CE1546BFull, 0xE964952958DEF7B3ull,
+        0xD4FDD90280068F62ull, 0x369B62E9F091CA37ull,
+    };
+    return std::find(std::begin(kRefused), std::end(kRefused), hash) != std::end(kRefused);
 }
 
 inline std::string escape(const std::string& s) {

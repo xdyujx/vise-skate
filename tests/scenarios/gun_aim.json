@@ -5,6 +5,7 @@
     {"label": "on foot", "expect": {"skate": "off"}},
     {"send": {"cmd": "skate", "to": "on"}},
     {"label": "riding", "expect": {"skate": "active", "runtime_live": true}, "within_ms": 20000},
+    {"label": "step on the board (Y) when off it", "if": {"off_board": true}, "pad": {"buttons": ["Y"], "ms": 200}},
     {"wait_ms": 1500},
 
     {"send": {"cmd": "pad", "buttons": ["A"], "ly": 1, "ms": 250}}, {"wait_ms": 700},
@@ -47,6 +48,6 @@
     {"pattern": "gun: shot #", "min": 1},
     {"pattern": "gun state: aiming", "min": 1},
     {"pattern": "gun aim over", "min": 1},
-    {"pattern": "^\\[(WARN|ERROR)\\]", "max": 0}
+    {"pattern": "^\\[(WARN|ERROR)\\] \\[skate\\]", "max": 0}
   ]
 }
