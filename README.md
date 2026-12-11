@@ -232,9 +232,10 @@ with the generators' reference headers.
 ## Use
 
 In game: VISE Menu > Skate, or hold LB for the skate card. Settings are in `vise-skate.ini` (every key is documented
-there; plugins are read at game start). Collision: `body_collision=auto` (default) lets the skater's body hit the
-map on foot and in bails but only cars while riding (fixes catching in bowls and floor clipping at speed); the card's
-Debug page cycles Auto / On / Off and can draw the skater and board collision shapes. Logs: `bin\vise.log` (lines `[skate]`) and `bin\plugins\skate\skatev-runtime.log`.
+there; plugins are read at game start). Collision: `body_coll_skating=cars` (default) lets the skater's body hit
+only cars while riding (fixes catching in bowls and floor clipping at speed) and `body_coll_walking=1` the map on foot
+and in bails; the card's Debug page has one row each for Skater body, GTA ped and Board deck: A draws its collision
+shapes, X switches its skating collision (body: Off / Cars / On), B its walking collision. Logs: `bin\vise.log` (lines `[skate]`) and `bin\plugins\skate\skatev-runtime.log`.
 
 ## Repository layout
 

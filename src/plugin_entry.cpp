@@ -356,9 +356,16 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.stale_output_ms = static_cast<uint32_t>(std::clamp(ini_num(path, "stale_output_ms", 1500), 0.0, 10000.0));
     c.auto_sample = ini_num(path, "auto_sample", 1) != 0;
     autocoll::set(ini_num(path, "auto_collision", 0) != 0);  // 2026-12-09: live ground + walls in the push (user: off)
-    {  // 2026-12-10 (user): skater body world collision auto | on | off (auto_coll.hpp diagcoll::g_body)
-        const std::string bc = ini_str(path, "body_collision", "auto");
-        diagcoll::g_body.store(bc == "on" ? diagcoll::kBodyOn : bc == "off" ? diagcoll::kBodyOff : diagcoll::kBodyAuto);
+    {  // 2026-12-10 (user): per body skating / walking collision (auto_coll.hpp); old body_collision=auto|on|off fallback
+        using namespace diagcoll;
+        const std::string old = ini_str(path, "body_collision", "auto");
+        const std::string bs = ini_str(path, "body_coll_skating", old == "on" || old == "off" ? old.c_str() : "cars");
+        g_skate[kBody].store(bs == "on" ? kOn : bs == "off" ? kOff : kCars);
+        g_walk[kBody].store(ini_num(path, "body_coll_walking", old == "off" ? 0 : 1) != 0);
+        g_skate[kPed].store(ini_num(path, "ped_coll_skating", 0) != 0);
+        g_walk[kPed].store(ini_num(path, "ped_coll_walking", 0) != 0);
+        g_skate[kDeck].store(ini_num(path, "deck_coll_skating", 1) != 0);
+        g_walk[kDeck].store(ini_num(path, "deck_coll_walking", 1) != 0);
     }
     camera::g_type.store(ini_str(path, "camera_type", "high") == "low" ? 0 : 1);  // 2026-12-10 (user)
     camera::g_goofy.store((c.presentation_flags >> 3) & 1);  // the runtime's first stance (create flag bit 3)
@@ -708,7 +715,7 @@ struct Hold {
     vise::Vec3 at{};
     ULONGLONG check_at = 0, enforce_at = 0;
     uint32_t corrections = 0;
-    bool ped_coll = false;  // 2026-12-09 (user): Debug "GTA ped collision while skating" as last applied
+    bool ped_coll = false;  // 2026-12-09 (user): Debug "GTA ped" collision as last applied (skating / walking)
 };
 
 enum class SkateState { off, activating, active };
@@ -1800,13 +1807,18 @@ void sample_tick() {
 // 3. player hold / release
 // ---------------------------------------------------------------------------------------------------------------
 
+// 2026-12-10 (user): Debug "GTA ped" skating / walking collision for the current Skate state
+bool ped_coll_want() {
+    return g->hold.for_skate && diagcoll::on(diagcoll::kPed, diagcoll::riding_state(g->life_have ? g->life.skate_state : 0));
+}
+
 void apply_hold(const vise::NativeHandle& ped, bool hold) {
     Hold& h = g->hold;
     // 2026-12-09 anim-review: secmo_place_mode=2 keeps the skating ped unfrozen (velocity-driven)
     ent_set_bool(nh::FREEZE_ENTITY_POSITION, ped, hold ? secmo::hold_freezes(h.for_skate) : h.was_frozen,
                  "FREEZE_ENTITY_POSITION");
-    // 2026-12-09 (user): Debug "GTA ped collision while skating" (off = SK8V's held ped without collision)
-    h.ped_coll = hold && h.for_skate && diagcoll::on(diagcoll::kPed);
+    // 2026-12-09 (user): Debug GTA ped collision (off = SK8V's held ped without collision)
+    h.ped_coll = hold && ped_coll_want();
     set_collision(ped, hold ? h.ped_coll : !h.was_coll_disabled);
     ent_set_bool(nh::SET_ENTITY_HAS_GRAVITY, ped, !hold, "SET_ENTITY_HAS_GRAVITY");
     // No CAN_PED_RAGDOLL getter in 1.0.2.1's table: released = ragdoll allowed (the player's normal state).
@@ -1874,15 +1886,17 @@ void hold_tick() {
         if (g->skate != SkateState::off) g->reqs.fetch_or(kRStop);
         return;
     }
-    if (now >= h.enforce_at) {  // SK8V EnforceHeldPed: tasks may give the ped its collision back
+    const bool was = h.ped_coll, want = ped_coll_want();  // 2026-12-10 (user): switches on a skating / walking change
+    if (now >= h.enforce_at || want != was) {  // SK8V EnforceHeldPed: tasks may give the ped its collision back
         h.enforce_at = now + 500;
-        const bool was = h.ped_coll, want = h.for_skate && diagcoll::on(diagcoll::kPed);  // 2026-12-09 (user)
-        if (coll_disabled(ped) == want || frozen(ped) != secmo::hold_freezes(h.for_skate)) {  // 2026-12-09 anim-review
+        if (want != was || coll_disabled(ped) == want ||
+            frozen(ped) != secmo::hold_freezes(h.for_skate)) {  // 2026-12-09 anim-review
             if (want == was) ++h.corrections;
             apply_hold(ped, true);
         }
         if (want != was)
-            LOGI("Debug: GTA ped collision while skating -> %s; readback collisionDisabled=%d", want ? "on" : "off",
+            LOGI("Debug: GTA ped collision -> %s (%s); readback collisionDisabled=%d", want ? "on" : "off",
+                 diagcoll::riding_state(g->life_have ? g->life.skate_state : 0) ? "skating" : "walking",
                  coll_disabled(ped) ? 1 : 0);
     }
     if (h.check_at && now >= h.check_at) {
@@ -3670,8 +3684,8 @@ void rt_verbose_tick() {
     LOGI("runtime verbose log %s (sv_set_verbose_log -> %u)", want ? "ON" : "off", ret);
 }
 
-// 2026-12-09 (user): Debug "Skater body collision" / "Board deck collision" -> sv_set_world_collision (optional)
-// 2026-12-10 (user): body Auto = off the static world while riding (diagcoll::riding_state), on otherwise
+// 2026-12-09 (user): Debug "Skater body" / "Board deck" collision -> sv_set_world_collision (optional)
+// 2026-12-10 (user): the skating or walking value per diagcoll::riding_state; sent only when the mask changes
 void world_coll_tick() {
     static uint32_t sent = 3;  // the runtime's default (retail): nothing to send until the mask changes
     Runtime& r = g->run;
@@ -3686,7 +3700,7 @@ void world_coll_tick() {
     if (!guarded(f)) return runtime_fault("sv_set_world_collision");
     LOGI("Skate world collision: skater body %s (%s, Skate state %s %u), board deck/trucks %s "
          "(sv_set_world_collision(%u) readback %u%s)",
-         want & 1 ? "on" : want & 4 ? "cars only" : "off", diagcoll::body_mode_name(diagcoll::g_body.load()),
+         want & 1 ? "on" : want & 4 ? "cars only" : "off", diagcoll::riding_state(state) ? "skating" : "walking",
          skate_state_name(state), state, want & 2 ? "on" : "off", want, ret,
          ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }

@@ -64,7 +64,7 @@ enum class Kind : uint8_t {
     dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
     dbg_dirs,       // 2026-12-10 (user): Show directions (GTA ped vs Skate headings, aim)
     dbg_auto,       // 2026-12-09 (user): auto collision switch (auto_coll.hpp)
-    dbg_coll,       // 2026-12-09 (user): arg = diagcoll::Which (auto_coll.hpp)
+    dbg_coll,       // 2026-12-10 (user): arg = diagcoll::Body (auto_coll.hpp); A view, X skating, B walking
     dbg_wcache,
     dbg_bw_skel,
     dbg_bw_frame,
@@ -194,6 +194,22 @@ const char* op_name(int op) {
     return "?";
 }
 
+// 2026-12-10 (user): Debug collision rows: the body's view layer (white skater, azure GTA ped, yellow board)
+int coll_layer(int body) {
+    return body == diagcoll::kBody ? cview::kSkater : body == diagcoll::kPed ? cview::kGtaPed : cview::kBoard;
+}
+
+// X = the skating value (body: Off -> Cars -> On), B = the walking value. Atomic only: plugin_entry's ticks apply it
+// on the next skating / walking mask change and log the readback.
+void coll_switch(int body, bool skating) {
+    std::atomic<int>& v = (skating ? diagcoll::g_skate : diagcoll::g_walk)[body];
+    const int m = skating ? diagcoll::next_skate(body, v.load()) : !v.load();
+    v.store(m);
+    const char* val = skating ? diagcoll::skate_name(body, m) : m ? "On" : "Off";
+    logf(VISE_LOG_INFO, "Debug: %s - %s -> %s", diagcoll::body_name(body), skating ? "skating" : "walking", val);
+    flash("%s - %s: %s", diagcoll::body_name(body), skating ? "skating" : "walking", val);
+}
+
 // The current page's rows (rebuilt every tick from the live state: current board, placed ramps, toggle states).
 void build(List& l, int page, int level, bool view_on) {
     State& s = S();
@@ -266,14 +282,15 @@ void build(List& l, int page, int level, bool view_on) {
                 break;
             }
             std::snprintf(l.title, sizeof(l.title), "Debug");
-            std::snprintf(l.hint, sizeof(l.hint), "A: toggle / mark aimed");
+            std::snprintf(l.hint, sizeof(l.hint), "A: show/toggle  X: skate coll  B: walk coll");
             // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
             // (their code and the VISE Menu pages stay)
-            // 2026-12-10 (user): the collision switches first (body: A cycles Auto -> On -> Off; live, not saved)
-            add(l, Kind::dbg_coll, diagcoll::kBody, -1, "Skater body collision: %s",
-                diagcoll::body_mode_name(diagcoll::g_body.load()));
-            add(l, Kind::dbg_coll, diagcoll::kDeck, diagcoll::on(diagcoll::kDeck) ? 1 : 0, "Board deck collision");
-            add(l, Kind::dbg_coll, diagcoll::kPed, diagcoll::on(diagcoll::kPed) ? 1 : 0, "GTA ped collision while skating");
+            // 2026-12-10 (user): one collision row per body first: the swatch = its view layer (A), skate = X, walk = B
+            for (int b : {diagcoll::kBody, diagcoll::kPed, diagcoll::kDeck})
+                if (Item* it = add(l, Kind::dbg_coll, b, cview::layer_on(coll_layer(b)) ? 1 : 0, "%s  skate: %s  walk: %s",
+                                   diagcoll::body_name(b), diagcoll::skate_name(b, diagcoll::g_skate[b].load()),
+                                   diagcoll::g_walk[b].load() ? "On" : "Off"))
+                    it->swatch = static_cast<int8_t>(cview::legend_colour(coll_layer(b)));
             add(l, Kind::dbg_view, 0, view_on ? 1 : 0, "Show Skate collision");
             {  // 2026-12-09 debuglegend: one row per view layer; its check box is the layer's colour (legend)
                 // 2026-12-09 (user): world split into pre-generated (light blue) and auto-generated (deep orange)
@@ -284,11 +301,7 @@ void build(List& l, int page, int level, bool view_on) {
                             {cview::kStatic, "Show static objects"},
                             {cview::kDynObj, "Show dynamic objects"},
                             {cview::kRails, "Show rails"},
-                            {cview::kDyn, "Show cars and NPCs"},
-                            // 2026-12-09 (user): the runtime's own shapes (sv_get_collision_shapes) + axis gizmos
-                            {cview::kSkater, "Show skater collision"},
-                            {cview::kGtaPed, "Show GTA ped collision"},  // 2026-12-10 (user)
-                            {cview::kBoard, "Show board collision"}};
+                            {cview::kDyn, "Show cars and NPCs"}};
                 for (const auto& r : rows)
                     if (Item* it = add(l, Kind::dbg_layer, r.layer, cview::layer_on(r.layer) ? 1 : 0, "%s", r.text))
                         it->swatch = static_cast<int8_t>(cview::legend_colour(r.layer));
@@ -421,21 +434,11 @@ Host activate(const Item& it, bool view_on) {
             flash("Auto collision %s", on ? "on" : "off");
             return Host::none;
         }
-        case Kind::dbg_coll: {  // 2026-12-09 (user): atomic only; plugin_entry's tick applies it and logs the readback
-            static const char* const names[] = {"GTA ped collision while skating", "Skater body collision",
-                                                "Board deck collision"};
-            if (it.arg == diagcoll::kBody) {  // 2026-12-10 (user): Auto -> On -> Off; the tick logs each switch
-                const int m = (diagcoll::g_body.load() + 1) % 3;
-                diagcoll::g_body.store(m);
-                logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], diagcoll::body_mode_name(m));
-                flash("%s: %s", names[it.arg], diagcoll::body_mode_name(m));
-                return Host::none;
-            }
-            const bool on = !diagcoll::on(it.arg);
-            diagcoll::g_on[it.arg].store(on);
-            logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], on ? "on" : "off");
-            flash("%s %s", names[it.arg], on ? "on" : "off");
-            return Host::none;
+        case Kind::dbg_coll: {  // 2026-12-10 (user): A = the body's view layer (X / B: coll_switch)
+            Item layer = it;
+            layer.kind = Kind::dbg_layer;
+            layer.arg = coll_layer(it.arg);
+            return activate(layer, view_on);
         }
         case Kind::dbg_dirs: {  // 2026-12-10 (user): atomic only; plugin_entry's view tick draws and logs
             const bool on = !cview::g_dirs.load();
@@ -668,6 +671,11 @@ TickOut tick(const TickIn& in) {
             build(s.list, s.page, s.level[s.page], in.view_on);  // a sub-list opened / a state changed
             int& sel2 = cur_sel();
             sel2 = s.list.n > 0 ? std::clamp(sel2, 0, s.list.n - 1) : 0;
+        } else if ((rise & (kXX | kXB)) && n > 0 && s.list.items[sel].kind == Kind::dbg_coll) {
+            // 2026-12-10 (user): on the collision rows X = skating, B = walking collision; B does not go back here
+            // (Debug's collision rows are on level 0 anyway); B goes back on every other row
+            coll_switch(s.list.items[sel].arg, (rise & kXX) != 0);
+            build(s.list, s.page, s.level[s.page], in.view_on);
         } else if ((rise & kXB) && s.level[s.page] > 0) {
             s.level[s.page] = 0;
             logf(VISE_LOG_INFO, "B: back to '%s'", kPageName[s.page]);
