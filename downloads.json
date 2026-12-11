@@ -48,7 +48,7 @@
       "size": 11009825,
       "sha256": "d1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf",
       "modes": ["Player"],
-      "bundle": true
+      "bundle": false
     },
     {
       "id": "numpy",
@@ -64,7 +64,7 @@
       "size": 12610885,
       "sha256": "b0544343a702fa80c95ad5d3d608ea3599dd54d4632df855e4c8d24eb6ecfa1c",
       "modes": ["Player"],
-      "bundle": true
+      "bundle": false
     },
     {
       "id": "pillow",
@@ -80,7 +80,7 @@
       "size": 6978450,
       "sha256": "0bce5c4fd0921f99d2e858dc4d4d64193407e1b99478bc5cacecba2311abde51",
       "modes": ["Player"],
-      "bundle": true
+      "bundle": false
     },
     {
       "id": "names",

@@ -85,7 +85,7 @@ install).
   `SkateVRuntime.dll`, `xex_image.exe`, `skate-xma.exe`). Pick the GTA VI folder and your Skate 3 ISO (both
   usually found for you; larp's folder is found in `%LOCALAPPDATA%\CNF-Larp-Community`), check the Downloads page,
   press **Install**. No compilers (the generators are `bin\vise-skate-gen.exe`). Python is only for converting Skate 3: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python
-  (~31 MB, bundled in the release) is unpacked into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
+  (~31 MB, downloaded on the Downloads page) is unpacked into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
   stance (Regular/Goofy) and the restart option. In a source checkout without `bin\` the wizard says the binaries
   must be built and offers the developer setup.
 - **Developer setup** (`Setup - Developer.cmd`, or the button on the first page): every path of `setup.config.ps1` with a
@@ -107,9 +107,9 @@ Listed in [`downloads.json`](downloads.json) (the wizard reads it). Bundled = th
 |---|---|---|---|---|
 | [skate-3-rust-engine](https://github.com/SK8-ENGINE/skate-3-rust-engine) @ [`cb79689`](https://github.com/SK8-ENGINE/skate-3-rust-engine/tree/cb7968930f14dad38457e98720d1a274e469eec2) (source zip) | its `tools/asset_pipeline` converts your Skate 3 disc (Skate 3 data) | asset_pipeline + HUD modules Apache-2.0 by grant; the rest none (run in place only) | Player, Dev | no: most of it has no licence |
 | [SK8V](https://github.com/becaring/SK8V) @ [`6a1a6e2`](https://github.com/becaring/SK8V/tree/6a1a6e2e369d1bc11382636400ed2b9d99a58142) (source zip, `rust/skate-xma` used) | builds the `skate-xma` audio decoder (releases ship it prebuilt) | LGPL-2.1-or-later | Dev | no (source; the built `skate-xma.exe` is) |
-| [Python 3.13.15 embeddable](https://www.python.org/downloads/release/python-31315/) | runs the generators and the conversion when no Python 3.12+ with numpy + Pillow is found | PSF-2.0 | Player | yes |
-| [numpy 2.2.6](https://pypi.org/project/numpy/2.2.6/) wheel | the conversion tools (with the portable Python) | BSD-3-Clause + bundled-library notices | Player | yes |
-| [Pillow 11.3.0](https://pypi.org/project/pillow/11.3.0/) wheel | the conversion tools (with the portable Python) | MIT-CMU (HPND) | Player | yes |
+| [Python 3.13.15 embeddable](https://www.python.org/downloads/release/python-31315/) | runs the generators and the conversion when no Python 3.12+ with numpy + Pillow is found | PSF-2.0 | Player | no |
+| [numpy 2.2.6](https://pypi.org/project/numpy/2.2.6/) wheel | the conversion tools (with the portable Python) | BSD-3-Clause + bundled-library notices | Player | no |
+| [Pillow 11.3.0](https://pypi.org/project/pillow/11.3.0/) wheel | the conversion tools (with the portable Python) | MIT-CMU (HPND) | Player | no |
 | [ViceViewerVI](https://github.com/rpfexplorer/ViceViewerVI) name list @ [`17fe800`](https://github.com/rpfexplorer/ViceViewerVI/tree/17fe80068866f52c231811d343f04b64ed1c5d6b) (`names.txt.gz`) | the archive file names setup's `names` step builds vicerpf's list from (once, into `generated\work\names.txt`) | MIT | Player, Dev | no |
 | [vicerpf-core](https://github.com/0x000NULL/vicerpf) @ `582b5ab`, crates.io crates, Rust 1.98.1 (rustup) | the developer build; fetched by cargo / rustup, not staged (shown for information) | MIT / per crate / MIT + Apache-2.0 | Dev | n/a |
 
@@ -128,7 +128,7 @@ no game-derived data (since 2026-12-09 it reads the card thumbnails, ramp models
 files the player's own setup generates, see below); the script checks that positively (no source includes a generated
 header; the built `.asi` holds no PNG and none of the ramp / rail archetype names) and puts nothing from `generated\`
 into the zip. It ships `bin\skate_rail_census.exe` (our tool, no game data) so the player setup can build the park
-rails without Rust, and the bundled downloads (fetch them first: the wizard's Downloads page in Player mode, or
+rails without Rust, and the bundled downloads, if any (none since 0.11.0; fetch them first: the wizard's Downloads page in Player mode, or
 `setup.ps1 -Mode Player -Fetch`; packaging fails when one is missing or its hash differs).
 
 ## Setup (manual)

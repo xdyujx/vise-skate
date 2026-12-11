@@ -17,8 +17,8 @@
 #                       bin\vise-skate-gen.exe)
 #   LICENSE, NOTICE, runtime\LICENSE, runtime\NOTICE
 #   licenses\skate-xma\  the LGPL text + SOURCE.txt (where its source is: repo url @ commit)
-#   downloads.json + downloads\: the redistributable downloads ("bundle": true: the embeddable Python, the numpy and
-#                       Pillow wheels), taken verified from this checkout's downloads\ (the wizard's Downloads page
+#   downloads.json + downloads\: the redistributable downloads ("bundle": true; none since 0.11.0: the embeddable
+#                       Python and its wheels are fetched by the player), taken verified from this checkout's downloads\ (the wizard's Downloads page
 #                       fetches them); each with licenses\<id>\: its licence files from inside the archive + SOURCE.txt
 #                       (url, version, SHA-256). The donor engine (no licence for most of it) and SK8V's source are
 #                       never bundled: the player's Downloads page offers the donor.
@@ -213,6 +213,14 @@ $bad = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
     $_.Extension -in '.zdr', '.zft', '.ydr', '.rpf', '.zbn', '.skwc', '.svwc', '.glb', '.xex', '.iso', '.bin' -or
     $_.Name -like '*_data.hpp' -or $_.Name -in 'board_models.json', 'ramp_models.json', 'park_assets.json' -or $_.Extension -eq '.png' })
 if ($bad) { Stop-Package "game-derived files in the package: $($bad.FullName -join ', ')" }
+# 2026-12-10: no file may carry this machine's home folder (Rust panic paths did: build with
+# RUSTFLAGS=--remap-path-prefix=<home>=~). Checked as ASCII and UTF-16.
+$homeDir = [Environment]::GetFolderPath('UserProfile')
+$leak = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
+    $b = [IO.File]::ReadAllBytes($_.FullName)
+    [Text.Encoding]::ASCII.GetString($b).Contains($homeDir) -or [Text.Encoding]::Unicode.GetString($b).Contains($homeDir)
+})
+if ($leak) { Stop-Package "files carry the home folder ${homeDir} (rebuild Rust with RUSTFLAGS=--remap-path-prefix=${homeDir}=~): $($leak.Name -join ', ')" }
 
 $zip = "$root.zip"
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
