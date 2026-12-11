@@ -1,8 +1,9 @@
 # Install vise-skate into your VISE folder: the folder holding vise_core.dll (VISE must already be installed there),
 # as chosen in the setup wizard (VisePath in setup.config.ps1). It works for any runtime that loads VISE.
-#   .\install.ps1                 copy every built / generated file newer than the installed copy
-#   .\install.ps1 -All            copy even files that are not newer, and reset the ini to the repo's (new keys and
-#                                 defaults; your old ini goes to the backup and the changed keys are listed)
+#   .\install.ps1                 copy every built / generated file whose content (SHA-256) differs from the installed
+#                                 copy; an identical file is skipped whatever its file time
+#   .\install.ps1 -All            same, and reset the ini to the repo's (new keys and defaults; your old ini goes to
+#                                 the backup and the changed keys are listed)
 #   .\install.ps1 -VisePath <dir> install into this VISE folder for this run (instead of the configured one)
 #   .\install.ps1 -WhatIf         print what would be copied (source -> target) and change nothing (also while the
 #                                 game runs)
@@ -97,14 +98,24 @@ if (-not (Test-Path $iniDst) -or [IO.File]::ReadAllText($iniDst) -ne $text) {
         if ($changed) { Write-Host "vise-skate.ini keys that change ($($changed.Count)):`n  $($changed -join "`n  ")" }
     }
 }
+# 2026-12-11: "changed" = different content (SHA-256), never file time: a rebuild with the same bytes has a newer
+# time and used to block an install into the running game. An identical file is never copied (-All included).
+$same = @()
+if ((Test-Path $iniDst) -and -not $todo) { $same += $iniDst }
 foreach ($entry in $entries) {
     $src, $sub = $entry -split '\|', 2
     if (-not (Test-Path $src)) { Write-Host "skip (not built)  $src"; continue }
     $dst = Join-Path (Join-Path $bin $sub) (Split-Path $src -Leaf)
-    if ((Test-Path $dst) -and -not $All -and (Get-Item $src).LastWriteTime -le (Get-Item $dst).LastWriteTime) { continue }
+    if ((Test-Path $dst) -and (Get-Item $src).Length -eq (Get-Item $dst).Length -and
+        (Get-FileHash $src -Algorithm SHA256).Hash -eq (Get-FileHash $dst -Algorithm SHA256).Hash) { $same += $dst; continue }
     $todo += [pscustomobject]@{ Src = $src; Dst = $dst }
 }
-if (-not $todo) { Write-Host "Nothing newer to install into $bin."; return }
+$sameShown = @($same | Where-Object { $_ -notmatch '\\plugins\\skate\\(worldcache|rails\\prebake|cache\\bounds)\\' })
+if ($WhatIf) {
+    $sameShown | ForEach-Object { Write-Host "  identical, skipped  $_" }
+    if ($same.Count -gt $sameShown.Count) { Write-Host "  identical, skipped  + $($same.Count - $sameShown.Count) world data files" }
+}
+if (-not $todo) { Write-Host "Nothing to install into ${bin}: every file is identical."; return }
 
 $running = Test-ViseRunning $bin
 $needRestart = @(if ($running) { $todo | Where-Object { (Split-Path $_.Dst -Leaf) -ne 'vise-skate.asi' } })
