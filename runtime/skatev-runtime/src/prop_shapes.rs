@@ -49,6 +49,30 @@ pub struct Shape {
     pub hi: [f32; 3],
     pub inst_vt: u64,
     pub stats: Stats,
+    /// The bound it was read from and its root composite's child slots (non-null, total; 0, 0 not a composite).
+    pub bound: u64,
+    pub kids: (u16, u16),
+}
+
+/// A bound's root composite child slots: (non-null, total); (0, 0) when it is not a composite.
+fn slots(m: &impl Mem, bound: u64) -> Result<(u16, u16), String> {
+    let mut h = [0u8; 0x9C];
+    if !m.read(bound, &mut h) {
+        return Err(format!("bound {bound:#x} unreadable"));
+    }
+    let n = u16::from_le_bytes([h[0x9A], h[0x9B]]);
+    let arr = u64::from_le_bytes(h[0x70..0x78].try_into().unwrap());
+    if h[0x10] != 6 || n == 0 || arr == 0 {
+        return Ok((0, 0));
+    }
+    if n > 4096 {
+        return Err(format!("{n} children"));
+    }
+    let mut a = vec![0u8; 8 * n as usize];
+    if !m.read(arr, &mut a) {
+        return Err(format!("child array {arr:#x} unreadable"));
+    }
+    Ok((a.chunks(8).filter(|c| c.iter().any(|&x| x != 0)).count() as u16, n))
 }
 
 fn q(m: &impl Mem, a: u64) -> Result<u64, String> {
@@ -117,9 +141,10 @@ pub fn entity_shape(m: &impl Mem, image: u64, entity: u64, pos: [f32; 3]) -> Res
     }
     let mut h = [0u8; 0x11];
     let root_type = if m.read(bound, &mut h) { h[0x10] } else { 0xFF };
+    let kids = slots(m, bound)?;
     let tris: Vec<Tri3> = tris.iter().map(|t| t.map(|v| v.map(|c| c as f32))).collect();
     let (lo, hi) = bbox(&tris);
-    Ok(Shape { tris, root_type, lo, hi, inst_vt: inst_vt - image, stats: st })
+    Ok(Shape { tris, root_type, lo, hi, inst_vt: inst_vt - image, stats: st, bound, kids })
 }
 
 /// Shadow verdict of one model.
@@ -168,10 +193,20 @@ struct Noted {
     shape: Option<Arc<Shape>>,
 }
 
+/// One object whose composite child count differs from its model's shape: (its bound, non-null children, key; 0 = read failed).
+struct Inst {
+    bound: u64,
+    k: u16,
+    key: u32,
+}
+
 #[derive(Default)]
 struct Glue {
     models: HashMap<u32, Noted>,
     fresh: Vec<(u32, Result<Arc<Shape>, String>)>,
+    insts: HashMap<(u64, u32), Inst>,
+    /// (instance key, model, shape) read since the last `take_instances`.
+    fresh_inst: Vec<(u32, u32, Arc<Shape>)>,
 }
 
 fn glue() -> &'static Mutex<Glue> {
@@ -226,6 +261,54 @@ fn status(tris: Option<usize>, tries: u8, on: bool) -> u32 {
 /// Models settled since the last call (shape read, or given up), for the worker.
 pub fn take_fresh() -> Vec<(u32, Result<Arc<Shape>, String>)> {
     std::mem::take(&mut glue().lock().unwrap().fresh)
+}
+
+/// 2026-12-11 (user: half-broken bridge gate arm still collides where its broken piece was): per-object check of a
+/// model whose memory shape is settled. A fragment whose piece broke off is expected to hold its own composite with
+/// that child's slot nulled (RAGE fragment cache [inferred]; the barrier arms' memory composite already carried the
+/// instance's own pose [log 2026-12-11]). When the object's non-null child count differs from the model shape's, its
+/// own shape is read (null children are skipped by the decode) and gets a key of its own.
+/// Returns (key, parts): key 0 = use the model's shape; parts = broken (model's non-null - this object's, 0 if more)
+/// | model's non-null << 16 | 0x8000_0000 when the object's bound is not the model shape's (probe).
+pub fn instance(model: u32, entity: u64, pos: [f32; 3]) -> (u32, u32) {
+    if mode() == "off" {
+        return (0, 0);
+    }
+    let Some(img) = image() else { return (0, 0) };
+    instance_in(&mut glue().lock().unwrap(), &crate::static_bounds::Live, img, model, entity, pos)
+}
+
+fn instance_in(g: &mut Glue, m: &impl Mem, img: u64, model: u32, entity: u64, pos: [f32; 3]) -> (u32, u32) {
+    let Some(base) = g.models.get(&model).and_then(|n| n.shape.clone()) else { return (0, 0) };
+    if base.kids.1 < 2 || entity == 0 {
+        return (0, 0); // not a multi-part composite: nothing can break off
+    }
+    let Ok(bound) = q(m, entity + 0x38).and_then(|i| q(m, i + 8)).and_then(|a| q(m, a + 0x20)) else { return (0, 0) };
+    let Ok((k, n)) = slots(m, bound) else { return (0, 0) };
+    let parts = base.kids.0.saturating_sub(k) as u32 | (base.kids.0 as u32) << 16 | if bound != base.bound { 0x8000_0000 } else { 0 };
+    if k == base.kids.0 || n == 0 {
+        g.insts.remove(&(entity, model));
+        return (0, parts);
+    }
+    if let Some(i) = g.insts.get(&(entity, model)).filter(|i| i.bound == bound && i.k == k) {
+        return (i.key, parts);
+    }
+    let h = (entity ^ (entity >> 29) ^ (k as u64) << 48 ^ model as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let key = match entity_shape(m, img, entity, pos) {
+        Ok(s) => {
+            let key = ((h >> 32) as u32 | 1).max(3); // never 0 (no key) or a status value
+            g.fresh_inst.push((key, model, Arc::new(s)));
+            key
+        }
+        Err(_) => 0, // model shape stays until this object's bound or child count changes
+    };
+    g.insts.insert((entity, model), Inst { bound, k, key });
+    (key, parts)
+}
+
+/// Per-object shapes read since the last call: (key, model, shape), for the worker.
+pub fn take_instances() -> Vec<(u32, u32, Arc<Shape>)> {
+    std::mem::take(&mut glue().lock().unwrap().fresh_inst)
 }
 
 #[cfg(test)]
@@ -315,6 +398,28 @@ mod tests {
         b[0x510] = 7; // an undecoded type fails the shape instead of leaving a hole
         put(&mut b, 0x500, &(IMG + 0x667_C280).to_le_bytes());
         assert!(entity_shape(&FileMem { base: BASE, bytes: b }, IMG, BASE, [10.0, 20.0, 3.0]).is_err());
+    }
+
+    #[test]
+    fn a_broken_instance_gets_its_own_shape_without_the_broken_child() {
+        let img = IMG;
+        let mut g = Glue::default();
+        let intact = FileMem { base: BASE, bytes: world() };
+        let s = entity_shape(&intact, img, BASE, [10.0, 20.0, 3.0]).unwrap();
+        assert_eq!(s.kids, (2, 2));
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)) });
+        assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0]), (0, 2 << 16));
+        let mut b = world();
+        put(&mut b, 0x608, &0u64.to_le_bytes()); // the type 13 child broke off
+        let broken = FileMem { base: BASE, bytes: b };
+        let (key, parts) = instance_in(&mut g, &broken, img, 7, BASE, [10.0, 20.0, 3.0]);
+        assert!(key > 2 && key != 7);
+        assert_eq!(parts, 1 | 2 << 16);
+        let (k2, m2, sh) = g.fresh_inst.pop().unwrap();
+        assert_eq!((k2, m2, sh.tris.len(), sh.hi[0]), (key, 7, 12, 1.0)); // only the box child's 12 triangles
+        assert_eq!(instance_in(&mut g, &broken, img, 7, BASE, [10.0, 20.0, 3.0]).0, key); // cached, not re-read
+        assert!(g.fresh_inst.is_empty());
+        assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0]).0, 0);
     }
 
     #[test]

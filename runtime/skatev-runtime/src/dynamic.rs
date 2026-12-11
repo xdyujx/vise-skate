@@ -280,6 +280,15 @@ impl Templates {
             for (model, r) in crate::prop_shapes::take_fresh() {
                 self.live_prop(model, r, mode == "on", &mut messages);
             }
+            // 2026-12-11 (user): a damaged fragment object's own shape (broken pieces left out), the model's material.
+            // shortcut: keys of objects gone or repaired stay installed (a few KB each); evict if that ever grows.
+            for (key, model, s) in crate::prop_shapes::take_instances() {
+                let material = self.models.get(&model).and_then(|o| o.as_ref()).and_then(|v| v.first()).map_or(0, |(t, _)| t.material);
+                let tris = s.tris.iter().map(|&v| svwc::Tri { v, material }).collect();
+                self.misses.remove(&key);
+                let source = format!("bound triangles of one damaged object of model {model:08x} from GTA memory ({} of {} children)", s.kids.0, s.kids.1);
+                self.install(key, tris, &source, &mut messages);
+            }
             if !self.live.compared.is_empty() && self.live.summary_at.is_none_or(|t| t.elapsed() >= SUMMARY) {
                 self.live.summary_at = Some(std::time::Instant::now());
                 let [a, b, c, d] = self.live.tally;

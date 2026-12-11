@@ -1844,6 +1844,23 @@ pub unsafe extern "C" fn sv_note_prop_entity(rt: *mut c_void, model_hash: u32, e
     })
 }
 
+/// 2026-12-11 (optional export): one object of a model whose memory shape is in use. Returns 0 (send the model key)
+/// or a key of the object's own shape (a fragment with pieces broken off); `parts` (may be null) gets broken |
+/// model's children << 16 | 0x80000000 when the object has its own bound (`prop_shapes::instance`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_note_prop_instance(rt: *mut c_void, model_hash: u32, entity: u64, x: f32, y: f32, z: f32, parts: *mut u32) -> u32 {
+    guard(0, || {
+        if unsafe { runtime(rt) }.is_none() {
+            return 0;
+        }
+        let (key, p) = prop_shapes::instance(model_hash, entity, [x, y, z]);
+        if !parts.is_null() {
+            unsafe { *parts = p };
+        }
+        key
+    })
+}
+
 /// What Skate's audio engine is playing (sound classes with level and share
 /// of time, stream levels): UTF-8 lines, NUL-terminated within `capacity`.
 /// Returns the bytes written without the NUL (0: nothing to show).

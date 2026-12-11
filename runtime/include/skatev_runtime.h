@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: sv_set_host_world (host-world triangles, ABI stays 8), sv_add_velocity (velocity boost), sv_get_collision_shapes (debug view) and sv_set_world_collision (diagnostics). Apache-2.0, LICENSE / NOTICE.
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: SvNotePropEntityFn (optional export sv_note_prop_entity, live prop shapes).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: SvNotePropEntityFn (optional export sv_note_prop_entity, live prop shapes); SvNotePropInstanceFn (sv_note_prop_instance, damaged fragments).
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -701,6 +701,11 @@ using SvSetDynamicBodiesFn = std::uint32_t(__cdecl*)(void*, const SvDynamicBody*
 // 0x80000000 | triangles: live_prop_shapes=on uses the memory shape (send the body with its model key).
 using SvNotePropEntityFn = std::uint32_t(__cdecl*)(void*, std::uint32_t model_hash, std::uint64_t entity, float x,
                                                    float y, float z);
+// 2026-12-11 (optional export sv_note_prop_instance): one object of a model whose memory shape is in use. Returns 0
+// (send the model key) or the key of the object's own shape (a fragment with pieces broken off). parts (may be null):
+// broken | model's children << 16 | 0x80000000 when the object holds its own bound.
+using SvNotePropInstanceFn = std::uint32_t(__cdecl*)(void*, std::uint32_t model_hash, std::uint64_t entity, float x,
+                                                     float y, float z, std::uint32_t* parts);
 
 // Contact exchange: impulse the board/skater applied to a host entity in one
 // Skate solve. GTA world space, newton-seconds. mass_kg is the mass the solve

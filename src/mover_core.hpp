@@ -180,6 +180,29 @@ inline Pose hinge_pose(const Pose& ent, const float rot[3]) {
     return p;
 }
 
+// The tip for the read-back: the farthest bone from the hinge origin whose position is sane (min_m..max_m away).
+// Game 2026-12-11: unused slots past the leaf's 6 bones answered with far-off positions, so "farthest" alone picked
+// bone 6 and logged 6..1050 m drift; the real tip is bone 4, ~22 m out. Returns -1 if none.
+inline int pick_tip(const BoneRead* b, int n, const float o[3], float min_m = 5.0f, float max_m = 60.0f) {
+    int best = -1;
+    float best2 = min_m * min_m;
+    for (int i = 0; i < n; ++i) {
+        const float d[3] = {b[i].p[0] - o[0], b[i].p[1] - o[1], b[i].p[2] - o[2]};
+        const float d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (b[i].ok && d2 > best2 && d2 < max_m * max_m) best = i, best2 = d2;
+    }
+    return best;
+}
+
+// A world point in a pose's frame (unit axes; the pose's scale left out), metres.
+inline void local_of(const Pose& p, const float w[3], float out[3]) {
+    const float d[3] = {w[0] - p.o[0], w[1] - p.o[1], w[2] - p.o[2]};
+    for (int i = 0; i < 3; ++i) {
+        const float l = std::sqrt(p.ax[i][0] * p.ax[i][0] + p.ax[i][1] * p.ax[i][1] + p.ax[i][2] * p.ax[i][2]);
+        out[i] = l > 1e-7f ? (p.ax[i][0] * d[0] + p.ax[i][1] * d[1] + p.ax[i][2] * d[2]) / l : 0.0f;
+    }
+}
+
 // Next pose read for a mover: fast while it moved in the last idle_ms, else the slow (prop scan) cadence.
 inline unsigned long long next_read(unsigned long long now, unsigned long long moved_at, int fast_ms, int idle_ms,
                                     int slow_ms) {

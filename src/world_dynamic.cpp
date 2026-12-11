@@ -204,6 +204,8 @@ struct Track {
     int8_t hinge = -1, tip = -1;
     ULONGLONG next_bone_scan = 0;
     float hinge_deg = 0, tip_local[3] = {}, tip_drift = 0;
+    // 2026-12-11 (user): own shape key of a damaged fragment (0: the model's), last logged parts word
+    uint32_t inst_key = 0, inst_parts = 0;
 };
 
 struct Dims {
@@ -250,6 +252,7 @@ struct State {
     HMODULE bound = nullptr;
     SetBodiesFn set_bodies = nullptr;
     SvNotePropEntityFn note_prop = nullptr;  // 2026-12-11 live prop shapes (null: mode off or an older runtime)
+    SvNotePropInstanceFn note_inst = nullptr;  // 2026-12-11 damaged fragments' own shapes (null: older runtime)
     bool props_shadow = false;               // 2026-12-11: live_prop_shapes=shadow (unlisted-mover log)
     bool props_off = false;                  // 2026-12-11: ResolveEntity failed its checks / faulted, or runtime off
     int notes_left = 0;                      // 2026-12-11: notes per object scan
@@ -474,7 +477,9 @@ void bind(HMODULE mod) {
         const bool want = GetEnvironmentVariableW(L"SKATEV_LIVE_PROP_SHAPES", m, 8) > 0;
         s.props_shadow = want && !wcscmp(m, L"shadow");
         s.note_prop = mod && want ? reinterpret_cast<SvNotePropEntityFn>(GetProcAddress(mod, "sv_note_prop_entity")) : nullptr;
-        if (mod && want) DLOGI("live prop shapes (%ls): sv_note_prop_entity %s", m, s.note_prop ? "yes" : "NO (file shapes only)");
+        s.note_inst = mod && want ? reinterpret_cast<SvNotePropInstanceFn>(GetProcAddress(mod, "sv_note_prop_instance")) : nullptr;
+        if (mod && want) DLOGI("live prop shapes (%ls): sv_note_prop_entity %s, sv_note_prop_instance %s", m,
+                               s.note_prop ? "yes" : "NO (file shapes only)", s.note_inst ? "yes" : "NO");
     }
     if (mod)
         DLOGI("runtime exports: sv_set_dynamic_bodies %s, sv_get_dynamic_hits %s, sv_get_dynamic_impulses %s, "
@@ -607,12 +612,7 @@ void mover_hinge(Track& t, float r[3], float f[3], float u[3]) {
         const int h = mover::pick_hinge(b, 8, ent, &ang);
         if (h < 0) return;
         t.hinge = static_cast<int8_t>(h), hb = b[h], found = true;
-        float far2 = 25.0f;  // tip: the farthest bone over 5 m from the origin
-        for (int i = 0; i < 8; ++i) {
-            const float d[3] = {b[i].p[0] - ent.o[0], b[i].p[1] - ent.o[1], b[i].p[2] - ent.o[2]};
-            const float d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            if (b[i].ok && d2 > far2) far2 = d2, t.tip = static_cast<int8_t>(i);
-        }
+        t.tip = static_cast<int8_t>(mover::pick_tip(b, 8, hb.p));  // farthest sane bone (bone 4 on the drawbridge)
     } else {
         hb = read_bone(t, t.hinge);
         if (!hb.ok) return;  // the entity pose this read
@@ -623,20 +623,16 @@ void mover_hinge(Track& t, float r[3], float f[3], float u[3]) {
     t.hinge_deg = ang * 57.29578f;
     if (t.tip >= 0) {  // read-back: the tip bone should stay put in the hinge frame (else the euler order is wrong)
         const mover::BoneRead tb = read_bone(t, t.tip, false);
-        float un[3][3];
-        mover::unit_axes(p, un);
-        const float d[3] = {tb.p[0] - p.o[0], tb.p[1] - p.o[1], tb.p[2] - p.o[2]};
+        float l[3];
+        mover::local_of(p, tb.p, l);  // in the hinge frame: stays put while the leaf turns if the pose is right
         if (found && !tb.ok) {
             t.tip = -1;
         } else if (found) {
-            for (int i = 0; i < 3; ++i) t.tip_local[i] = un[i][0] * d[0] + un[i][1] * d[1] + un[i][2] * d[2];
+            for (int i = 0; i < 3; ++i) t.tip_local[i] = l[i];
         } else if (tb.ok) {
-            float e2 = 0;
-            for (int k = 0; k < 3; ++k) {
-                const float e = un[0][k] * t.tip_local[0] + un[1][k] * t.tip_local[1] + un[2][k] * t.tip_local[2] - d[k];
-                e2 += e * e;
-            }
-            t.tip_drift = std::sqrt(e2);
+            t.tip_drift = std::sqrt((l[0] - t.tip_local[0]) * (l[0] - t.tip_local[0]) +
+                                    (l[1] - t.tip_local[1]) * (l[1] - t.tip_local[1]) +
+                                    (l[2] - t.tip_local[2]) * (l[2] - t.tip_local[2]));
         }
     }
     if (found)
@@ -1223,6 +1219,34 @@ int mem_tris(uint64_t model) {
     return it != S().mem.end() && it->second > 0 ? it->second : 0;
 }
 
+// 2026-12-11 (user: a half-broken bridge gate arm still collided where its broken piece was): each scan, every object
+// of a model whose memory shape is in use asks the runtime whether its own composite lost children (a fragment piece
+// broke off); if so the body is sent with the object's own shape key (send loop). Logged when that state changes.
+void note_instance(void* rt, Track& t, const ebounds::Obj& o) {
+    State& s = S();
+    if (!s.note_inst || s.props_off || !rt || mem_tris(o.model) <= 0) return;
+    const uintptr_t fn = resolve_fn();
+    const uintptr_t e = fn ? seh_resolve(fn, o.h.lo, o.h.hi) : 0;
+    if (e == UINTPTR_MAX) {
+        s.props_off = true;
+        DLOGW("live prop shapes: ResolveEntity FAULTED: off for this session (file shapes)");
+        return;
+    }
+    if (!e) return;
+    uint32_t parts = 0;
+    const uint32_t key = s.note_inst(rt, static_cast<uint32_t>(o.model), e, o.pos.x, o.pos.y, o.pos.z, &parts);
+    const bool interesting = (parts & 0x8000FFFFu) != 0 || key != 0;
+    if (key != t.inst_key || (parts != t.inst_parts && (interesting || t.inst_parts & 0x8000FFFFu))) {
+        char src[64];
+        if (key) std::snprintf(src, sizeof src, "this object's own memory shape (key %08X)", key);
+        DLOGI("fragment %s #%u at (%.2f, %.2f, %.2f): %u of %u parts broken%s -> collision from %s", ebounds::name_of(t.model),
+              t.id, o.pos.x, o.pos.y, o.pos.z, parts & 0xFFFFu, (parts >> 16) & 0x7FFFu,
+              parts & 0x80000000u ? " (own bound)" : "", key ? src : "the model's shape");
+    }
+    t.inst_key = key;
+    t.inst_parts = parts;
+}
+
 // 2026-12-11 (user, live_prop_shapes=shadow only, log only): a tracked object outside dyn_mover_patterns whose
 // position changed between two scans of the same handle (> 5 cm), not knocked by the skater, logged once per model
 // (name, where, how far / fast) and once more if it comes back to where it stood: candidates for dyn_mover_patterns
@@ -1296,6 +1320,7 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
         }
         taken.push_back(t);
         note_prop(rt, o);  // 2026-12-11 live prop shapes
+        note_instance(rt, *t, o);  // 2026-12-11 damaged fragments
     }
     // misses: a tracked prop well inside the scan radius that no scanned object matched
     for (auto it = s.tracks.begin(); it != s.tracks.end();) {
@@ -2042,6 +2067,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             } else {
                 used += n;
                 ++exact;
+                if (t->inst_key && b.model_hash) b.model_hash = t->inst_key;  // 2026-12-11: damaged fragment's own shape
             }
         }
         objs += t->kind == kKindObject;

@@ -110,6 +110,25 @@ int main() {
         CHECK(near(std::sqrt(hp.ax[0][0] * hp.ax[0][0] + hp.ax[0][1] * hp.ax[0][1] + hp.ax[0][2] * hp.ax[0][2]), 2.0f));
         CHECK(near(delta(ent, hp, 0).angle_deg, 0.341f * 57.29578f, 0.01f));
         CHECK(hp.ax[0][2] < 0);  // y > 0 rolls right down: a tip on local -x rises (bone 4 above)
+        // 2026-12-11 tip: unused slots answer far-off positions (game: bone 6 picked, 6..1050 m drift); bone 4 wins
+        b[6].ok = true, b[6].p[0] = 0, b[6].p[1] = 0, b[6].p[2] = 0;
+        b[7].ok = true, b[7].p[0] = ent.o[0] + 700.0f, b[7].p[1] = ent.o[1], b[7].p[2] = ent.o[2];
+        CHECK(pick_tip(b, 8, b[3].p) == 4);
+        b[4].ok = false;
+        CHECK(pick_tip(b, 8, b[3].p) == -1);  // bone 5 is 2.5 m out: under 5 m
+        // drift in the hinge frame: a tip carried by the leaf stays put (0 m) as the hinge turns; a loose one drifts
+        float tl[3], tw[3], l2[3];
+        const float tip[3] = {ent.o[0] - 21.0f, ent.o[1], ent.o[2] + 7.0f};
+        local_of(hp, tip, tl);
+        CHECK(near(std::sqrt(tl[0] * tl[0] + tl[1] * tl[1] + tl[2] * tl[2]), std::sqrt(21.0f * 21.0f + 49.0f), 0.01f));
+        const float hr2[3] = {0, 0.9f, yaw};
+        const Pose hp2 = hinge_pose(ent, hr2);
+        for (int k = 0; k < 3; ++k)  // the same local point carried by the raised leaf (unit axes: scale 2 divided out)
+            tw[k] = hp2.o[k] + (hp2.ax[0][k] * tl[0] + hp2.ax[1][k] * tl[1] + hp2.ax[2][k] * tl[2]) / 2.0f;
+        local_of(hp2, tw, l2);
+        CHECK(near(l2[0], tl[0], 0.01f) && near(l2[1], tl[1], 0.01f) && near(l2[2], tl[2], 0.01f));
+        local_of(hp2, tip, l2);  // the tip left where it was: the hinge-frame point moves
+        CHECK(std::fabs(l2[0] - tl[0]) + std::fabs(l2[2] - tl[2]) > 5.0f);
     }
     std::printf(g_fail ? "mover_core_test: %d FAILED\n" : "mover_core_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
