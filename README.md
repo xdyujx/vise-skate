@@ -156,7 +156,9 @@ running game (virtual pad, natives, state reads) and runs pass/fail scenarios: [
    `plugins\vise-skate.asi`, `plugins\skate\SkateVRuntime.dll`, `plugins\skate\data\*.bin` (the runtime data files),
    `mods\stream\vise_skate\*.zdr` and, after `-WorldData`, the world data. Your installed `plugins\vise-skate.ini` is
    kept: only `data_root` / `audio_cache` (from `SkateDataDir`) and the stance bit are set in it (a first install
-   copies the repo's). The script never closes or starts the game: while it runs, only a lone changed
+   copies the repo's). So new keys and changed defaults don't reach it: `.\install.ps1 -All` (or deleting
+   `plugins\vise-skate.ini`) takes the repo's ini again, with those three set; the old one goes to the backup and the
+   changed keys are listed. The script never closes or starts the game: while it runs, only a lone changed
    `vise-skate.asi` is copied (VISE hot-reloads it); anything else is refused until you close the game. Replaced files
    are backed up first.
 

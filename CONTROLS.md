@@ -320,7 +320,8 @@ There is also an older list menu: **Back** + **LB** (Board, Teleport, Ramps, Mar
 
 ## Settings (vise-skate.ini)
 
-`vise-skate.ini` sits in `<VISE folder>\plugins\` (the folder holding `vise_core.dll`). Changes take effect the next time the game starts. The ones
+`vise-skate.ini` sits in `<VISE folder>\plugins\` (the folder holding `vise_core.dll`). Changes take effect the next time the game starts. Reinstalling keeps
+your edits; to get a newer version's keys and defaults, delete it (or run `install.ps1 -All`) and install again. The ones
 worth changing:
 
 | Key | Default | What it does |

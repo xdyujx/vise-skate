@@ -21,3 +21,14 @@ function Get-SkateConfig([string]$Repo, [string]$Path = '') {
     if (-not $cfg.SkatePython) { $cfg.SkatePython = $cfg.Python }
     $cfg
 }
+
+# The game is running when the VISE folder's vise_core.dll is loaded: opening it for exclusive write then fails with a
+# sharing violation (IOException 32/33; seen with vodka 2026-12-11). Works for any runtime. Access denied (read-only
+# file, missing rights) does not mean running.
+function Test-ViseRunning([string]$Dir) {
+    try { ([IO.File]::Open((Join-Path $Dir 'vise_core.dll'), 'Open', 'ReadWrite', 'None')).Dispose(); return $false }
+    catch {
+        $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+        return ($e -is [IO.IOException]) -and (($e.HResult -band 0xFFFF) -in 32, 33)
+    }
+}

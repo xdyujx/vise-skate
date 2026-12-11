@@ -1,9 +1,11 @@
 # Install vise-skate into your VISE folder: the folder holding vise_core.dll (VISE must already be installed there),
 # as chosen in the setup wizard (VisePath in setup.config.ps1). It works for any runtime that loads VISE.
 #   .\install.ps1                 copy every built / generated file newer than the installed copy
-#   .\install.ps1 -All            copy even files that are not newer
+#   .\install.ps1 -All            copy even files that are not newer, and reset the ini to the repo's (new keys and
+#                                 defaults; your old ini goes to the backup and the changed keys are listed)
 #   .\install.ps1 -VisePath <dir> install into this VISE folder for this run (instead of the configured one)
-#   .\install.ps1 -WhatIf         print what would be copied (source -> target) and change nothing
+#   .\install.ps1 -WhatIf         print what would be copied (source -> target) and change nothing (also while the
+#                                 game runs)
 #   .\install.ps1 -Config <file>  another configuration file (default setup.config.ps1)
 #   .\install.ps1 -Stance Goofy   skate stance (default: Stance of the configuration, Regular): presentation_flags bit 3
 # The script never closes or starts the game. While the game runs (vise_core.dll in use) it installs only a lone
@@ -13,7 +15,8 @@
 #   plugins\vise-skate.asi                                 build\Release (setup.ps1 step 4)
 #   plugins\vise-skate.ini                                 your installed ini is kept: only data_root / audio_cache
 #                                                          (SkateDataDir) and the stance bit are set in it; a first
-#                                                          install copies the repo's ini
+#                                                          install, -All, or deleting the installed ini takes the
+#                                                          repo's (with those three set)
 #   plugins\skate\SkateVRuntime.dll                        runtime\target\release (setup.ps1 step 2, cargo)
 #   mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr    generated\ (vise-vfs loose file: the board model)
 #   plugins\skate\data\skate_previews.bin, ramp_models.bin, park_rails.bin   generated\data (setup.ps1 step 3; the
@@ -32,11 +35,12 @@ $gen = $C.GeneratedDir
 if (-not $bin) { throw 'No VISE folder set: choose it in the setup wizard (VisePath in setup.config.ps1) or pass -VisePath <the folder holding vise_core.dll>' }
 if (-not (Test-Path (Join-Path $bin 'vise_core.dll'))) { throw "vise_core.dll not in '$bin': that is not a VISE folder (install VISE there first, or choose the folder holding vise_core.dll)" }
 if (-not (Test-Path (Join-Path $bin 'plugins'))) { throw "'$bin' has no plugins\ folder: install VISE there first" }
+$bin = (Resolve-Path -LiteralPath $bin).Path.TrimEnd('\')
 
-# The ini: your installed one (the repo's on a first install), with data_root / audio_cache pointed at SkateDataDir
-# and the stance in presentation_flags bit 3; written to generated\ only when it changes.
+# The ini: your installed one (the repo's on a first install or with -All), with data_root / audio_cache pointed at
+# SkateDataDir and the stance in presentation_flags bit 3; written to generated\ only when it changes.
 $iniDst = "$bin\plugins\vise-skate.ini"
-$text = [IO.File]::ReadAllText($(if (Test-Path $iniDst) { $iniDst } else { "$Repo\vise-skate.ini" }))
+$text = [IO.File]::ReadAllText($(if ((Test-Path $iniDst) -and -not $All) { $iniDst } else { "$Repo\vise-skate.ini" }))
 if (-not $Stance) { $Stance = if ($C.Stance) { $C.Stance } else { 'Regular' } }
 if ($C.SkateDataDir) {
     $text = $text -replace '(?m)^data_root=.*$', "data_root=$(Join-Path $C.SkateDataDir 'assets')"
@@ -46,6 +50,7 @@ if ($text -match '(?m)^presentation_flags=(\d+)') {
     $pf = [int]$Matches[1]; $pf = if ($Stance -eq 'Goofy') { $pf -bor 8 } else { $pf -band (-bnot 8) }
     $text = $text -replace '(?m)^presentation_flags=\d+', "presentation_flags=$pf"
 }
+else { Write-Warning "no presentation_flags line in the ini: stance '$Stance' not applied (install -All to take the repo's ini)" }
 $ini = "$gen\vise-skate.ini"
 New-Item -ItemType Directory -Force $gen | Out-Null
 if (-not (Test-Path $ini) -or [IO.File]::ReadAllText($ini) -ne $text) { [IO.File]::WriteAllText($ini, $text) }
@@ -81,7 +86,17 @@ foreach ($t in $trees) {
 
 # What would be installed. The ini goes in when its text differs from the installed one (not by file time).
 $todo = @()
-if (-not (Test-Path $iniDst) -or [IO.File]::ReadAllText($iniDst) -ne $text) { $todo += [pscustomobject]@{ Src = $ini; Dst = $iniDst } }
+if (-not (Test-Path $iniDst) -or [IO.File]::ReadAllText($iniDst) -ne $text) {
+    $todo += [pscustomobject]@{ Src = $ini; Dst = $iniDst }
+    if (Test-Path $iniDst) {
+        # key=value lines (the last one wins, as in the plugin); a changed, new or removed key is listed
+        function Get-IniKeys([string]$t) { $h = @{}; foreach ($m in [regex]::Matches($t, '(?m)^(\w+)=(.*?)\r?$')) { $h[$m.Groups[1].Value] = $m.Groups[2].Value }; $h }
+        $old = Get-IniKeys ([IO.File]::ReadAllText($iniDst)); $new = Get-IniKeys $text
+        $changed = @(@($old.Keys) + @($new.Keys) | Sort-Object -Unique | Where-Object { $old[$_] -cne $new[$_] } |
+            ForEach-Object { "$_ = $(if ($old.ContainsKey($_)) { $old[$_] } else { '(new)' }) -> $(if ($new.ContainsKey($_)) { $new[$_] } else { '(removed)' })" })
+        if ($changed) { Write-Host "vise-skate.ini keys that change ($($changed.Count)):`n  $($changed -join "`n  ")" }
+    }
+}
 foreach ($entry in $entries) {
     $src, $sub = $entry -split '\|', 2
     if (-not (Test-Path $src)) { Write-Host "skip (not built)  $src"; continue }
@@ -91,22 +106,18 @@ foreach ($entry in $entries) {
 }
 if (-not $todo) { Write-Host "Nothing newer to install into $bin."; return }
 
-# A running game keeps vise_core.dll loaded, so it cannot be opened for writing (works for any runtime).
-$running = $false
-try { ([IO.File]::Open("$bin\vise_core.dll", 'Open', 'ReadWrite', 'None')).Dispose() } catch { $running = $true }
-if ($running) {
-    $needRestart = @($todo | Where-Object { (Split-Path $_.Dst -Leaf) -ne 'vise-skate.asi' })
-    if ($needRestart) {
-        throw "The game is running (vise_core.dll in $bin is in use). These files are only read at game start, so nothing was installed:`n  $(($needRestart.Dst | Select-Object -First 12) -join "`n  ")`nClose the game, then run the install again."
-    }
-    Write-Host 'The game is running: installing the plugin alone (VISE hot-reloads it when enable_plugin_watch = true in vise.ini).'
-}
-
+$running = Test-ViseRunning $bin
+$needRestart = @(if ($running) { $todo | Where-Object { (Split-Path $_.Dst -Leaf) -ne 'vise-skate.asi' } })
 if ($WhatIf) {
     Write-Host "Would install into ${bin}:"
     $todo | ForEach-Object { Write-Host "  $($_.Src) -> $($_.Dst)" }
+    if ($needRestart) { Write-Host "The game is running: a real install would refuse ($($needRestart.Count) file(s) are only read at game start)." }
     return
 }
+if ($needRestart) {
+    throw "The game is running (vise_core.dll in $bin is in use). These files are only read at game start, so nothing was installed:`n  $(($needRestart.Dst | Select-Object -First 12) -join "`n  ")`nClose the game, then run the install again."
+}
+if ($running) { Write-Host 'The game is running: installing the plugin alone (VISE hot-reloads it when enable_plugin_watch = true in vise.ini).' }
 
 # Keep the last session's logs: a game start rewrites vise.log and the skate runtime logs.
 $logs = @("$bin\vise.log", "$bin\plugins\skate\skatev-runtime.log", "$bin\plugins\skate\SkateVRuntime-crash.log") | Where-Object { Test-Path $_ }
