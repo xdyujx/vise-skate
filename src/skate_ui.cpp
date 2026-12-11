@@ -50,6 +50,15 @@ constexpr uint64_t SET_ENTITY_HEADING = 0xBA3B9AE430D463F9ull;      // h, f32 ra
 constexpr uint64_t GET_ENTITY_HEADING = 0x91D0AAF83DCF226Aull;      // h -> f32 radians
 constexpr uint64_t FREEZE_ENTITY_POSITION = 0x294E68AB82610485ull;  // h, b ->
 constexpr uint64_t IS_ENTITY_FROZEN = 0xA848BFF0F7C2B682ull;        // h -> b
+// 2026-12-11 teleport preload: VISE Menu's (plugins/vise-menu/src/natives.hpp, v0.4.0)
+constexpr uint64_t SET_FOCUS_POS_AND_VEL = 0x99BABF1DDA091077ull;   // v3, v3 ->
+constexpr uint64_t CLEAR_FOCUS = 0x1B6C104179335083ull;             // ->
+constexpr uint64_t REQUEST_COLLISION_AT_COORD = 0x9D5FCC36F5C8DF0Eull;  // v3 ->
+constexpr uint64_t HAS_COLLISION_LOADED_AT_POS = 0xEC63BA54940423B9ull; // v3 -> b
+constexpr uint64_t LOAD_SCENE_START_SPHERE = 0x40D0E830AEC0755Aull; // v3, f32, i32 -> b
+constexpr uint64_t LOAD_SCENE_STOP = 0x63C1863CA574FEE6ull;         // -> (never NEW_LOAD_SCENE_STOP)
+constexpr uint64_t IS_LOAD_SCENE_ACTIVE = 0x3888A0D530BA20AFull;    // -> b
+constexpr uint64_t IS_LOAD_SCENE_LOADED = 0xA3F8F868F6F608E4ull;    // -> b
 
 constexpr uint32_t kHudHintType = 7;
 
@@ -143,13 +152,17 @@ struct State {
     float park[3] = {-977.0f, 136.0f, 2.8f};
     float park_heading_deg = 0.0f;
     float tg[3] = {0, 0, 0}, tg_h = 0;  // 2026-12-10: this teleport's target (the park or a saved spot)
-    int park_wait_ms = 5000;
+    int park_wait_ms = 10000;  // 2026-12-11: VISE Menu's teleport timeout
     bool place_b[3] = {false, true, true};
-    enum class Park { idle, probing, readback } pk = Park::idle;
+    // 2026-12-11 teleport preload (VISE Menu's begin_ground_sweep_teleport / advance_teleport): loading = frozen in
+    // place while focus + collision + load scene stream the target; settle = placed, 150 ms before the release
+    enum class Park { idle, loading, settle } pk = Park::idle;
     vise::NativeHandle pk_ped{};
     bool pk_was_frozen = false;
+    bool pk_scene = false, pk_scene_ready = false;
+    int pk_ready_samples = 0;
     float pk_origin = 1.0f;
-    ULONGLONG pk_t0 = 0, pk_deadline = 0;
+    ULONGLONG pk_t0 = 0, pk_deadline = 0, pk_placed_at = 0;
     uint32_t pk_probes = 0;
     float pk_ground = NAN;
 };
@@ -240,6 +253,28 @@ bool is_frozen(const vise::NativeHandle& h) {
     vise::NativeCall c;
     c.push_handle(h);
     return call(IS_ENTITY_FROZEN, c) == VISE_OK && c.return_bool(0);
+}
+bool nat_b(uint64_t h) {  // no-argument native -> b
+    vise::NativeCall c;
+    return call(h, c) == VISE_OK && c.return_bool(0);
+}
+bool nat_v3(uint64_t h, float x, float y, float z) {  // (v3) -> b or void
+    vise::NativeCall c;
+    c.push_vec3({x, y, z});
+    return call(h, c) == VISE_OK && c.return_bool(0);
+}
+bool scene_start(const vise::Vec3& at) {
+    vise::NativeCall c;
+    c.push_vec3(at);
+    c.push_f32(60.0f);
+    c.push_i32(0);
+    return call(LOAD_SCENE_START_SPHERE, c) == VISE_OK && c.return_bool(0);
+}
+void set_focus(const vise::Vec3& at) {
+    vise::NativeCall c;
+    c.push_vec3(at);
+    c.push_vec3({0.0f, 0.0f, 0.0f});
+    call(SET_FOCUS_POS_AND_VEL, c);
 }
 bool just_pressed(uint32_t action) {
     vise::NativeCall c;
@@ -471,7 +506,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
                   s.park[1], s.park[2]);
     }
     s.park_heading_deg = static_cast<float>(num(ini_str(ini, L"park_heading", L"0"), 0));
-    s.park_wait_ms = static_cast<int>(std::clamp(num(ini_str(ini, L"park_wait_ms", L"5000"), 5000), 500.0, 30000.0));
+    s.park_wait_ms = static_cast<int>(std::clamp(num(ini_str(ini, L"park_wait_ms", L"10000"), 10000), 500.0, 30000.0));
     {
         const std::string v = ini_str(ini, L"place_bools", L"0,1,1");
         int i = 0;
@@ -826,22 +861,43 @@ void park_begin(const vise::NativeHandle& ped, float origin_guess, const float* 
     // 2026-12-11 stuck on foot: the skate release runs in this same tick and may still read frozen; adopting it latched
     // the player frozen for good. Only the park editor freezes the player on purpose.
     s.pk_was_frozen = is_frozen(ped) && forge::active();
-    freeze(ped, true);  // no fall while the park's collision streams in
-    set_coords(ped, s.tg[0], s.tg[1], s.tg[2] + 1.0f);
-    set_heading(ped, s.tg_h * 0.0174532925f);
-    const vise::Vec3 rb = coords(ped);
-    logf("park", VISE_LOG_INFO, "SET_ENTITY_COORDS_NO_OFFSET(%.1f, %.1f, %.2f) + heading %.1f deg, frozen (was %d): "
-                                "readback (%.2f, %.2f, %.2f) heading %.1f deg frozen %d; probing the ground (from z + 50 m)",
-         s.tg[0], s.tg[1], s.tg[2] + 1.0f, s.tg_h, s.pk_was_frozen ? 1 : 0, rb.x, rb.y, rb.z,
-         heading_deg(ped), is_frozen(ped) ? 1 : 0);
-    s.pk = State::Park::probing;
+    // 2026-12-11 preload, as VISE Menu (trainer.cpp begin_ground_sweep_teleport): freeze where we are, focus + collision
+    // request at the target, a 60 m load scene (stopped first if one runs; one retry); the move waits for it (park_tick)
+    freeze(ped, true);
+    const vise::Vec3 focus{s.tg[0], s.tg[1], std::max(s.tg[2], 50.0f)};
+    set_focus(focus);
+    nat_v3(REQUEST_COLLISION_AT_COORD, focus.x, focus.y, focus.z);
+    if (nat_b(IS_LOAD_SCENE_ACTIVE)) nat_b(LOAD_SCENE_STOP);
+    s.pk_scene = scene_start(focus);
+    if (!s.pk_scene) {
+        nat_b(LOAD_SCENE_STOP);
+        s.pk_scene = scene_start(focus);
+    }
+    s.pk_scene_ready = !s.pk_scene;
+    s.pk_ready_samples = 0;
+    logf("park", VISE_LOG_INFO, "teleport: preload (%.1f, %.1f, %.2f) heading %.1f deg: frozen in place (was %d, now %d), "
+                                "SET_FOCUS_POS_AND_VEL + REQUEST_COLLISION_AT_COORD at (%.1f, %.1f, %.1f), "
+                                "LOAD_SCENE_START_SPHERE r60 -> %d; up to %d ms",
+         s.tg[0], s.tg[1], s.tg[2], s.tg_h, s.pk_was_frozen ? 1 : 0, is_frozen(ped) ? 1 : 0, focus.x, focus.y, focus.z,
+         s.pk_scene ? 1 : 0, s.park_wait_ms);
+    s.pk = State::Park::loading;
     s.pk_t0 = GetTickCount64();
     s.pk_deadline = s.pk_t0 + static_cast<ULONGLONG>(s.park_wait_ms);
     s.pk_probes = 0;
     s.pk_ground = NAN;
 }
 
-bool park_tick() {
+namespace {
+void park_release(const vise::NativeHandle& ped) {  // VISE Menu's finish_tp: load scene off, focus back, unfreeze
+    State& s = S();
+    if (s.pk_scene || nat_b(IS_LOAD_SCENE_ACTIVE)) nat_b(LOAD_SCENE_STOP);
+    nat_b(CLEAR_FOCUS);
+    if (ped.valid()) freeze(ped, s.pk_was_frozen);
+    s.pk = State::Park::idle;
+}
+}  // namespace
+
+bool park_tick(vise::Vec3* ground_out) {
     State& s = S();
     if (s.pk == State::Park::idle) return false;
     const ULONGLONG now = GetTickCount64();
@@ -849,40 +905,62 @@ bool park_tick() {
     if (ped.lo != s.pk_ped.lo || ped.hi != s.pk_ped.hi) {
         logf("park", VISE_LOG_WARN, "the player ped changed during the teleport: abandoned (old ped left frozen=%d)",
              s.pk_was_frozen ? 1 : 0);
-        s.pk = State::Park::idle;
+        park_release(vise::NativeHandle{});
         return false;
     }
-    if (s.pk == State::Park::readback) {
+    if (s.pk == State::Park::settle) {  // VISE Menu: 0.15 s after the move, then release
+        if (now - s.pk_placed_at < 150) return false;
+        park_release(ped);
         const vise::Vec3 at = coords(ped);
         float gz = NAN;
         const bool gok = ground(at.x, at.y, at.z + 1.0f, gz);
-        logf("park", VISE_LOG_INFO, "readback next tick: ped (%.2f, %.2f, %.2f) heading %.1f deg frozen %d; ground %.2f "
-                                    "(%s): origin %.2f m above it; %.1f m from the target",
-             at.x, at.y, at.z, heading_deg(ped), is_frozen(ped) ? 1 : 0, gz, gok ? "ok" : "probe failed", at.z - gz,
+        logf("park", VISE_LOG_INFO, "teleport: released (load scene stopped, CLEAR_FOCUS, frozen %d): ped (%.2f, %.2f, "
+                                    "%.2f) heading %.1f deg; ground %.2f (%s): origin %.2f m above it; %.1f m from the "
+                                    "target",
+             is_frozen(ped) ? 1 : 0, at.x, at.y, at.z, heading_deg(ped), gz, gok ? "ok" : "probe failed", at.z - gz,
              std::hypot(at.x - s.tg[0], at.y - s.tg[1]));
-        s.pk = State::Park::idle;
-        return false;
+        if (ground_out) *ground_out = {s.tg[0], s.tg[1], s.pk_ground};
+        return true;
     }
-    ++s.pk_probes;
-    float gz = NAN;
-    const bool hit = ground(s.tg[0], s.tg[1], s.tg[2] + 50.0f, gz);
+    // loading (VISE Menu advance_teleport): the load scene up to 2.5 s, then ground + HAS_COLLISION_LOADED_AT_POS on 3
+    // ticks in a row (>= 0.2 s in); the deadline places at the target z
+    const ULONGLONG el = now - s.pk_t0;
     const bool timeout = now >= s.pk_deadline;
-    if (!hit && !timeout) return false;
-    const float z = (hit ? gz : s.tg[2]) + s.pk_origin;
+    float gz = NAN;
+    bool hit = false;
+    if (!timeout) {
+        nat_v3(REQUEST_COLLISION_AT_COORD, s.tg[0], s.tg[1], 1000.0f);
+        if (!s.pk_scene_ready) {
+            const bool loaded = nat_b(IS_LOAD_SCENE_LOADED);
+            if (!loaded && el < 2500) return false;
+            s.pk_scene_ready = true;
+            logf("park", VISE_LOG_INFO, "teleport: preload: load scene %s after %llu ms", loaded ? "loaded" : "NOT loaded "
+                 "(2.5 s: going on)", el);
+        }
+        ++s.pk_probes;
+        hit = ground(s.tg[0], s.tg[1], s.tg[2] + 50.0f, gz);
+        if (!hit) return false;
+        if (!nat_v3(HAS_COLLISION_LOADED_AT_POS, s.tg[0], s.tg[1], gz + s.pk_origin)) {
+            s.pk_ready_samples = 0;
+            return false;
+        }
+        if (++s.pk_ready_samples < 3 || el < 200) return false;
+    }
+    s.pk_ground = hit ? gz : s.tg[2];
+    const float z = s.pk_ground + s.pk_origin;
     set_coords(ped, s.tg[0], s.tg[1], z);
     set_heading(ped, s.tg_h * 0.0174532925f);
-    freeze(ped, s.pk_was_frozen);
     if (hit)
-        logf("park", VISE_LOG_INFO, "ground z %.2f after %llu ms / %u probes: placed at (%.1f, %.1f, %.2f) = ground + %.2f; "
-                                    "frozen restored to %d (now %d)",
-             gz, now - s.pk_t0, s.pk_probes, s.tg[0], s.tg[1], z, s.pk_origin, s.pk_was_frozen ? 1 : 0,
-             is_frozen(ped) ? 1 : 0);
+        logf("park", VISE_LOG_INFO, "teleport: preload loaded after %llu ms (%u probes, ground z %.2f, collision loaded 3 "
+                                    "ticks); placed at (%.1f, %.1f, %.2f) = ground + %.2f",
+             el, s.pk_probes, gz, s.tg[0], s.tg[1], z, s.pk_origin);
     else
-        logf("park", VISE_LOG_WARN, "no ground after %llu ms / %u probes: placed at the target z %.2f + %.2f = %.2f "
-                                    "(may fall if the collision is still streaming); frozen restored to %d",
-             now - s.pk_t0, s.pk_probes, s.tg[2], s.pk_origin, z, s.pk_was_frozen ? 1 : 0);
-    s.pk = State::Park::readback;
-    return true;
+        logf("park", VISE_LOG_WARN, "teleport: preload timeout after %llu ms (%u probes, no ground / collision): placed at "
+                                    "the target z %.2f + %.2f = %.2f (may fall)",
+             el, s.pk_probes, s.tg[2], s.pk_origin, z);
+    s.pk = State::Park::settle;
+    s.pk_placed_at = now;
+    return false;
 }
 
 void shutdown() {
