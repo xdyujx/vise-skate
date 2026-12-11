@@ -5078,6 +5078,13 @@ void tick_body() {
         // this small set also covers the handoff and suppress_controls=0)
         if (pin.board_out) controls::suppress_wheel();
     }
+    {  // 2026-12-11 (user): LB + d-pad up (card up / go-to-marker) opened GTA's phone, stuck open. Keep the phone shut
+       // while the card is up or LB is held, and after that until d-pad up is released.
+        static bool up_latch = false;
+        const bool lb_card = pm.active || (pad.buttons & kXLShoulder);
+        up_latch = (pad.buttons & kXDpadUp) && (up_latch || lb_card);
+        if (lb_card || up_latch) controls::suppress_phone();
+    }
     // While the menu is open (and until the buttons are up after it closed) Skate gets a neutral pad.
     SvPad run_pad = pad;
     if (skate_ui::pad_blocked(pad)) {
