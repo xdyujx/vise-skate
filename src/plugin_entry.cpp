@@ -281,7 +281,6 @@ struct Config {
     bool gun_head_look = true;      // 2026-12-10: neck and head turn toward the aim while aiming
     int gun_spine_full = 1;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend; 1 = waist)
     float gun_one_arm_deg = 120.0f; // 2026-12-10: aiming further than this from the board: one-arm aim (0 = always two)
-    bool gun_clamp_cam = true;      // 2026-12-10 (user, experimental): GTA's camera stops at gun_face_max_deg while aiming
     bool gun_drop_board = true;     // 2026-12-10: aiming while standing (board in hand) drops the board (Skate 3 drop)
     bool ped_heading_from_body = false;  // 2026-12-10: ped root faces the board nose (riding) / Skate's pelvis (walking); off: the first aim turned away from the camera
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
@@ -376,7 +375,6 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_head_look = ini_num(path, "gun_head_look", 1) != 0;
     c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 1)), 0, 9);
     c.gun_one_arm_deg = std::clamp(static_cast<float>(ini_num(path, "gun_one_arm_deg", 120)), 0.0f, 180.0f);
-    c.gun_clamp_cam = ini_num(path, "gun_clamp_cam", 1) != 0;
     c.gun_drop_board = ini_num(path, "gun_drop_board", 1) != 0;
     c.ped_heading_from_body = ini_num(path, "ped_heading_body", 0) != 0;
 
@@ -3820,26 +3818,6 @@ float face_aim(float board_hdg, float dt) {
         const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);
         const float step = g->cfg.gun_face_rate_dps * kDegToRad * std::clamp(dt, 0.0f, 0.1f);
         off += std::clamp(target - off, -step, step);
-        // 2026-12-10 (user, experimental): the body stops at gun_face_max_deg, so keep GTA's camera from turning past
-        // it either: past the limit (+2 deg) cut the gameplay camera back onto the limit (relative to the ped as it is).
-        if (g->cfg.gun_clamp_cam && std::fabs(rel) > max + 2.0f * kDegToRad && GetTickCount64() - t_aim >= 300) {
-            constexpr uint64_t CUT_REL = 0x19A22EB794602C16ull;  // _CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH (f32, f32)
-            const float limit_world = board_hdg + (rel > 0.0f ? max : -max);
-            const float ped_now = heading_rad(player_ped());
-            if (std::isfinite(ped_now)) {
-                vise::NativeCall c;
-                c.push_f32(wrap_pi(limit_world - ped_now));
-                c.push_f32(std::clamp(rot.x, -1.2f, 1.0f));
-                nat(CUT_REL, c, "_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH");
-                rot.z = limit_world;  // the head and one-arm checks below use the clamped direction
-                static ULONGLONG next_clamp_log = 0;
-                if (GetTickCount64() >= next_clamp_log) {
-                    next_clamp_log = GetTickCount64() + 1000;
-                    LOGI("gun: camera held at the body limit (%.0f deg from the board, wanted %.0f)", max * kRadToDeg,
-                         rel * kRadToDeg);
-                }
-            }
-        }
     } else {
         off = 0.0f;
     }
@@ -4276,9 +4254,33 @@ void view_tick(const vise::NativeHandle& pp) {
                     if (show_bd) gizmo(o.board_position, o.board_rotation, 0.5f, -1);
                     if (show_sk) {
                         gizmo(o.skater_position, o.skater_rotation, 0.8f, -1);
-                        const float h = heading_rad(pp);  // the GTA ped as placed: upright, yaw only
-                        if (std::isfinite(h + pc.x + pc.y + pc.z))
-                            gizmo({pc.x, pc.y, pc.z}, {0.0f, 0.0f, std::sin(h * 0.5f), std::cos(h * 0.5f)}, 0.8f, 8);
+                    }
+                }
+                // 2026-12-10 (user): the GTA ped's own collision, apart from Skate's skater shapes. shortcut: an
+                // upright capsule (radius 0.35 m, feet at origin - ped_z_offset, top 0.8 m above the origin) plus its
+                // heading, not the engine's real bound; read the bound from the ped if this needs to be exact.
+                if (cview::layer_on(cview::kGtaPed) && std::isfinite(pc.x + pc.y + pc.z)) {
+                    constexpr float kR = 0.35f;
+                    const float z0 = pc.z - g->cfg.ped_z_offset + kR, z1 = pc.z + 0.8f - kR;
+                    constexpr int kSeg = 12;
+                    for (int i = 0; i < kSeg; ++i) {
+                        const float a0 = 6.2831853f * i / kSeg, a1 = 6.2831853f * (i + 1) / kSeg;
+                        for (float z : {z0, z1}) {
+                            const float p0[3] = {pc.x + kR * std::cos(a0), pc.y + kR * std::sin(a0), z};
+                            const float p1[3] = {pc.x + kR * std::cos(a1), pc.y + kR * std::sin(a1), z};
+                            add(p0, p1, 12, 0, cview::kGtaPed);
+                        }
+                        if (i % 3 == 0) {
+                            const float b0[3] = {pc.x + kR * std::cos(a0), pc.y + kR * std::sin(a0), z0};
+                            const float b1[3] = {b0[0], b0[1], z1};
+                            add(b0, b1, 12, 0, cview::kGtaPed);
+                        }
+                    }
+                    const float h = heading_rad(pp);
+                    if (std::isfinite(h)) {
+                        const float a[3] = {pc.x, pc.y, pc.z};
+                        const float b[3] = {pc.x - std::sin(h) * 0.8f, pc.y + std::cos(h) * 0.8f, pc.z};
+                        add(a, b, 12, 1, cview::kGtaPed);
                     }
                 }
                 // 2026-12-09 dynobj: Review page aim cursor (hit cross, the hit object's box; dot + label on screen)

@@ -41,7 +41,7 @@ namespace cview {
 // 2026-12-09 (user): kSkater / kBoard = the runtime's own collision primitives (sv_get_collision_shapes), off by default.
 enum Layer : uint8_t {
     kBaked = 0, kAuto = 1, kRails = 2, kClear = 3, kDyn = 4, kTool = 5, kStatic = 6, kDynObj = 7, kSkater = 8,
-    kBoard = 9, kLayerCount = 10
+    kBoard = 9, kGtaPed = 10, kLayerCount = 11  // kGtaPed: 2026-12-10 (user) the GTA ped's own collision (approximate)
 };
 // 2026-12-09 debuglegend: one legend colour per Debug row (hud_overlay kViewRgb index). With debug_view_legend_colours=1
 // (default) the view draws every layer in its legend colour: world (baked + auto) light blue, rails pink, static

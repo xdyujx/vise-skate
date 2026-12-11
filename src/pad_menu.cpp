@@ -281,20 +281,18 @@ void build(List& l, int page, int level, bool view_on) {
                     int layer;
                     const char* text;
                 } rows[] = {{cview::kBaked, "Show world (pre-generated)"},
-                            {cview::kAuto, "Show auto-generated"},
                             {cview::kStatic, "Show static objects"},
                             {cview::kDynObj, "Show dynamic objects"},
                             {cview::kRails, "Show rails"},
                             {cview::kDyn, "Show cars and NPCs"},
                             // 2026-12-09 (user): the runtime's own shapes (sv_get_collision_shapes) + axis gizmos
                             {cview::kSkater, "Show skater collision"},
+                            {cview::kGtaPed, "Show GTA ped collision"},  // 2026-12-10 (user)
                             {cview::kBoard, "Show board collision"}};
                 for (const auto& r : rows)
                     if (Item* it = add(l, Kind::dbg_layer, r.layer, cview::layer_on(r.layer) ? 1 : 0, "%s", r.text))
                         it->swatch = static_cast<int8_t>(cview::legend_colour(r.layer));
             }
-            add(l, Kind::dbg_auto, 0, autocoll::on() ? 1 : 0, "Use auto collision");  // 2026-12-09 (user)
-            add(l, Kind::dbg_hulk, 0, react::hulk_on() ? 1 : 0, "Hulk");  // 2026-12-09 nativebump
             // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
             // aim cursor shows while this page is open, its info rows under the action
             add(l, Kind::mark_review, 0, -1, "Mark aimed object");
@@ -391,6 +389,8 @@ Host activate(const Item& it, bool view_on) {
         case Kind::dbg_layer: {
             const bool on = !cview::layer_on(it.arg);
             cview::menu_layer_toggle(reinterpret_cast<void*>(static_cast<uintptr_t>(it.arg)), on ? 1 : 0);
+            if (it.arg == cview::kRails)  // 2026-12-10 (user): the rails row also switches the purple clearance boxes
+                cview::menu_layer_toggle(reinterpret_cast<void*>(static_cast<uintptr_t>(cview::kClear)), on ? 1 : 0);
             logf(VISE_LOG_INFO, "Debug: view layer %s -> %s", cview::layer_label(it.arg), on ? "on" : "off");
             flash("%s %s",
                   it.arg == cview::kRails    ? "Rails"
@@ -398,6 +398,7 @@ Host activate(const Item& it, bool view_on) {
                   : it.arg == cview::kDynObj ? "Dynamic objects"
                   : it.arg == cview::kSkater ? "Skater collision"
                   : it.arg == cview::kBoard  ? "Board collision"
+                  : it.arg == cview::kGtaPed ? "GTA ped collision"
                   : it.arg == cview::kBaked  ? "World"
                   : it.arg == cview::kAuto   ? "Auto-generated"
                                              : "Cars and NPCs",
