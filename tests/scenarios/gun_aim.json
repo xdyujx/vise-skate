@@ -1,0 +1,53 @@
+{
+  "name": "gun_aim",
+  "about": "Gun mode while riding: start on foot with a pistol equipped (give_weapon is not available), hands off the pad. Run: tools/test/vise-test-bridge.ps1 -Run tests/scenarios/gun_aim.json",
+  "steps": [
+    {"label": "on foot", "expect": {"skate": "off"}},
+    {"send": {"cmd": "skate", "to": "on"}},
+    {"label": "riding", "expect": {"skate": "active", "runtime_live": true}, "within_ms": 20000},
+    {"label": "step on the board (Y) when off it", "if": {"off_board": true}, "pad": {"buttons": ["Y"], "ms": 200}},
+    {"wait_ms": 1500},
+
+    {"send": {"cmd": "pad", "buttons": ["A"], "ly": 1, "ms": 250}}, {"wait_ms": 700},
+    {"send": {"cmd": "pad", "buttons": ["A"], "ly": 1, "ms": 250}}, {"wait_ms": 700},
+    {"send": {"cmd": "pad", "buttons": ["A"], "ly": 1, "ms": 250}}, {"wait_ms": 700},
+    {"label": "rolling", "record": ["out_state", "skate_state", "speed"]},
+
+    {"send": {"cmd": "pad", "buttons": ["LB"], "ms": 700}}, {"wait_ms": 300},
+    {"send": {"cmd": "pad", "buttons": ["LB", "B"], "ms": 300}}, {"wait_ms": 600},
+    {"label": "gun mode on", "expect": {"gun_mode": true}, "within_ms": 1000},
+
+    {"send": {"cmd": "pad", "lt": 1, "ms": 600}}, {"wait_ms": 500},
+    {"label": "aiming", "expect": {"aiming": true, "camera_yield": true}},
+    {"label": "GTA aim state", "record": ["ped_aiming", "gun_task_0x152", "weapon", "clip", "clip_max"]},
+    {"send": {"cmd": "pad", "lt": 1, "rt": 1, "ms": 150}}, {"wait_ms": 150},
+    {"send": {"cmd": "pad", "lt": 1, "ms": 450}}, {"wait_ms": 350},
+    {"send": {"cmd": "pad", "lt": 1, "rt": 1, "ms": 150}}, {"wait_ms": 150},
+    {"send": {"cmd": "pad", "lt": 1, "ms": 450}}, {"wait_ms": 350},
+    {"send": {"cmd": "pad", "lt": 1, "rt": 1, "ms": 150}}, {"wait_ms": 150},
+    {"send": {"cmd": "pad", "lt": 1, "ms": 450}}, {"wait_ms": 350},
+    {"send": {"cmd": "pad", "lt": 1, "rt": 1, "ms": 150}}, {"wait_ms": 150},
+    {"send": {"cmd": "pad", "lt": 1, "ms": 450}}, {"wait_ms": 350},
+    {"send": {"cmd": "pad", "lt": 1, "rt": 1, "ms": 150}}, {"wait_ms": 150},
+    {"send": {"cmd": "pad", "lt": 1, "ms": 500}}, {"wait_ms": 400},
+    {"label": "shots counted", "expect": {"shots": {"ge": 1}, "aiming": true}},
+    {"label": "GTA aim state (after shots)", "record": ["ped_aiming", "gun_task_0x152", "clip", "shots"]},
+
+    {"send": {"cmd": "pad_clear"}}, {"wait_ms": 1500},
+    {"label": "aim released", "expect": {"aiming": false, "camera_yield": false}, "within_ms": 2000},
+
+    {"send": {"cmd": "pad", "buttons": ["LB"], "ms": 700}}, {"wait_ms": 300},
+    {"send": {"cmd": "pad", "buttons": ["LB", "B"], "ms": 300}}, {"wait_ms": 600},
+    {"label": "gun mode off", "expect": {"gun_mode": false}, "within_ms": 1000},
+    {"send": {"cmd": "skate", "to": "off"}},
+    {"label": "stopped", "expect": {"skate": "off"}, "within_ms": 5000}
+  ],
+  "log": [
+    {"pattern": "gun mode ON", "min": 1},
+    {"pattern": "gun: aim ON", "min": 1},
+    {"pattern": "gun: shot #", "min": 1},
+    {"pattern": "gun state: aiming", "min": 1},
+    {"pattern": "gun aim over", "min": 1},
+    {"pattern": "^\\[(WARN|ERROR)\\] \\[skate\\]", "max": 0}
+  ]
+}

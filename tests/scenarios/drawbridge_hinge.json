@@ -1,0 +1,21 @@
+{
+  "name": "drawbridge_hinge",
+  "about": "Teleport to the built-in 'Drawbridge' (teleports.txt), arrive on the board, stand ~8 s so the mover scan finds the deck, then report the mover hinge lines and the nearest rails from vise.log. A report more than a check: the hinge line needs the deck in range (and moving for STARTS lines).",
+  "steps": [
+    {"label": "teleport Drawbridge", "send": {"cmd": "teleport", "name": "Drawbridge"}, "required": true},
+    {"label": "teleport finished", "expect": {"teleporting": false}, "within_ms": 45000, "required": true},
+    {"label": "at the drawbridge", "expect": {"x": {"near": [1219.87, 40]}, "y": {"near": [1443.27, 40]}}, "record": ["x", "y", "z"]},
+    {"label": "skating", "expect": {"skate": "active"}, "within_ms": 30000, "record": ["skate", "life_phase", "out_state"]},
+    {"wait_ms": 8000},
+    {"label": "nearest rails", "send": {"cmd": "rails_nearest"}},
+    {"wait_ms": 1000},
+    {"label": "end", "record": ["x", "y", "z", "skate", "grounded", "bails_skate"]},
+    {"screenshot": "drawbridge_hinge.png"}
+  ],
+  "log": [
+    {"pattern": "mover #\\d+ .* hinge bone", "min": 1, "show": 3},
+    {"pattern": "mover .*(STARTS|stops|tip)", "show": 3},
+    {"pattern": "nearest 5 to the player", "min": 1},
+    {"pattern": "^\\[ERROR\\] \\[skate\\]", "max": 0}
+  ]
+}

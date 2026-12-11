@@ -87,6 +87,8 @@ void legend(hud_overlay::LegendIn& li);
 // True while a boost changed a runtime setting that is not restored yet (diagnostics).
 bool boost_active();
 
+int page();  // 2026-12-10 test bridge: the current quick page (0 = Ride)
+
 // Plugin unload (no runtime calls): logs a pending difficulty restore.
 void shutdown();
 

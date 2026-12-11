@@ -568,6 +568,7 @@ bool takes_next() {
 }
 
 void request_next_page() { S().next_req = true; }
+int page() { return S().page; }
 
 // aim cursor: 2026-12-09 (user) only while Debug's "Mark aimed object" row is selected (not every Debug row)
 bool review_open() {

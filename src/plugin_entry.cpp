@@ -104,6 +104,8 @@
 #include "forge.hpp"          // 2026-12-09 forge: the park editor (notes/2026-12-09-park-editor.md)
 #include "ramps.hpp"          // 2026-12-09 ramps: placeable ramps / ledges / rails (notes/2026-12-09-ramps.md)
 #include "skate_data.hpp"     // 2026-12-09 runtime-data: thumbnails / ramp models / park rails read from data_dir
+#include "test_bridge.hpp"    // 2026-12-10 test bridge: local pipe for test tools (ini test_bridge=1, default off)
+#include "test_bridge_core.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -685,6 +687,7 @@ struct PadReader {
         } else {
             source = "none";
         }
+        testbridge::apply_pad(p);  // 2026-12-10 test bridge: `pad` override (no-op unless enabled and active)
         SvPad cmp = p;
         cmp.packet = last.packet;
         if (std::memcmp(&cmp, &last, sizeof(SvPad)) != 0) ++packet;
@@ -5041,14 +5044,140 @@ void detach_menu() noexcept {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// tick
+// 2026-12-10 test bridge commands (test_bridge.cpp queues them; run here, in the tick). docs/testing.md.
 // ---------------------------------------------------------------------------------------------------------------
 
 int tp_pick = -1;  // 2026-12-10 (user): the saved teleport to go to (-1 = the skate park)
+float tp_xyzh[4] = {NAN, 0, 0, 0};  // 2026-12-11 test bridge: a coordinate teleport (x NaN = none), heading in degrees
+
+std::string test_command(const mini_json::Value& c) {
+    using testbridge::escape;
+    const std::string cmd = c.str_or("cmd", "");
+    auto err = [](const std::string& e) { return "{\"ok\":false,\"error\":\"" + escape(e) + "\"}"; };
+    char b[4096];
+    if (cmd == "ping") return std::string("{\"ok\":true,\"version\":\"") + kVersion + "\"}";
+    if (cmd == "mark") {
+        LOGI("TEST MARK: %s", c.str_or("text", "").c_str());
+        return "{\"ok\":true}";
+    }
+    if (cmd == "skate") {
+        const std::string to = c.str_or("to", "");
+        if (to != "on" && to != "off") return err("skate needs \"to\": \"on\" | \"off\"");
+        g->reqs.fetch_or(to == "on" ? kRStart : kRStop);  // the chord / menu path, later this tick
+        return "{\"ok\":true,\"requested\":\"" + to + "\"}";
+    }
+    if (cmd == "teleport") {  // the card's Teleport path (kRPark: preload, place on the ground, arrive on the board)
+        if (skate_ui::park_busy()) return err("a teleport is already running");
+        const std::string name = c.str_or("name", "");
+        if (!name.empty()) {
+            int i = 0;
+            for (; i < teleports::count(); ++i)
+                if (_stricmp(teleports::name(i), name.c_str()) == 0) break;
+            if (i == teleports::count()) return err("no teleport named '" + name + "' (teleports.txt / teleports_user.txt)");
+            tp_pick = i;
+            teleports::get(i, tp_xyzh, tp_xyzh[3]);
+        } else {
+            tp_xyzh[0] = static_cast<float>(c.num_or("x", NAN));
+            tp_xyzh[1] = static_cast<float>(c.num_or("y", NAN));
+            tp_xyzh[2] = static_cast<float>(c.num_or("z", NAN));
+            tp_xyzh[3] = static_cast<float>(c.num_or("heading_deg", 0));
+            if (!std::isfinite(tp_xyzh[0] + tp_xyzh[1] + tp_xyzh[2] + tp_xyzh[3]))
+                return tp_xyzh[0] = NAN, err("teleport needs \"name\" or x, y, z (+ heading_deg)");
+        }
+        g->reqs.fetch_or(kRPark);  // later this tick; poll state.teleporting
+        std::snprintf(b, sizeof(b), "{\"ok\":true,\"to\":[%.3f,%.3f,%.3f],\"heading_deg\":%.2f}", tp_xyzh[0], tp_xyzh[1],
+                      tp_xyzh[2], tp_xyzh[3]);
+        if (!name.empty()) tp_xyzh[0] = NAN;  // by name: tp_pick carries it
+        return b;
+    }
+    if (cmd == "rails_nearest") {  // the World menu's "Log nearest rails" (5 lines in vise.log, next rails tick)
+        rails::menu_log_nearest(nullptr);
+        return "{\"ok\":true}";
+    }
+    if (cmd == "give_weapon")  // GIVE_WEAPON_TO_PED is async in 1.0.2.1 (task-token pattern, CLAUDE.md rule 5)
+        return err("give_weapon is not implemented (async native, needs the task-token pattern): equip a weapon by hand");
+    if (cmd == "native") {
+        uint64_t hash = 0;
+        const mini_json::Value* hv = c.get("hash");
+        if (!hv || !testbridge::parse_u64(*hv, hash)) return err("native needs \"hash\": \"0x...\"");
+        if (testbridge::refused(hash)) return err("refused: this native crashes or is async (CLAUDE.md rules 5, 6)");
+        std::vector<testbridge::Arg> args;
+        std::string e;
+        if (!testbridge::parse_args(c.get("args"), args, e)) return err(e);
+        if (testbridge::cell_count(args) > VISE_NATIVE_MAX_ARGS) return err("too many argument cells");
+        vise::NativeCall call;
+        for (const auto& a : args) {
+            if (a.kind == testbridge::Arg::Cell) call.push_u64(a.lo);
+            else if (a.kind == testbridge::Arg::PlayerPed) call.push_handle(player_ped());
+            else if (a.kind == testbridge::Arg::Handle) call.push_handle({a.lo, a.hi});
+            else call.push_vec3({a.v[0], a.v[1], a.v[2]});
+        }
+        const vise_status_t st = vise::Host(g->host).invoke_native(hash, call);
+        std::string r = std::string("{\"ok\":") + (st == VISE_OK ? "true" : "false") + ",\"status\":\"" +
+                        vise_status_name(st) + "\",\"cells\":[";
+        std::string f = "],\"f32\":[", i = "],\"i32\":[";
+        const uint32_t n = std::min<uint32_t>(call.ctx.return_count, VISE_NATIVE_MAX_RETURNS);
+        for (uint32_t k = 0; k < n; ++k) {
+            const char* sep = k ? "," : "";
+            std::snprintf(b, sizeof(b), "%s\"0x%016llX\"", sep, static_cast<unsigned long long>(call.return_u64(k)));
+            r += b;
+            const float fv = call.return_f32(k);
+            std::snprintf(b, sizeof(b), std::isfinite(fv) ? "%s%.6g" : "%snull", sep, fv);
+            f += b;
+            i += sep + std::to_string(call.return_i32(k));
+        }
+        return r + f + i + "]}";
+    }
+    if (cmd == "state") {
+        const vise::NativeHandle ped = player_ped();
+        const vise::Vec3 at = coords(ped);
+        vise::NativeCall a, tk, fc;
+        a.push_handle(ped);
+        tk.push_handle(ped);
+        tk.push_i32(0x152);
+        const int ped_aim = nat(gun::IS_PED_AIMING, a, "_IS_PED_AIMING") ? a.return_bool(0) : -1;
+        const int task = nat(0x3855BEAA4F89FCCEull, tk, "GET_IS_TASK_ACTIVE") ? tk.return_bool(0) : -1;
+        const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : -1;
+        const char* sk = g->skate == SkateState::active ? "active" : g->skate == SkateState::activating ? "activating" : "off";
+        const char* st = g->out.state_utf8;
+        const bool riding = g->skate == SkateState::active;
+        // the fall guard's grounded rule ("...Ground", not a wipeout / bail); false when not riding
+        const bool grounded = riding && std::strstr(st, "Ground") && !std::strstr(st, "Wipeout") && !std::strstr(st, "Bail");
+        const bail::St& bl = bail::B();
+        auto tf = [](bool v) { return v ? "true" : "false"; };
+        std::snprintf(
+            b, sizeof(b),
+            "{\"ok\":true,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.4f,\"skate\":\"%s\",\"runtime_live\":%s,"
+            "\"out_state\":\"%s\",\"skate_state\":\"%s\",\"speed\":%.3f,\"gun_mode\":%s,\"aiming\":%s,\"weapon\":\"0x%08X\","
+            "\"clip\":%d,\"clip_max\":%d,\"shots\":%u,\"reloading\":%s,\"camera_yield\":%s,\"quick_page\":%d,"
+            "\"card_page\":%d,\"ped_aiming\":%d,\"gun_task_0x152\":%d,\"frame\":%d,\"ticks\":%llu,\"pad_ms_left\":%d,"
+            "\"life_phase\":\"%s\",\"possession\":\"%s\",\"off_board\":%s,\"grounded\":%s,\"frozen\":%s,"
+            "\"collision_disabled\":%s,\"held\":%s,\"release_bad\":%s,\"teleporting\":%s,\"bail_active\":%s,"
+            "\"bails_skate\":%u,\"bails_vehicle\":%u,\"bail_handoffs\":%u,\"last_bail_state\":\"%s\"}",
+            at.x, at.y, at.z, heading_rad(ped), sk, tf(g->run.live()), escape(st).c_str(),
+            g->life_have ? skate_state_name(g->life.skate_state) : "",
+            riding ? std::sqrt(g->out.velocity.x * g->out.velocity.x + g->out.velocity.y * g->out.velocity.y) : 0.0f,
+            tf(camera::g_gun.load()), tf(gun::aiming), gun::weapon, gun::clip, gun::clip_max, gun::shots,
+            tf(gun::reloading()), tf(camera::g_yield.load()), quickmenu::page(), pad_menu::page(), ped_aim, task, frame,
+            static_cast<unsigned long long>(g->ticks), testbridge::pad_ms_left(),
+            g->life_have ? life_phase_name(g->life.phase) : "", g->life_have ? possession_name(g->life.board_possession) : "",
+            tf(life_off_board()), tf(grounded), tf(frozen(ped)), tf(coll_disabled(ped)), tf(g->hold.held),
+            tf(g->hold.rel_bad), tf(skate_ui::park_busy()), tf(bail::active()), bl.skate_bails, bl.veh_bails, bl.count,
+            escape(bl.ep_state).c_str());
+        return b;
+    }
+    return err("unknown cmd '" + cmd +
+               "' (ping, mark, pad, pad_clear, state, native, teleport, rails_nearest, skate)");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// tick
+// ---------------------------------------------------------------------------------------------------------------
 
 void tick_body() {
     Plugin& p = *g;
     ++p.ticks;
+    testbridge::tick(&test_command);  // 2026-12-10: before the pad read, so a `pad` command counts this tick
     skel::timing_note_tick();
     const int64_t tm0 = perf::now();
     try_attach_menu();
@@ -5273,8 +5402,11 @@ void tick_body() {
         if (p.hold.held) release_player("teleport: skate park");
         p.guard.wait = false;  // 2026-12-11: no restart at the old spot while the teleport loads
         float to[3], th = 0;
-        const bool saved = tp_pick >= 0 && teleports::get(tp_pick, to, th);
+        const bool coord = std::isfinite(tp_xyzh[0]);  // 2026-12-11 test bridge coordinates
+        if (coord) std::copy(tp_xyzh, tp_xyzh + 3, to), th = tp_xyzh[3];
+        const bool saved = coord || (tp_pick >= 0 && teleports::get(tp_pick, to, th));
         tp_pick = -1;
+        tp_xyzh[0] = NAN;
         skate_ui::park_begin(player_ped(), p.cfg.ped_z_offset, saved ? to : nullptr, th);
     }
     {  // placed on the preloaded ground: build the Skate host world there, then start on the board (2026-12-11 user:
@@ -5566,6 +5698,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return VISE_OK;
         }
         p->pad.init(p->cfg.pad_source);
+        testbridge::init(host, p->ini_path);  // 2026-12-10: off unless ini test_bridge=1 (pipe worker, no natives)
         // 2026-12-09 runtime-data: the game-derived tables (card thumbnails, ramp models, park rails) are files the
         // user's setup generates (plugins\skate\data\, ini data_dir), not compiled in. Read here, on the init thread,
         // before any module or the overlay thread reads them (a few MB: tens of ms); missing / invalid = empty tables.
@@ -5647,6 +5780,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         camera::shutdown();
         skate_ui::shutdown();    // logs a list menu / hint left up (no natives at unload)
         hud_overlay::shutdown();  // 0.7.0: join the legend window thread
+        testbridge::shutdown();   // 2026-12-10: join the pipe worker
         quickmenu::shutdown();    // 2026-12-09 quickmenu
         pad_menu::shutdown();     // 2026-12-09 padmenu
         bake_clean::shutdown();   // 0.8.5: join the cleanup worker (file IO only)

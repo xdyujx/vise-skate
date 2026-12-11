@@ -48,6 +48,7 @@ bool start_left();
 void request_next_page();
 // 2026-12-09 dynobj: the card is up on Debug with "Mark aimed object" selected (aim_mark draws the cursor then).
 bool review_open();
+int page();  // 2026-12-10 test bridge: the card page (0 Marker, 1 Boards, 2 Teleport, 3 Ramps, 4 Debug)
 
 enum class Host : uint8_t { none, park, view_toggle, tp_go, tp_add };  // tp_*: 2026-12-10 saved teleports
 

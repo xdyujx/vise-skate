@@ -505,6 +505,7 @@ void legend(hud_overlay::LegendIn& li) {
 }
 
 bool boost_active() { return S().motor_on || S().push_t0 || S().flick_t0; }
+int page() { return S().page; }
 
 void shutdown() {
     State& s = S();
