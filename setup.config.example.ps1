@@ -40,9 +40,10 @@
     SkateDonorDir = ''
     SkateXma     = ''
 
-    # larp's bin folder (install target) and the launcher used by install.ps1 -Restart.
-    LarpBin      = "$env:LOCALAPPDATA\CNF-Larp-Community\bin"
-    Launcher     = "$env:LOCALAPPDATA\CNF-Larp-Community\series-s.cmd"
+    # Your VISE folder: the folder holding vise_core.dll and plugins\, where your runtime (larp, vodka, ...) loads
+    # VISE. install.ps1 installs there (-VisePath <dir> overrides it for one run). The setup wizard finds it while the
+    # game runs, or for a runtime with a known folder (tools\setup-checks.ps1 Get-VsKnownRuntimes); else browse to it.
+    VisePath     = ''
 
     # Skate stance: 'Regular' (left foot forward) or 'Goofy'; install.ps1 writes it into the installed ini
     # (presentation_flags bit 3).

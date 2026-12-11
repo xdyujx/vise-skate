@@ -23,9 +23,13 @@ param(
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$Rest,
     [string]$Pipe = 'vise-skate-test',
     [int]$ConnectMs = 3000,
-    [string]$Log = (Join-Path $env:LOCALAPPDATA 'CNF-Larp-Community\bin\vise.log')
+    [string]$Log = ''
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Log) {  # default: vise.log in the VISE folder of setup.config.ps1 (VisePath)
+    . (Join-Path $PSScriptRoot '..\skate-config.ps1')
+    $Log = Join-Path (Get-SkateConfig (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path).VisePath 'vise.log'
+}
 $Rest = @($Rest | Where-Object { $null -ne $_ })
 
 function Open-Bridge {
@@ -63,8 +67,9 @@ public static class VtbWin {
 '@
     }
     [void][VtbWin]::SetProcessDPIAware()
-    $proc = Get-Process -Name 'larp', 'game_scarlett_master' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-    if (-not $proc) { throw 'no game window (larp / game_scarlett_master) found' }
+    # the game window: a windowed process with vise_core.dll beside its exe (any runtime)
+    $proc = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -and (Test-Path -LiteralPath (Join-Path (Split-Path $_.Path) 'vise_core.dll')) } | Select-Object -First 1
+    if (-not $proc) { throw 'no game window found (a windowed program with vise_core.dll beside it)' }
     $h = $proc.MainWindowHandle
     $r = New-Object VtbWin+RECT
     [void][VtbWin]::GetClientRect($h, [ref]$r)

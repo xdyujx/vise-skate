@@ -17,7 +17,7 @@ $plan = @(
     @{ Id = 'gen-previews'; Title = 'Card previews'; Est = 4 },
     @{ Id = 'gen-parkrails'; Title = 'Skate park rails'; Est = 4 },
     @{ Id = 'plugin'; Title = 'Build the plugin (CMake)'; Est = 6 },
-    @{ Id = 'install'; Title = 'Install into larp'; Est = 1 })
+    @{ Id = 'install'; Title = 'Install into the VISE folder'; Est = 1 })
 if ($Mode -eq 'Player') {
     $plan = @(
         @{ Id = 'deps'; Title = 'Check dependencies'; Est = 2 },
@@ -28,7 +28,7 @@ if ($Mode -eq 'Player') {
         @{ Id = 'world-cache'; Title = 'World collision cache'; Est = 8 },
         @{ Id = 'world-rails'; Title = 'Map grind rails'; Est = 5 },
         @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = 4 },
-        @{ Id = 'install'; Title = 'Install into larp'; Est = 1 })
+        @{ Id = 'install'; Title = 'Install into the VISE folder'; Est = 1 })
 }
 Initialize-VsUi $plan
 function Wait-Demo([double]$s) { Start-Sleep -Milliseconds ([int](1000 * $s / [Math]::Max(0.05, $Speed))) }
@@ -42,7 +42,7 @@ try {
         Start-VsStep $id
         switch ($id) {
             'deps' {
-                $deps = if ($Mode -eq 'Player') { 'game', 'vicerpf', 'python', 'prebuilt', 'Skate 3', 'donor', 'larp bin' } else { 'game', 'vicerpf', 'python', 'cmake', 'cargo', 'VISE SDK', 'runtime' }
+                $deps = if ($Mode -eq 'Player') { 'game', 'vicerpf', 'python', 'prebuilt', 'Skate 3', 'donor', 'VISE folder' } else { 'game', 'vicerpf', 'python', 'cmake', 'cargo', 'VISE SDK', 'runtime' }
                 foreach ($d in $deps) { Wait-Demo 0.15; Write-VsCheck $d ok "(demo) $d found" }
                 End-VsStep done 'all found'
             }

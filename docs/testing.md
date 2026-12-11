@@ -63,7 +63,7 @@ itself. Use `native` (e.g. PAD::SET_CONTROL_VALUE_NEXT_FRAME 0x045C4FA1175DA798,
 | `send '<json>'` | any command |
 | `screenshot <file.png>` | copies the game window's screen area (no bridge needed; window visible, borderless / windowed) |
 
-Options: `-Pipe`, `-ConnectMs`, `-Log` (default `%LOCALAPPDATA%\CNF-Larp-Community\bin\vise.log`). Exit 1 when a
+Options: `-Pipe`, `-ConnectMs`, `-Log` (default `vise.log` in your VISE folder, `VisePath` of `setup.config.ps1`). Exit 1 when a
 reply has `ok: false`. Scenario format and the shipped scenarios: [tests/scenarios/README.md](../tests/scenarios/README.md).
 
 A run looks like this (from a run against a mock pipe, so the log checks have no mark):

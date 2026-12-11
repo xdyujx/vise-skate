@@ -261,7 +261,7 @@ switch between.
 ### label things in the world (and add them to the park editor)
 
 The world label editor is a separate free-camera tool (a VISE Luau script, `tools/luau/world_labels.luau`). Copy it
-into larp's `bin\scripts\` folder by hand; Setup doesn't install it. Labels are notes only: they don't change
+into `<VISE folder>\scripts\` by hand (the folder holding `vise_core.dll`); Setup doesn't install it. Labels are notes only: they don't change
 collision or skating. One use is to add real objects from the city (benches, barriers, ...) to the park editor's
 palette. *(Park picks: not yet tested in game.)*
 
@@ -326,7 +326,8 @@ everything else is in the [skate menu](#the-skate-menu):
 
 ## Settings (vise-skate.ini)
 
-`vise-skate.ini` sits in larp's `bin\plugins\` folder. Changes take effect the next time the game starts. The ones
+`vise-skate.ini` sits in `<VISE folder>\plugins\` (the folder holding `vise_core.dll`). Changes take effect the next time the game starts. Reinstalling keeps
+your edits; to get a newer version's keys and defaults, delete it (or run `install.ps1 -All`) and install again. The ones
 worth changing:
 
 | Key | Default | What it does |

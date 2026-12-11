@@ -81,7 +81,7 @@ TMP = os.path.join(AN, 'tmp')
 OUT_DEF = os.path.join(P.DATA, 'worldcache')
 PLACEMENTS = os.path.join(ROOT, 'extracted', '_analysis', 'objrails', 'placements.sqlite')
 NAMES = os.path.join(ROOT, 'extracted', '_analysis', 'objrails', 'names.tsv')
-LARP_BIN = P.BIN
+VISE_BIN = P.BIN
 PARTS_VER = 2
 
 CELL_MM = 64000
@@ -923,7 +923,7 @@ def validate(out_dir):
             if nl > 1e-9 and nzz >= 0.9 * nl:
                 pts.append(((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3))
         return pts
-    bake_dir = os.path.join(LARP_BIN, 'plugins', 'skate', 'bake')
+    bake_dir = os.path.join(VISE_BIN, 'plugins', 'skate', 'bake')
     for f in sorted(glob.glob(os.path.join(bake_dir, '*.bin'))):
         cx, cy, parts = read_skbk(f)
         for tris, src in parts:
@@ -936,7 +936,7 @@ def validate(out_dir):
             if tris:
                 compare(up_points(tris, max(1, len(tris) // 6000)), 'park prebake %d_%d (%d triangles, same .zbn source + props)'
                         % (cx, cy, len(tris)))
-    hw = os.path.join(LARP_BIN, 'plugins', 'skate', 'hostworld_1.bin')
+    hw = os.path.join(VISE_BIN, 'plugins', 'skate', 'hostworld_1.bin')
     if os.path.exists(hw) and os.path.exists(hw + '.kinds'):
         b = open(hw, 'rb').read()
         k = open(hw + '.kinds', 'rb').read()
@@ -947,7 +947,7 @@ def validate(out_dir):
                 fine += [(t[0], t[1], t[2]), (t[3], t[4], t[5]), (t[6], t[7], t[8])]
         compare(sorted(set(fine)), 'host world dump hostworld_1 fine lattice vertices (kind 1, LOS probes in game)')
     # the fine sampler's "reference ground z ... (ped ground probe)" lines in vise.log: GET_GROUND_Z at the player
-    vl = os.path.join(LARP_BIN, 'vise.log')
+    vl = os.path.join(VISE_BIN, 'vise.log')
     if os.path.exists(vl):
         rx = re.compile(r'= \((-?[\d.]+), (-?[\d.]+)\), reference ground z (-?[\d.]+) \(ped ground probe\)')
         pts = set()

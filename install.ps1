@@ -1,61 +1,66 @@
-# Install vise-skate into larp's bin folder (VISE must already be installed there).
-#   .\install.ps1                 copy every built / generated file newer than the installed copy. If the game is
-#                                 running, a dialog (on top of the game) asks first:
-#                                   Yes    = close the game, install, start the game again
-#                                   No     = wait until you close the game yourself, then install (no restart)
-#                                   Cancel = change nothing
-#   .\install.ps1 -All            copy even files that are not newer
-#   .\install.ps1 -ForceClose [-Restart]   close the game without asking; -Restart starts it again afterwards
+# Install vise-skate into your VISE folder: the folder holding vise_core.dll (VISE must already be installed there),
+# as chosen in the setup wizard (VisePath in setup.config.ps1). It works for any runtime that loads VISE.
+#   .\install.ps1                 copy every built / generated file newer than the installed copy
+#   .\install.ps1 -All            copy even files that are not newer, and reset the ini to the repo's (new keys and
+#                                 defaults; your old ini goes to the backup and the changed keys are listed)
+#   .\install.ps1 -VisePath <dir> install into this VISE folder for this run (instead of the configured one)
+#   .\install.ps1 -WhatIf         print what would be copied (source -> target) and change nothing (also while the
+#                                 game runs)
 #   .\install.ps1 -Config <file>  another configuration file (default setup.config.ps1)
-# Installs (paths under LarpBin):
-#   plugins\vise-skate.asi, plugins\vise-skate.ini          build\Release (setup.ps1 step 4) + the repo's ini
+#   .\install.ps1 -Stance Goofy   skate stance (default: Stance of the configuration, Regular): presentation_flags bit 3
+# The script never closes or starts the game. While the game runs (vise_core.dll in use) it installs only a lone
+# changed vise-skate.asi (VISE hot-reloads it when enable_plugin_watch = true in vise.ini); anything else (runtime,
+# data, ini) is refused with a message: close the game and run it again.
+# Installs (paths under the VISE folder):
+#   plugins\vise-skate.asi                                 build\Release (setup.ps1 step 4)
+#   plugins\vise-skate.ini                                 your installed ini is kept: only data_root / audio_cache
+#                                                          (SkateDataDir) and the stance bit are set in it; a first
+#                                                          install, -All, or deleting the installed ini takes the
+#                                                          repo's (with those three set)
 #   plugins\skate\SkateVRuntime.dll                        runtime\target\release (setup.ps1 step 2, cargo)
 #   mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr    generated\ (vise-vfs loose file: the board model)
 #   plugins\skate\data\skate_previews.bin, ramp_models.bin, park_rails.bin   generated\data (setup.ps1 step 3; the
 #                                                          plugin reads them at startup, ini data_dir; 2026-12-09)
 #   plugins\skate\worldcache\..., rails\prebake\..., cache\bounds\...   generated\world (only with setup.ps1 -WorldData)
 # Replaced files are backed up to <BackupDir>\vise-bin-<time>\; the last session's logs to <BackupDir>\logs\<time>\.
-# Agents: run it in the background; the dialog blocks until it is answered.
-#   .\install.ps1 -Stance Goofy   skate stance (default: Stance of the configuration, Regular): presentation_flags bit 3
 # In a release folder (bin\ holds the prebuilt vise-skate.asi + SkateVRuntime.dll) those are installed instead of the
 # build outputs.
-param([switch]$ForceClose, [switch]$Restart, [switch]$All, [string]$Config = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '')
+param([switch]$All, [switch]$WhatIf, [string]$VisePath = '', [string]$Config = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '')
 $ErrorActionPreference = 'Stop'
 $Repo = $PSScriptRoot
 . (Join-Path $Repo 'tools\skate-config.ps1')
 $C = Get-SkateConfig $Repo $Config
-$bin = $C.LarpBin
+$bin = if ($VisePath) { $VisePath } else { $C.VisePath }
 $gen = $C.GeneratedDir
-if (-not (Test-Path $bin)) { throw "LarpBin '$bin' not found (setup.config.ps1)" }
-if (-not (Test-Path (Join-Path $bin 'vise_core.dll'))) { Write-Warning "vise_core.dll not in ${bin}: install VISE first (the plugin needs it)" }
+if (-not $bin) { throw 'No VISE folder set: choose it in the setup wizard (VisePath in setup.config.ps1) or pass -VisePath <the folder holding vise_core.dll>' }
+if (-not (Test-Path (Join-Path $bin 'vise_core.dll'))) { throw "vise_core.dll not in '$bin': that is not a VISE folder (install VISE there first, or choose the folder holding vise_core.dll)" }
+if (-not (Test-Path (Join-Path $bin 'plugins'))) { throw "'$bin' has no plugins\ folder: install VISE there first" }
+$bin = (Resolve-Path -LiteralPath $bin).Path.TrimEnd('\')
 
-# The ini: the repo's, with data_root / audio_cache pointed at SkateDataDir and the stance in presentation_flags bit 3
-# (written to generated\ only when it changes, so an unchanged ini does not count as newer).
-$ini = "$Repo\vise-skate.ini"
+# The ini: your installed one (the repo's on a first install or with -All), with data_root / audio_cache pointed at
+# SkateDataDir and the stance in presentation_flags bit 3; written to generated\ only when it changes.
+$iniDst = "$bin\plugins\vise-skate.ini"
+$text = [IO.File]::ReadAllText($(if ((Test-Path $iniDst) -and -not $All) { $iniDst } else { "$Repo\vise-skate.ini" }))
 if (-not $Stance) { $Stance = if ($C.Stance) { $C.Stance } else { 'Regular' } }
-$goofy = $Stance -eq 'Goofy'
-if ($C.SkateDataDir -or $goofy) {
-    $text = [IO.File]::ReadAllText($ini)
-    if ($C.SkateDataDir) {
-        $text = $text -replace '(?m)^data_root=.*$', "data_root=$(Join-Path $C.SkateDataDir 'assets')"
-        $text = $text -replace '(?m)^audio_cache=.*$', "audio_cache=$(Join-Path $C.SkateDataDir 'audio')"
-    }
-    if ($text -match '(?m)^presentation_flags=(\d+)') {
-        $pf = [int]$Matches[1]; $pf = if ($goofy) { $pf -bor 8 } else { $pf -band (-bnot 8) }
-        $text = $text -replace '(?m)^presentation_flags=\d+', "presentation_flags=$pf"
-    }
-    $ini = "$gen\vise-skate.ini"
-    New-Item -ItemType Directory -Force $gen | Out-Null
-    if (-not (Test-Path $ini) -or [IO.File]::ReadAllText($ini) -ne $text) { [IO.File]::WriteAllText($ini, $text) }
+if ($C.SkateDataDir) {
+    $text = $text -replace '(?m)^data_root=.*$', "data_root=$(Join-Path $C.SkateDataDir 'assets')"
+    $text = $text -replace '(?m)^audio_cache=.*$', "audio_cache=$(Join-Path $C.SkateDataDir 'audio')"
 }
-if (-not $C.SkateDataDir) { Write-Warning 'SkateDataDir not set: the installed ini has an empty data_root (layer mode, no Skate simulation)' }
+if ($text -match '(?m)^presentation_flags=(\d+)') {
+    $pf = [int]$Matches[1]; $pf = if ($Stance -eq 'Goofy') { $pf -bor 8 } else { $pf -band (-bnot 8) }
+    $text = $text -replace '(?m)^presentation_flags=\d+', "presentation_flags=$pf"
+}
+else { Write-Warning "no presentation_flags line in the ini: stance '$Stance' not applied (install -All to take the repo's ini)" }
+$ini = "$gen\vise-skate.ini"
+New-Item -ItemType Directory -Force $gen | Out-Null
+if (-not (Test-Path $ini) -or [IO.File]::ReadAllText($ini) -ne $text) { [IO.File]::WriteAllText($ini, $text) }
+if (-not $C.SkateDataDir -and $text -match '(?m)^data_root=\s*$') { Write-Warning 'SkateDataDir not set: the installed ini has an empty data_root (layer mode, no Skate simulation)' }
 
-# "<file>|<folder under bin>"; a release folder's bin\ holds the prebuilt plugin and runtime.
+# "<file>|<folder under the VISE folder>"; a release folder's bin\ holds the prebuilt plugin and runtime.
 $asi = if (Test-Path "$Repo\bin\vise-skate.asi") { "$Repo\bin\vise-skate.asi" } else { "$Repo\build\Release\vise-skate.asi" }
 $dll = if (Test-Path "$Repo\bin\SkateVRuntime.dll") { "$Repo\bin\SkateVRuntime.dll" } else { "$Repo\runtime\target\release\SkateVRuntime.dll" }
 $entries = @(
     "$asi|plugins",
-    "$ini|plugins",
     "$dll|plugins\skate",
     "$Repo\teleports.txt|plugins\skate",  # 2026-12-10: built-in teleports (saved ones: teleports_user.txt, never overwritten)
     "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate",
@@ -79,30 +84,19 @@ foreach ($t in $trees) {
     })
 }
 
-$gameNames = 'larp', 'game_scarlett_master'
-$wasRunning = $false
-function Test-GameRunning { [bool](Get-Process -Name $gameNames -ErrorAction SilentlyContinue) }
-function Wait-GameExit([int]$Seconds) {
-    $deadline = if ($Seconds -gt 0) { (Get-Date).AddSeconds($Seconds) } else { [datetime]::MaxValue }
-    while ((Test-GameRunning) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-    -not (Test-GameRunning)
-}
-function Show-InstallPrompt([string[]]$Files) {
-    Add-Type -AssemblyName System.Windows.Forms
-    # An invisible topmost owner keeps the box above the (borderless) game window.
-    $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }
-    $owner.Show(); $owner.Activate()
-    $shown = if ($Files.Count -gt 12) { @($Files[0..11]) + "... and $($Files.Count - 12) more" } else { $Files }
-    $text = "A new vise-skate build is ready:`n  $($shown -join "`n  ")`n`n" +
-            "Yes:  close the game, install, start it again`n" +
-            "No:  install when you close the game yourself`n" +
-            "Cancel:  change nothing"
-    try { "$([System.Windows.Forms.MessageBox]::Show($owner, $text, 'vise-skate install: restart the game?', 'YesNoCancel', 'Question', 'Button1'))" }
-    finally { $owner.Close(); $owner.Dispose() }
-}
-
-# What would be installed (decided before asking, so an up-to-date install never prompts).
+# What would be installed. The ini goes in when its text differs from the installed one (not by file time).
 $todo = @()
+if (-not (Test-Path $iniDst) -or [IO.File]::ReadAllText($iniDst) -ne $text) {
+    $todo += [pscustomobject]@{ Src = $ini; Dst = $iniDst }
+    if (Test-Path $iniDst) {
+        # key=value lines (the last one wins, as in the plugin); a changed, new or removed key is listed
+        function Get-IniKeys([string]$t) { $h = @{}; foreach ($m in [regex]::Matches($t, '(?m)^(\w+)=(.*?)\r?$')) { $h[$m.Groups[1].Value] = $m.Groups[2].Value }; $h }
+        $old = Get-IniKeys ([IO.File]::ReadAllText($iniDst)); $new = Get-IniKeys $text
+        $changed = @(@($old.Keys) + @($new.Keys) | Sort-Object -Unique | Where-Object { $old[$_] -cne $new[$_] } |
+            ForEach-Object { "$_ = $(if ($old.ContainsKey($_)) { $old[$_] } else { '(new)' }) -> $(if ($new.ContainsKey($_)) { $new[$_] } else { '(removed)' })" })
+        if ($changed) { Write-Host "vise-skate.ini keys that change ($($changed.Count)):`n  $($changed -join "`n  ")" }
+    }
+}
 foreach ($entry in $entries) {
     $src, $sub = $entry -split '\|', 2
     if (-not (Test-Path $src)) { Write-Host "skip (not built)  $src"; continue }
@@ -110,46 +104,30 @@ foreach ($entry in $entries) {
     if ((Test-Path $dst) -and -not $All -and (Get-Item $src).LastWriteTime -le (Get-Item $dst).LastWriteTime) { continue }
     $todo += [pscustomobject]@{ Src = $src; Dst = $dst }
 }
-if (-not $todo) { Write-Host 'Nothing newer to install.'; return }
+if (-not $todo) { Write-Host "Nothing newer to install into $bin."; return }
+
+$running = Test-ViseRunning $bin
+$needRestart = @(if ($running) { $todo | Where-Object { (Split-Path $_.Dst -Leaf) -ne 'vise-skate.asi' } })
+if ($WhatIf) {
+    Write-Host "Would install into ${bin}:"
+    $todo | ForEach-Object { Write-Host "  $($_.Src) -> $($_.Dst)" }
+    if ($needRestart) { Write-Host "The game is running: a real install would refuse ($($needRestart.Count) file(s) are only read at game start)." }
+    return
+}
+if ($needRestart) {
+    throw "The game is running (vise_core.dll in $bin is in use). These files are only read at game start, so nothing was installed:`n  $(($needRestart.Dst | Select-Object -First 12) -join "`n  ")`nClose the game, then run the install again."
+}
+if ($running) { Write-Host 'The game is running: installing the plugin alone (VISE hot-reloads it when enable_plugin_watch = true in vise.ini).' }
 
 # Keep the last session's logs: a game start rewrites vise.log and the skate runtime logs.
-function Save-GameLogs {
-    $logs = @("$bin\vise.log", "$bin\plugins\skate\skatev-runtime.log", "$bin\plugins\skate\SkateVRuntime-crash.log") | Where-Object { Test-Path $_ }
-    if (-not $logs) { return }
+$logs = @("$bin\vise.log", "$bin\plugins\skate\skatev-runtime.log", "$bin\plugins\skate\SkateVRuntime-crash.log") | Where-Object { Test-Path $_ }
+if ($logs -and -not $running) {
     $dir = Join-Path $C.BackupDir "logs\$(Get-Date -Format yyyyMMdd-HHmmss)"
     New-Item -ItemType Directory -Force $dir | Out-Null
     foreach ($l in $logs) { Copy-Item $l $dir }
     Write-Host "Logs of the last session saved: $dir"
 }
 
-if (Test-GameRunning) {
-    $close = [bool]$ForceClose
-    if (-not $ForceClose) {
-        $answer = Show-InstallPrompt ($todo | ForEach-Object { Split-Path $_.Src -Leaf })
-        Write-Host "Install prompt answered: $answer at $(Get-Date -Format HH:mm:ss)"
-        switch ($answer) {
-            'Yes'   { $close = $true; $Restart = $true }
-            'No'    {
-                Write-Host 'Waiting for you to close the game ...'
-                [void](Wait-GameExit 0)
-                Start-Sleep -Milliseconds 1000  # let file handles on the .asi files go
-                Write-Host "Game closed by you at $(Get-Date -Format HH:mm:ss)."
-            }
-            default { Write-Host 'Cancelled: nothing was changed.'; return }
-        }
-    }
-    if ($close -and (Test-GameRunning)) {
-        $running = @(Get-Process -Name $gameNames -ErrorAction SilentlyContinue)
-        $wasRunning = $true
-        Write-Host "Closing the game: $($running.Name -join ', ') (pid $($running.Id -join ', '))"
-        $running | Stop-Process -Force
-        if (-not (Wait-GameExit 20)) { throw 'The game did not exit within 20 s. Nothing was changed.' }
-        Start-Sleep -Milliseconds 500  # let file handles on the .asi files go
-        Write-Host 'Game closed.'
-    }
-}
-
-Save-GameLogs
 $backup = Join-Path $C.BackupDir "vise-bin-$(Get-Date -Format yyyyMMdd-HHmmss)"
 $i = 0
 foreach ($t in $todo) {
@@ -163,7 +141,7 @@ foreach ($t in $todo) {
 }
 # 2026-12-10: 0.10.0-exp put the board on mint_counter_deli_04a.zdr (reverted: that counter is placed in the world)
 $old = "$bin\mods\stream\vise_skate\mint_counter_deli_04a.zdr"
-if (Test-Path $old) {
+if ((Test-Path $old) -and -not $running) {
     New-Item -ItemType Directory -Force $backup | Out-Null; Move-Item $old $backup -Force
     Write-Host "Removed the deli-counter board override (moved to $backup): $old"
 }
@@ -173,10 +151,4 @@ if ($shownTodo) {
 }
 if ($i -gt $shownTodo.Count) { Write-Host "+ $($i - $shownTodo.Count) world data files" }
 if (Test-Path $backup) { Write-Host "Previous copies: $backup" }
-
-if ($Restart -and $wasRunning) {
-    if (-not (Test-Path $C.Launcher)) { throw "Launcher '$($C.Launcher)' not found: start the game yourself." }
-    Start-Process -FilePath $C.Launcher -WorkingDirectory (Split-Path $C.Launcher)
-    Write-Host "Game restarted ($($C.Launcher)) at $(Get-Date -Format HH:mm:ss)."
-}
-elseif ($Restart) { Write-Host 'The game was not running: not started.' }
+Write-Host "Installed into $bin"

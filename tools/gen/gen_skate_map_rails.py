@@ -29,7 +29,7 @@ Output (per 64 m cell, the bake grid: cx = floor(x / 64)):
 
 Run (whole map, ~minutes, cached per container in extracted/_analysis/maprails/cache/):
   python -I tools/gen/gen_skate_map_rails.py --jobs 24
-  python -I tools/gen/gen_skate_map_rails.py --out "%LOCALAPPDATA%\\CNF-Larp-Community\\bin\\plugins\\skate\\rails\\prebake"
+  python -I tools/gen/gen_skate_map_rails.py --out "<VISE folder>\\plugins\\skate\\rails\\prebake"
 Options: --only <substring of a container path> (test runs), --region x0 y0 x1 y1 (cells written), --refresh.
 """
 import argparse

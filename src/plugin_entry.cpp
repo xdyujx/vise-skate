@@ -261,7 +261,7 @@ std::vector<std::string> split(const std::string& s) {
     return out;
 }
 
-// Relative paths are relative to larp's bin folder (the parent of plugins\).
+// Relative paths are relative to the VISE folder (vise_core.dll's folder, the parent of plugins\).
 std::wstring resolve_path(const std::wstring& bin, const std::string& p) {
     if (p.empty()) return {};
     std::wstring w = widen(p);

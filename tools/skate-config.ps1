@@ -6,9 +6,9 @@ function Get-SkateConfig([string]$Repo, [string]$Path = '') {
     $cfg = @{}
     if (Test-Path $Path) { $cfg = & $Path }
     elseif ($explicit) { throw "Config file not found: $Path" }
+    if (-not $cfg.VisePath -and $cfg.LarpBin) { $cfg.VisePath = $cfg.LarpBin }  # configurations written before 2026-12-11
     $defaults = @{ CMake = 'cmake'; Generator = 'Visual Studio 18 2026'; Cargo = 'cargo'; Python = 'python';
-                   Vicerpf = 'vicerpf.exe'; LarpBin = "$env:LOCALAPPDATA\CNF-Larp-Community\bin";
-                   Launcher = "$env:LOCALAPPDATA\CNF-Larp-Community\series-s.cmd"; BackupDir = ''; GeneratedDir = '';
+                   Vicerpf = 'vicerpf.exe'; VisePath = ''; BackupDir = ''; GeneratedDir = '';
                    GameDir = ''; ViseDir = ''; SkateDataDir = '';
                    SkateDisc = ''; SkatePython = ''; SkateDonorDir = ''; SkateXma = ''; Stance = 'Regular' }
     foreach ($k in @($defaults.Keys)) {
@@ -20,4 +20,15 @@ function Get-SkateConfig([string]$Repo, [string]$Path = '') {
     if (-not $cfg.BackupDir) { $cfg.BackupDir = Join-Path $Repo 'backups' }
     if (-not $cfg.SkatePython) { $cfg.SkatePython = $cfg.Python }
     $cfg
+}
+
+# The game is running when the VISE folder's vise_core.dll is loaded: opening it for exclusive write then fails with a
+# sharing violation (IOException 32/33; seen with vodka 2026-12-11). Works for any runtime. Access denied (read-only
+# file, missing rights) does not mean running.
+function Test-ViseRunning([string]$Dir) {
+    try { ([IO.File]::Open((Join-Path $Dir 'vise_core.dll'), 'Open', 'ReadWrite', 'None')).Dispose(); return $false }
+    catch {
+        $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+        return ($e -is [IO.IOException]) -and (($e.HResult -band 0xFFFF) -in 32, 33)
+    }
 }

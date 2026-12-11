@@ -1,7 +1,7 @@
 """Runtime data files of vise-skate (2026-12-09 runtime-data): the writer half (the reader is src/skate_data.cpp).
 
 The plugin carries no game-derived data: the generators write these files into generated/data/ and install.ps1 copies
-them to larp's bin\\plugins\\skate\\data\\, where vise-skate.asi reads them at startup (ini data_dir).
+them to <VISE folder>\\plugins\\skate\\data\\, where vise-skate.asi reads them at startup (ini data_dir).
 
   skate_previews.bin  magic SKPV  card thumbnails (gen_skate_previews.py)
   ramp_models.bin     magic SKRM  placeable ramp models + collision triangles (gen_skate_ramp_models.py)

@@ -8,8 +8,8 @@ with the same variables set:
   VISE_SKATE_VICERPF    vicerpf.exe (RPF9 tool; default: vicerpf.exe on PATH)
   VISE_SKATE_GENERATED  output folder (default: <repo>/generated)
   VISE_SKATE_CENSUS     skate_rail_census.exe (default: built by setup.ps1 under generated/work/skate_rail_census)
-  VISE_SKATE_BIN        larp's bin folder, for the optional install-only data (default:
-                        %LOCALAPPDATA%/CNF-Larp-Community/bin)
+  VISE_SKATE_BIN        your VISE folder (the folder holding vise_core.dll; setup.ps1: VisePath), for the
+                        optional install-only data (default: not set)
   VISE_SKATE_PROGRESS   set (by setup.ps1): progress() prints '##VS progress pct=.. msg=".."' lines (the setup
                         progress protocol, tools/setup-ui.ps1)
 
@@ -46,7 +46,7 @@ ZDR = os.path.join(GEN, 'mods', 'stream', 'vise_skate', 'mint_skateboards_dsp_01
 VICERPF = _env('VISE_SKATE_VICERPF', 'vicerpf.exe')
 CENSUS = _env('VISE_SKATE_CENSUS', os.path.join(WORKROOT, 'skate_rail_census', 'target', 'release',
                                                   'skate_rail_census.exe'))
-BIN = _env('VISE_SKATE_BIN', os.path.join(os.environ.get('LOCALAPPDATA', ''), 'CNF-Larp-Community', 'bin'))
+BIN = _env('VISE_SKATE_BIN', '')
 
 _game = _env('VISE_SKATE_GAME')
 if not _game or not os.path.isfile(os.path.join(_game, 'game_scarlett_master.exe')):
