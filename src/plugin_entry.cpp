@@ -3665,8 +3665,6 @@ void VISE_CALL on_rails_toggle(void*, int32_t on) { rails::set_enabled(on != 0);
 void VISE_CALL on_dynamic_toggle(void*, int32_t on) { dynamic::set_enabled(on != 0); }
 void VISE_CALL on_ped_parts_toggle(void*, int32_t on) { dynamic::set_ped_parts(on != 0); }  // 2026-12-09 dynbounds
 void VISE_CALL on_rt_verbose_toggle(void*, int32_t on) { g_rt_verbose.store(on != 0); }
-void VISE_CALL on_pose_pass_toggle(void*, int32_t on) { skel::hook_set_passthrough(on != 0); }
-void VISE_CALL on_pose_publish_toggle(void*, int32_t on) { pose::set_publish(on != 0); }
 void VISE_CALL on_view_toggle(void*, int32_t on) { g_view_on.store(on != 0); }
 void VISE_CALL on_bake_toggle(void*, int32_t on) { bake::set_enabled(on != 0); }
 void VISE_CALL on_wcache_toggle(void*, int32_t on) { wcache::set_enabled(on != 0); }  // 2026-12-09 worldcache
@@ -4618,8 +4616,8 @@ void try_attach_menu() {
                               &p.page) != VISE_OK)
         return;
     if (ext->register_submenu(kDebugPageId, "Skate: debug",
-                              "vise-skate tests and probes: ground sample, pad, controls, hold, skeleton, pose hook, "
-                              "world stats. Results go to the log ([skate]).",
+                              "vise-skate timing logs, A/B switches and probes: ground sample, pad, controls, world "
+                              "stats, rails. Results go to the log ([skate]).",
                               &p.debug_page) != VISE_OK)
         p.debug_page = 0;
     const char* dbg = p.debug_page ? kDebugPageId : kPageId;
@@ -4696,29 +4694,16 @@ void try_attach_menu() {
     act(kPageId, p.text_api ? "Skate: ..." : "Status (logged)", "Logs the full status ([skate] in the log).", kRStatus,
         &p.status_item);
     // ---- Skate: debug (2026-12-08 reorg: toggles on top, then actions; bake rows moved to 'Skate: bake') ----
-    tog(dbg, "Log panel (on/off)", "Shows the last [skate] log lines top-left of the game (borderless window; ini "
-        "log_panel*).", log_panel::enabled(), &log_panel::menu_toggle);
+    // 2026-12-10 (user): the two timing logs first; the finished pose / garment / bone-watch / matrix A/B rows and the
+    // hold / skeleton / pose-writer tests left the menu (their code and ini keys stay; the pad card's Debug page keeps
+    // its own rows)
     tog(dbg, "Perf profile (logged)", "One [skate] perf: line per second: game frame time / fps, our tick and each "
         "subsystem (walls, fine, rails, push, pose tick + hook, legend window, audio, ...).", false, &on_perf_toggle);
-    tog(dbg, "A/B: Pose hook pass-through", "On: the pose hook only calls the game's writer (no pose, timing still "
-        "logged). Compare FPS with Perf profile on.", false, &on_pose_pass_toggle);
-    // 2026-12-09 anim-inject (PORT.md section 45)
-    tog(dbg, "A/B: Matrix placement (no per-tick teleport)", "On: the ped is moved by writing its matrix each tick; "
-        "the teleport natives run only every ainj_native_ms (ini ainj_matrix_place). "
-        "Log: [skate] ainj:.", ainj::matrix_place_on(), &ainj::menu_matrix_place_toggle);
-    // 2026-12-09 garments (PORT.md section 46); 2026-12-10 review S9: the linked / palette / frag / capture / render
-    // copy rows deleted
-    tog(dbg, "A/B: Garments: bind-relative (ovr_rel)", "Off: garments / hat / props keep the game's transform relative "
-        "to their nearest posed bone. On: held at bind relative to it (ini ovr_rel=1; face and MH_ helpers keep the "
-        "game's, ini ovr_bind_keep).", garments::ovr_bind_on(), &garments::menu_ovr_bind_toggle);
-    tog(dbg, "A/B: Bone watch (hardware, 5 s)", "On while skating: hardware watchpoints log which game code writes / reads "
-        "a shirt bone, the head and the pose buffer pointer for bonewatch_seconds (crouch meanwhile), then [skate] "
-        "bonewatch: lines. Switch off and on again for another run.", false, &bonewatch::menu_toggle);
-    tog(dbg, "A/B: Bone watch: anim frame (hardware, 5 s)", "On while skating: the same on GTA's anim output frame "
-        "(the shirt bone's and SKEL_Spine3's tracks): who copies / reads the frame before and after our injection. "
-        "Log: [skate] bonewatch:.", false, &bonewatch::menu_toggle_frame);
-    tog(dbg, "A/B: Pose publish to the hook", "Off: the pose is still computed each tick but not handed to the hook.",
-        true, &on_pose_publish_toggle);
+    tog(dbg, "Runtime verbose log", "The runtime's own verbose log (sv_set_verbose_log): its perf lines (sim tick, "
+        "install) and collision rebuild times in plugins\\skate\\skatev-runtime.log. Off by default.", false,
+        &on_rt_verbose_toggle);
+    tog(dbg, "Log panel (on/off)", "Shows the last [skate] log lines top-left of the game (borderless window; ini "
+        "log_panel*).", log_panel::enabled(), &log_panel::menu_toggle);
     tog(dbg, "A/B: Legend window", "Off: no legend window at all (not created; no hint box either).", true,
         &on_legend_window_toggle);
     tog(dbg, "A/B: Wall rays", "Off: no new wall rays (the cached walls stay).", true, &on_walls_rays_toggle);
@@ -4732,8 +4717,6 @@ void try_attach_menu() {
     tog(dbg, "A/B: Ped body shapes", "On: nearby peds collide as capsules posed from their bones (farther ones as one "
         "upright capsule); off: peds are boxes again (ini dyn_ped_parts).", dynamic::ped_parts_enabled(),
         &on_ped_parts_toggle);  // 2026-12-09 dynbounds
-    tog(dbg, "A/B: Runtime verbose log", "The runtime's own verbose log (sv_set_verbose_log); off by default.", false,
-        &on_rt_verbose_toggle);
     act(dbg, "World stats (logged)", "Logs the wall cache, rails and the tracked vehicles / peds.", kRWorldStats,
         nullptr);
     act(dbg, "Sample ground now", "Probes a heightfield around the player, spread over ticks; logs probes, triangles "
@@ -4744,20 +4727,9 @@ void try_attach_menu() {
         nullptr);
     act(dbg, "Suppress controls (10 s test)", "Disables the skate control set for 10 s; logs the pad against "
         "IS_CONTROL_PRESSED. Try to walk, sprint, jump.", kRSuppressTest, nullptr);
-    act(dbg, "Hold player (test)", "Freeze, collision / gravity / ragdoll off; reads the state back now and after 1 s.",
-        kRHold, nullptr);
-    act(dbg, "Release", "Restores what Hold changed and reads it back.", kRRelease, nullptr);
-    act(dbg, "Skeleton probe (logged)", "Resolves the player's skeleton, checks it against the bone natives and dumps "
-        "every bone to plugins\\skate\\skeleton_<model>.json.", kRSkelProbe, nullptr);
     act(dbg, "Character report (logged)", "Current player model: height, arm / leg chains, limb and roll-bone twist "
         "axes, the runtime's fitted lengths, ground offset vs ped_z_offset; writes plugins\\skate\\character_<model>.json.",
         kRCharReport, nullptr);
-    act(dbg, "Pose hook test (head, 5 s)", "Swings the head through the pose hook while you stand. Logs hook install "
-        "and per-second counts.", kRPoseHookTest, nullptr);
-    act(dbg, "Pose write test (head, 5 s)", "Old tick-time write test (the game overwrites it by design).", kRPoseTest,
-        nullptr);
-    act(dbg, "Find pose writer (2 s watch)", "Hardware write watch on the head's pose records: logs which game code "
-        "writes them. Stand still.", kRWatch, nullptr);
     auto act_fn = [&](const char* page, const char* label, const char* desc, menu_action_fn fn) {
         menu_handle_t h = 0;
         if (p.item_count < static_cast<int>(std::size(p.items)) &&
