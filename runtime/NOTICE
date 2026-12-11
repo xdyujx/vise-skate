@@ -15,6 +15,20 @@ Modified by xdyujx for GTA VI (vise-skate), 2026-12-09:
       f6a62c7  Skate engine patch 0052 (GTA-style vertical look): .../physics/camera_output.rs
       3dbbc01  Skate engine patch 0053 (SKATEV_HULK host contacts): .../physics/host_bodies.rs, skeleton_feedback.rs
     Each changed file starts with a "Modified by xdyujx for GTA VI (vise-skate), 2026-12-09" line.
+  - 2026-12-10: Skate engine patch 0054 (wipeout request reasons kept for the host's bail log):
+    .../physics/skater.rs, player_state/selection.rs, bridge/bail.rs; skatev-runtime/src/worker.rs (bail line).
+  - 2026-12-10: Skate engine patch 0055 (SKATEV_WIPEOUT_IGNORE: wipeout request reasons the host masks out never
+    count; the host's forgiving / off wipeout modes): skate/crates/skate-core/src/player/wipeout/requests.rs.
+  - 2026-12-11: GTA VI StaticBounds store reader + shadow comparison (SKATEV_LIVE_STATIC_BOUNDS): skatev-runtime/src/
+    static_bounds.rs (new), lib.rs (module), live.rs (read_mem shared), worker.rs (host worlds handed to the shadow
+    thread).
+  - 2026-12-11: live_static_bounds=on (live StaticBounds pieces merged over the host's world-cache tiles, rebuilds on
+    store / host-set changes): skatev-runtime/src/static_bounds.rs, world.rs (around_on, HostWorld::tile), lib.rs
+    (material bit 31 = tile), worker.rs (rebuild requests, host-push gating).
+  - 2026-12-11: live prop shapes (SKATEV_LIVE_PROP_SHAPES: props' / movers' bounds read from memory through entity ->
+    physics instance -> archetype, shadow comparison with the file templates, on mode uses them): skatev-runtime/src/
+    prop_shapes.rs (new), static_bounds.rs (decode_bound, prop rule set, type 13 box), dynamic.rs (Templates),
+    lib.rs (sv_note_prop_entity export), include/skatev_runtime.h (SvNotePropEntityFn).
   - vendoring: skate/ holds the Skate engine already patched (the mashup's skate/ at ab43b8a + patches/skate
     0001-0053, as SK8V's tools/prepare-skate-overlay.ps1 materialises it into build/overlay/skate; the patches are
     kept in patches/skate for reference and are NOT to be applied again); Cargo.toml is SK8V's rust/Cargo.toml without

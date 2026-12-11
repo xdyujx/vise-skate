@@ -82,6 +82,9 @@ struct Entity {
     float t_world[3];  // t_rem + 32 * sector (x, y)
 };
 bool read_entity(const Pose& p, Entity& e);
+// 2026-12-10 review S2: the same reads through range caches (no VirtualQuery per call); pose tick only
+bool read_entity_tick(const Pose& p, Entity& e);
+bool read_rec_tick(uintptr_t at, Rec& out);
 // model-space point -> world, as the game's 0x04FB4F10 does (translation from the decoded row)
 void to_world(const Entity& e, const float p[3], float out[3]);
 
@@ -121,6 +124,8 @@ enum PoseMode : uint8_t {
     kPoseRotateLocal = 2,  // local.q := local.q * q, then object := parent object * local (tests)
     kPoseSetLocal = 3,     // local.q/t := (q, t) (the game's local scale kept), object := parent object * local
     kPoseGameRot = 4,      // 2026-12-10 gun aim: object.q := nlerp(q, the game's object q, lt[0]); object.t := t
+    kPoseFollowLook = 5,   // 2026-12-10 gun aim: follow, then turn the bone so its forward (q[0..2], bone object
+                           // frame) points at t (model-space unit direction): lt[0] share of the angle, at most lt[1] rad
                            // (2026-12-08: ini pose_bind, helpers held at their bind local instead of the game's)
 };
 struct PoseEntry {
@@ -161,9 +166,6 @@ struct HookStats {
     uint64_t injected = 0, inj_bones = 0, inj_refused = 0, inj_failed = 0;
     // 0.8.0: bones with one channel written; channel counts per InjCat (kInjOk = channels written)
     uint64_t inj_partial = 0, inj_cat[kInjCats] = {};
-    // 0.8.0 sibling skeletons (clothes / hair / hat posed from the player's anim output): plans live, calls applied,
-    // bones written, calls skipped (header changed / no fresh snapshot / torn snapshot)
-    uint64_t sib_plans = 0, sib_calls = 0, sib_bones = 0, sib_skipped = 0, sib_torn = 0;
     // 0.8.0b: post pass entries redone / skipped (already right from the injected frame), garment bones re-anchored
     uint64_t post_done = 0, post_skipped = 0, reanchored = 0;
     std::string inj_why;  // last whole-call refusal reason
@@ -200,7 +202,6 @@ struct HookPerf {
     uint64_t calls = 0, matches = 0, busy = 0;  // totals (the caller diffs them)
     uint64_t timed = 0, other_n = 0, vq_calls = 0;
     double pre_us = 0, post_us = 0, orig_us = 0, max_ours_us = 0, other_us = 0;  // sums (max: max)
-    double sib_us = 0;  // sibling skeleton passes (sum)
     bool pass = false, output = false, target = false;
 };
 void hook_perf(HookPerf& p);
@@ -240,15 +241,6 @@ void hook_diag_arm(const uint8_t* cat, uint32_t n, uint32_t window_ms);
 // true once both checks finished (or timed out); copies the results and disarms
 bool hook_diag_take(HookDiag& out);
 
-// ---- 0.8.0 sibling skeletons (PORT.md section 21) ----
-// The hook notes every other skeleton posed from the player's anim output (same output pointer as the player's last
-// writer call). sib_tick (tick) turns each into a plan: its bones mapped to the player's by id16 (else id32);
-// mapped bones whose parent maps to the player bone's parent copy the player's local (as posed by us), other mapped
-// bones copy the player's object record when both roots agree, unmapped descendants follow. After the original writer
-// runs for that skeleton, the hook applies the plan from a snapshot of the player's records taken after our apply
-// (double-buffered, sequence-checked: no lock). Plans unseen for 3 s are dropped. `log` gets one line per plan made.
-void sib_set_enabled(bool on);  // 0.8.0b: off by default (animation-pipeline.md section 4: false positives)
-
 // ---- 0.8.0b garment / helper re-anchoring (animation-pipeline.md to-do 3) ----
 // Per bone: slot, its parent's slot (-1 root), the anchor's slot (nearest SKEL_Pelvis / SKEL_Spine* ancestor) and the
 // path below the anchor down to the bone (global bone indices + bind locals), parents first.
@@ -275,180 +267,41 @@ struct InjCode {
     uint8_t rot, trans;  // InjCat
 };
 uint32_t inj_codes(const PoseFrame& f, InjCode* out, uint32_t max);
-void sib_tick(const Pose& player, std::vector<std::string>& log);
-struct SibInfo {
-    uintptr_t skel = 0;
-    uint32_t total = 0, slots = 0, mapped_local = 0, mapped_object = 0, follow = 0;
-    uint64_t applied = 0;
-};
-uint32_t sib_list(SibInfo* out, uint32_t max);
 
 // ---- 2026-12-09 anim-inject (PORT.md section 45, notes/2026-12-09-anim-inject.md) ----
-// The player's anim batch (motion tree -> frame -> POSE job / our hook -> CONSUMER job: attachments 0x04EE3000,
-// fragment sync) runs on a job worker at its own time, and at times only every other game frame ([mem] 2026-12-09:
-// 12 player writer calls vs 25 published frames in a second). World-space outputs of that batch (attached props
-// such as a hat: 0x04EE3000 -> 0x00075A70 reads entity matrices at +0x50, sector-packed translation at +0x80
-// [ghidra]) use the entity matrix as it is at that moment, while the body is skinned with the matrix at render time.
-//
-// Anim stamp: at each player writer call (pre_writer, under `reading`) the hook records the call count, its QPC time
-// and the entity's world translation (S+8 = entity +0x50 matrix: rows at +0x00/+0x10/+0x20, translation remainder at
-// +0x30 and int16 sector x/y at +0x3C/+0x3E: world = rem + 32 * sector) before and after the optional hook placement.
-struct AnimStamp {
-    uint64_t calls = 0, qpc = 0;          // player writer calls seen by pre_writer (total), QPC of the last one
-    float before[3] = {}, after[3] = {};  // entity world translation at that call: as found / after hook placement
-    uint64_t hp_writes = 0, hp_skips = 0; // hook placements written / refused (move above max, pointer changed)
-    uint64_t hp_idle = 0;                 // hook placement on, but the call came early after the tick (not needed)
-    double hp_move_sum = 0;               // metres moved by the hook placements (sum)
-    float hp_move_max = 0;
-};
-bool anim_stamp(AnimStamp& out);  // tick; false = torn read or no call yet
-// Hook placement (ainj_hook_place): at each player writer call, before the original, the entity translation becomes
-// base + vel * lead_s (where the next script tick will put the ped), when that is within max_m of the current one
-// and the matrix pointer is `ent` (validated on the tick). Translation lanes only (w lanes / sector, rows untouched).
-struct HookPlace {
-    bool on = false;
-    uintptr_t ent = 0;
-    float base[3] = {}, vel[3] = {};
-    float lead_s = 0, max_m = 1.5f;
-    // adaptive lead: a call less than min_elapsed_qpc after pub_qpc (the tick that published this) belongs to the frame
-    // of that tick (the matrix already holds base): nothing is written. 0 = always write.
-    uint64_t pub_qpc = 0, min_elapsed_qpc = 0;
-};
-void hook_place_set(const HookPlace& hp);  // tick
-// Entity matrix by pointer (S+8). read: guarded. write (ainj_matrix_place): rows (nullptr = keep) xyz lanes and the
+// Entity matrix (S+8 = entity +0x50: rows at +0x00/+0x10/+0x20, translation remainder at +0x30 and int16 sector x/y
+// at +0x3C/+0x3E: world = rem + 32 * sector). The anim-stamp diag and hook placement were deleted 2026-12-10 (review
+// S4: 1 player anim batch per tick, world-true pose). By pointer (S+8). read: guarded. write (ainj_matrix_place): rows (nullptr = keep) xyz lanes and the
 // world translation as remainder against the CURRENT sector (refused if the remainder would exceed 96 m or the move
 // exceeds max_move_m); w lanes untouched; region + SEH guarded. Tick only.
 bool read_entity_at(uintptr_t ent, Entity& e);
 bool write_entity_at(uintptr_t ent, const float (*rows)[3], const float t_world[3], float max_move_m, std::string& why);
-// DOF coverage of the player's index table as the hook last checked it (all bones, not only the posed ones).
-struct DofCoverage {
-    uint32_t bones = 0;
-    uint32_t rot[kInjCats] = {}, trans[kInjCats] = {};  // bones per table code (kInjOk = private track)
-    bool ok = false;
-};
-bool dof_coverage(DofCoverage& out);
 
 
-// ---- 2026-12-09 garments (code/brain/world/skate/notes/2026-12-09-garments.md, PORT.md section 46). NOT run in game.
-// "Linked" skeletons: skeleton objects other than S whose entity matrix pointer (+8) is the player's. Found by the
-// writer hook, the render palette hook (0x04E332B0) and the tick's pointer scan; each gets a plan by id16 (the
-// sibling machinery: copy object / follow from our post-writer snapshot) applied at its own writer call, right before
-// its palette is built, and (link_post) from the player's post-writer pass.
-struct LinkConfig {
-    bool on = false;     // detection + plans (logged)
-    bool apply = false;  // write our pose into linked skeletons
-    bool post = false;   // also from the player's post-writer pass
-};
-void link_config(const LinkConfig& c);
-LinkConfig link_config_now();
-void link_set_player(const Pose& p);              // tick: publishes S+8 and the part pointers for the hooks
-void link_watch(const int16_t* slots, uint32_t n);  // slots the palette hook compares with our snapshot (max 8)
-void link_note_scan(uintptr_t S);                 // tick scan found S
-// true when S looks like a skeleton object of the entity matrix `ent` (header sane, guarded read)
-bool skeleton_of_entity(uintptr_t S, uintptr_t ent, uint32_t* total, uint32_t* slots);
-void link_tick(const Pose& player, std::vector<std::string>& log);  // plans for new candidates
-void link_forget();
-struct LinkCandInfo {
-    uintptr_t skel = 0;
-    uint32_t src = 0;  // 1 writer, 2 palette, 4 scan, 8 shares a data part only
-    uint64_t writer = 0, palette = 0, shared = 0;
-    uintptr_t ret = 0;  // last caller RVA
-};
-uint32_t link_candidates(LinkCandInfo* out, uint32_t max);
-struct PlanInfo {
-    uintptr_t skel = 0;
-    bool linked = false;
-    uint32_t total = 0, slots = 0, mapped_local = 0, mapped_object = 0, follow = 0;
-    uint64_t applied = 0, by_writer = 0, by_palette = 0, by_post = 0;
-};
-uint32_t plan_list(PlanInfo* out, uint32_t max);
-// render palette builder detour (0x04E332B0): counts calls per skeleton, compares the player's watched records with
-// our snapshot at palette time (did a later writer overwrite us?), writes linked skeletons right before their palette.
-bool pal_hook_install(std::string& msg);
-void pal_hook_uninstall();
-bool pal_hook_installed();
-struct PalStats {
-    bool installed = false;
-    uint64_t calls = 0;  // all palette builds (approximate, total)
-    uint64_t player = 0, linked = 0, shared = 0, applied = 0, checked = 0, held = 0;  // since the last call
-    float max_cm = 0;    // worst watched-bone distance S vs our snapshot at a player palette build
-    const char* fault = "";
-};
-void pal_stats(PalStats& o);
-// ini garm_pal_reapply: copy our post-writer snapshot back into S right before the player's palette build
-void pal_set_reapply(bool on);
-bool pal_reapply_on();
-uint64_t pal_reapplied();
-// header of any skeleton object S (counts, parts, buffer, entity matrix pointer); guarded
-bool pose_of(uintptr_t S, Pose& p, std::string& why);
-// the object record our post-writer pass last wrote for `slot` (model space); false = not written / torn
-bool snap_object(int slot, Rec& out);
-// CPed -> fragment instance (0x04E258F0, signature-checked, SEH); 0 = unavailable
-uintptr_t frag_inst(uintptr_t ped);
-
-// 2026-12-09 frag sync (bone watch run 2): detour on the fragment-instance skeleton sync 0x04E2B9F0, which rewrites
-// the player's S with the game's pose on another thread after our pass. After each call for the player's fragment
-// instance our full post-pass snapshot (every local + object record) is written back (reapply), or only measured.
-bool frag_hook_install(std::string& msg);
-void frag_hook_uninstall();
-void frag_config(bool on, bool reapply);
-bool frag_reapply_on();
-void frag_set_player(uintptr_t fragment_instance);
-struct FragStats {
-    bool installed = false, off = false;
-    uint64_t calls = 0, player = 0, restored = 0, stale = 0, changed = 0;
-    float max_cm = 0;  // largest object move by the game's sync vs our pass (since the last call)
-    const char* fault = nullptr;
-};
-void frag_stats(FragStats& o);  // per-call counters reset
-
-// 2026-12-09 frame-dictionary capture hook (job 0x0435EC20, garments note result 8): our pose into the player's anim
-// frame before the game copies it into the frame dictionary (the copy made before the pre-writer injection).
-bool cap_hook_install(std::string& msg);
-void cap_hook_uninstall();
-void cap_config(bool on, bool inject);
-struct CapStats {
-    bool installed = false, off = false;
-    uintptr_t player_dir = 0;
-    uint64_t calls = 0, player = 0, injected = 0, busy = 0, stale = 0, learned = 0, unmatched = 0, dir_changes = 0;
-    const char* fault = nullptr;
-};
-void cap_stats(CapStats& o);  // counters reset
-// 2026-12-09 simulated layers (garments note section 8): the secondary-motion / CPU cloth job 0x048B0590 reads the anim
-// frame, not S. feed = our pose into that frame before the job (the fix); freeze = no cloth step for the player (A/B);
-// weight0 = the player's items' secmo weight byte (item+0x1B8) to 0 (fallback, undone when off).
+// ---- 2026-12-09 garments (code/brain/world/skate/notes/2026-12-09-garments.md, PORT.md section 46) ----
+// 2026-12-10 review S9: the linked skeletons, palette / frag sync / capture hooks, the render copy fix and the A/B probe
+// were deleted; the cloth job feed below is the production path.
+// Simulated layers (garments note section 8): the secondary-motion / CPU cloth job 0x048B0590 reads the anim frame, not
+// S. feed = our pose into that frame before the job.
 bool sim_hook_install(std::string& msg);
 void sim_hook_uninstall();
-void sim_config(bool on, bool feed, bool freeze, bool weight0);
-uint32_t sim_restore() noexcept;  // tick: weight0 undo (saved weight bytes back); returns how many
+void sim_config(bool on, bool feed);
 struct SimStats {
     bool installed = false, off = false;
     uintptr_t player_dir = 0;
-    uint64_t calls = 0, player = 0, injected = 0, stale = 0, busy = 0, frozen = 0, same_src = 0, zeroed = 0,
-             zero_read = 0, restored = 0, items = 0, faults = 0, skipped = 0, bad = 0;
+    uint64_t calls = 0, player = 0, injected = 0, stale = 0, busy = 0, same_src = 0, faults = 0, skipped = 0, bad = 0;
     // feed (result 13): injected into the writer's own src; skipped: layout not the writer src's / bad size, writer
     // older than 40 ms, index table larger than the frame; track channels refused past the frame end; sizes in bytes
     uint64_t inj_src = 0, sk_layout = 0, sk_lag = 0, sk_table = 0, clipped = 0, frame_bytes = 0, tab_bytes = 0;
-    // result 14: layout A = the writer table's (dir+8); layout B = the other (compact) layout: frames fed through its own
-    // bone map (built maps, B tracks, bones mapped per channel), channels written, B frames refused (no map / nothing)
-    uintptr_t layout_a = 0, b_layout = 0;
-    uint64_t b_bytes = 0, b_tracks = 0, b_mapped_r = 0, b_mapped_t = 0, injected_b = 0, b_channels = 0, sk_map = 0,
-             maps_built = 0;
-    // result 15: B map source (1 engine table of B's own director, 2 track match); B channels refused: no room before
-    // the next track / implausible rotation / implausible translation
-    uint64_t b_src = 0, b_room = 0, b_val_q = 0, b_val_t = 0;
-    // result 17: B jobs with none of our posed bones (job reason); channels: B track but bone not posed by us, all-ones
-    // marker left, unset entry skipped; our posed bones B carries (sum over jobs); B's bone index range
-    uint64_t b_no_overlap = 0, b_no_pose = 0, b_nan = 0, b_unset = 0, b_cand = 0;
-    int b_lo = -1, b_hi = -1;
+    // layout A = the writer table's (dir+8); b_jobs = the player's jobs on another layout, left to GTA (review S1)
+    uintptr_t layout_a = 0;
+    uint64_t b_jobs = 0;
     const char* bad_field = nullptr;  // the first bad field seen (sticky), with its value
     uintptr_t bad_value = 0;
     double dt_min_us = -1, dt_max_us = -1;  // cloth job time minus the player's last writer call (-1 = none)
     const char* fault = nullptr;
 };
 void sim_stats(SimStats& o);  // counters reset
-bool sim_take_dump(std::string& out);  // tick: a pending raw B-frame dump (rate-limited), once
-void sim_set_dump_every(bool on);      // lean: after the first 3 dumps per map, one every 10 s only when on
 // 2026-12-09 lean: our cost in the two hooks since the last call (player calls only): pose writer detour (pre + post)
 // and the cloth job detour (match + feed, every job)
 struct LeanPerf {
@@ -459,58 +312,8 @@ struct LeanPerf {
     double path_avg_us[4] = {}, path_max_us[4] = {};
 };
 void lean_perf(LeanPerf& o);
-// the full post-pass snapshot's object record of slot (taken only while garm_frag_hook is on), when it was taken from
-// pose buffer uf; qpc = QueryPerformanceCounter at the snapshot. No allocation, any thread.
-bool full_snap_object(uintptr_t buf, int slot, float q[4], float t[3], uint64_t& qpc) noexcept;
-// the player's anim output frame (as the pose hook last saw it) and global bone one's rotation / translation track
+// the player's anim output frame (as the pose hook last saw it) and global bone one's rotation / translation track
 // addresses in it (index table: 12 bytes per bone, u16 float offsets). Any thread.
 bool frame_track(int bone, uintptr_t& rot, uintptr_t& trans, uintptr_t& src) noexcept;
-
-// ---- 2026-12-09 garments2 (notes/2026-12-09-garments.md section 7; NOT run in game) ----
-// [ghidra] Per render entity, 0x035B3B30 builds skinning set A (+0x220) from S (0x003B1680 -> 0x0534D620 ->
-// 0x0534DBA0: object record x inverse bind). For the entity in the "render player" global image+0xA02DFD0 (gate
-// 0x0527F5C0, flag byte image+0x98C15A4) it then runs 0x035B6940: a CLONE of S on the stack (0x040A8FF0: same parts and
-// entity matrix pointer, locals reset to bind by 0x012F6B30), posed by the writer 0x04DA5670 -> 0x04DA5740 from the anim
-// frame at the render-snapshot component +0x100 -> +0x4D8 (GTA's pose, not ours), objects recomposed by 0x04DA4DB0, and
-// paletted into set B (+0x900). Draws use set B when render entity +0xAC8 has bits 8 (set B built) and 2 (entity +0x31
-// & 0x10) (0x04EE02A0). Our writer detour skips that call (S != the player's S), so set B keeps GTA's pose.
-// Fix (ini garm_clone=1): in the writer detour, a skeleton with the player's entity matrix pointer (S+8) and part 0
-// (S+0x18) and the same record layout is a copy of the player: after the game's writer, our full post-pass snapshot
-// (every local + object record) is copied into it.
-void clone_config(bool on);
-bool clone_on();
-struct CloneStats {
-    bool on = false, off = false;
-    uint64_t matched = 0, stack = 0, heap = 0, applied = 0, stale = 0, layout = 0;  // since the last call
-    float before_cm = 0;  // largest object distance copy vs our pass before our copy (GTA's pose in the copy)
-    float after_cm = 0;   // the same after our copy (readback; 0 = written)
-    int before_slot = -1;
-    uintptr_t chain[6] = {};  // the last matched call's callers (image RVAs; absolute outside the image)
-    uint32_t nchain = 0;
-    const char* fault = nullptr;
-};
-void clone_stats(CloneStats& o);  // counters reset
-// render-player gate as the game reads it (guarded reads; RIP operands of 0x0527F5C0 checked against this build)
-struct RenderGate {
-    bool code_ok = false;   // 0x0527F5C0 bytes / RIP targets as analysed
-    bool read_ok = false;
-    uintptr_t render_player = 0;  // qword image+0xA02DFD0
-    uint8_t flag = 0;             // byte image+0x98C15A4 (gate(entity,0,0,0))
-    uint8_t ped31 = 0;            // ped+0x31 (bit 0x10 -> +0xAC8 bit 2)
-};
-bool render_gate(uintptr_t ped, RenderGate& g);
-// A/B probe: lift one kit part's records by probe_cm (objects of every bone in the part in model space; locals of the
-// part's root bones in their parent's space), either in S after our pass (target 0) or in the render copy after our
-// copy (target 1). part -1 = off, 0..kMaxParts-1, 99 = every bone. Tick builds the slot -> part map (probe_map).
-void probe_config(int part, int target, float cm);
-int probe_part();
-int probe_target();
-float probe_cm();
-void probe_map(const Pose& p);
-struct ProbeStats {
-    uint64_t s = 0, copy = 0;  // applications since the last call
-    uint32_t slots = 0;        // slots moved per application
-};
-void probe_stats(ProbeStats& o);
 
 }  // namespace skel

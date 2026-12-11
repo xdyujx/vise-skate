@@ -18,9 +18,9 @@
 // 0.8.0-exp (2026-12-08, PORT.md section 21): FPS work. Pose path first (the user's A/B: Pose off = full FPS): no
 // VirtualQuery in the pose hook (cached ranges), no shared atomic per writer call of other peds, resolve cached
 // (engine calls once a second), no per-tick allocation, QPC timing of the hook and the pose tick; anim output injection
-// per channel with refusal categories; sibling skeletons (clothes / hair / hat posed from the player's anim output) get
-// the posed records. "Skate: debug" rows: Perf profile (one line per second), A/B switches (legend window, wall rays,
-// fine probes, rails, cars/peds, runtime verbose log, pose hook pass-through, pose publish, siblings), push throttle
+// per channel with refusal categories (the sibling skeleton plans were deleted 2026-12-10, review S9). "Skate: debug"
+// rows: Perf profile (one line per second), A/B switches (legend window, wall rays,
+// fine probes, rails, cars/peds, runtime verbose log, pose hook pass-through, pose publish), push throttle
 // (hash + push_min_ms), the legend window exists only while shown, bake area cache (world_bake.cpp), collision debug
 // view, board in hand (board.cpp).
 //
@@ -80,11 +80,12 @@
 #include "world_edges.hpp"    // 2026-12-09 automesh: second-pass skatable edges
 #include "marker.hpp"         // 0.5.0: session-marker tile + teleport follow
 #include "cloth.hpp"          // 0.8.8 (2026-12-09): clothes / hat diag, prop hide (PORT.md section 29)
-#include "secmo.hpp"          // 2026-12-09 anim-review: secondary-motion placement experiments + stage diag
+#include "secmo.hpp"          // 2026-12-09 anim-review: secondary-motion stage diag (read-only)
 #include "ainj.hpp"           // 2026-12-09 anim-inject: placement vs the anim batch (diag, hook / matrix placement)
-#include "garments.hpp"       // 2026-12-09 garments: linked skeletons, palette hook, full-bone diag
+#include "garments.hpp"       // 2026-12-09 garments: cloth job feed, garm_diag
 #include "bonewatch.hpp"      // 2026-12-09 bone watch: hardware watchpoints on a garment bone (debug row)
 #include "skate_ui.hpp"       // 0.5.0: marker hint, Back+LB list menu, skate park teleport
+#include "teleports.hpp"      // 2026-12-10 (user): saved teleports
 #include "hud_overlay.hpp"    // 0.7.0: d-pad legend window
 #include "quickmenu.hpp"      // 2026-12-09 quickmenu: hold-LB quick menu + boosts
 #include "pad_menu.hpp"       // 2026-12-09 padmenu: the gamepad card (LB held: pages, d-pad / A / B)
@@ -122,7 +123,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.10.1";  // 0.10.1 (2026-12-10): body collision auto, LB card latch, board back on the rack archetype, first stable release. // 0.10.0 (2026-12-09 overnight): vehicle-only ragdoll, hold-LB quick menu + boosts, anim-review bone-count fix + placement modes, rail editor (object rails), ramps, edges pass 2 (off), gameplay-cam sync (PORT.md sections 37-43). // 0.9.1 (2026-12-09): board-in-hand lifecycle start / put-away, bail remount fix, transition costs (PORT.md section 35). // 0.9.0 (2026-12-09): hit reactions (reactions.cpp) + bail handoff to GTA ragdoll (PORT.md section 32). // 0.8.8 (2026-12-09): garment re-anchoring per limb, cloth diag, prop hide (PORT.md section 29). // 2026-12-09: phone blocked while skating + 2 s after (d-pad up). // 0.8.7 (2026-12-09): lip rails not carved under (bowl lip bumps; PORT.md 28b). // 0.8.6 (2026-12-08): hide park rails (rails editor; PORT.md section 28). // 0.8.5 (2026-12-08): bake cleanup, collision view rework + layer toggles (PORT.md section 27).  // 0.8.4 (2026-12-08): bake\prebake\ cells from the decoded .zbn collision (PORT.md section 26). // 0.8.2 (2026-12-08): rail clearance, radio bake rows, custom rails (PORT.md section 24)
+constexpr const char* kVersion = "0.12.1";  // 0.12.1 (2026-12-11): board deck collision off by default while skating. // 0.12.0 (2026-12-11): wipeout modes (normal / forgiving / off), floor pushes at once + 3 s throttle, phone blocked on LB, movers, VISE 0.4.0 hot-reload paths. // 0.11.0 (2026-12-10): gun mode, NPC body-part contact + rumble, collision rows, prop shape decoder fix. // 0.10.1 (2026-12-10): body collision auto, LB card latch, board back on the rack archetype, first stable release. // 0.10.0 (2026-12-09 overnight): vehicle-only ragdoll, hold-LB quick menu + boosts, anim-review bone-count fix + placement modes, rail editor (object rails), ramps, edges pass 2 (off), gameplay-cam sync (PORT.md sections 37-43). // 0.9.1 (2026-12-09): board-in-hand lifecycle start / put-away, bail remount fix, transition costs (PORT.md section 35). // 0.9.0 (2026-12-09): hit reactions (reactions.cpp) + bail handoff to GTA ragdoll (PORT.md section 32). // 0.8.8 (2026-12-09): garment re-anchoring per limb, cloth diag, prop hide (PORT.md section 29). // 2026-12-09: phone blocked while skating + 2 s after (d-pad up). // 0.8.7 (2026-12-09): lip rails not carved under (bowl lip bumps; PORT.md 28b). // 0.8.6 (2026-12-08): hide park rails (rails editor; PORT.md section 28). // 0.8.5 (2026-12-08): bake cleanup, collision view rework + layer toggles (PORT.md section 27).  // 0.8.4 (2026-12-08): bake\prebake\ cells from the decoded .zbn collision (PORT.md section 26). // 0.8.2 (2026-12-08): rail clearance, radio bake rows, custom rails (PORT.md section 24)
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDegToRad = kPi / 180.0f;
 constexpr float kRadToDeg = 180.0f / kPi;
@@ -206,7 +207,11 @@ std::wstring module_dir() {
     const DWORD n = GetModuleFileNameW(self, buf, MAX_PATH);
     std::wstring p(buf, n);
     const size_t slash = p.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::wstring() : p.substr(0, slash);
+    std::wstring dir = slash == std::wstring::npos ? std::wstring() : p.substr(0, slash);
+    // VISE 0.4.0 hot reload runs a shadow copy from plugins\.vise-hot\: our files live one level up.
+    const size_t s2 = dir.find_last_of(L"\\/");
+    if (s2 != std::wstring::npos && _wcsicmp(dir.c_str() + s2 + 1, L".vise-hot") == 0) dir.resize(s2);
+    return dir;
 }
 
 std::wstring widen(const std::string& s) {
@@ -278,6 +283,13 @@ struct Config {
     bool gun_force_aim = true;      // 2026-12-10 experiment: _SET_PED_FORCE_AIM(ped, 1) every tick while aiming
     int gun_free_controls = 0;      // 2026-12-10 experiment: GTA actions while aiming: 0 disabled, 1 all enabled, 2 alternate per aim (no effect seen 13:33)
     bool gun_matrix_place = true;   // 2026-12-10: move the ped by its matrix while aiming (the teleport natives end the gun task)
+    float gun_face_max_deg = 110.0f; // 2026-12-10: while aiming the ped root turns toward the aim, at most this far from the board (0 = off)
+    float gun_face_rate_dps = 540.0f; // how fast that root turn follows the aim, degrees per second
+    bool gun_head_look = true;      // 2026-12-10: neck and head turn toward the aim while aiming
+    int gun_spine_full = 1;         // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend; 1 = waist)
+    float gun_one_arm_deg = 120.0f; // 2026-12-10: aiming further than this from the board: one-arm aim (0 = always two)
+    bool gun_drop_board = true;     // 2026-12-10: aiming while standing (board in hand) drops the board (Skate 3 drop)
+    bool ped_heading_from_body = false;  // 2026-12-10: ped root faces the board nose (riding) / Skate's pelvis (walking); off: the first aim turned away from the camera
     // d-pad gestures (Skate 3 catalog 0..36; >= 37 off). SK8V defaults 23/7/24/22. Without them a d-pad press
     // while riding puts the runtime in ERROR ("CharacterGesture needs the actual skater gesture selections",
     // seen 2026-12-08) and every later start is refused.
@@ -318,6 +330,10 @@ struct Config {
     int watch_ms = 2000;
 };
 
+// 2026-12-11: live_static_bounds=on: world-cache tile triangles (push kind 21) go out with material bit 31 so the
+// runtime can leave them out where GTA's own loaded collision has floor (static_bounds.rs merge)
+bool g_live_bounds_on = false;
+
 Config load_config(const std::wstring& path, const std::wstring& bin, bool& found) {
     found = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
     Config c;
@@ -328,6 +344,16 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.world_cache = resolve_path(bin, ini_str(path, "world_cache", ""));
     c.runtime_log = resolve_path(bin, ini_str(path, "runtime_log", "plugins\\skate\\skatev-runtime.log"));
     c.presentation_flags = static_cast<uint32_t>(ini_num(path, "presentation_flags", 1));
+    // 2026-12-11: the runtime's GTA VI StaticBounds reader (static_bounds.rs) reads its mode from the environment;
+    // off (default) leaves the variable unset, as before
+    if (const std::string lsb = ini_str(path, "live_static_bounds", "off"); lsb == "shadow" || lsb == "on") {
+        SetEnvironmentVariableW(L"SKATEV_LIVE_STATIC_BOUNDS", lsb == "on" ? L"on" : L"shadow");
+        g_live_bounds_on = lsb == "on";
+    }
+    // 2026-12-11: props' / movers' shapes from GTA's memory (prop_shapes.rs; world_dynamic looks up
+    // sv_note_prop_entity only when the variable is set)
+    if (const std::string lps = ini_str(path, "live_prop_shapes", "off"); lps == "shadow" || lps == "on")
+        SetEnvironmentVariableW(L"SKATEV_LIVE_PROP_SHAPES", lps == "on" ? L"on" : L"shadow");
     {
         const char* keys[4] = {"gesture_up", "gesture_down", "gesture_left", "gesture_right"};
         for (int i = 0; i < 4; ++i)
@@ -351,9 +377,20 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.stale_output_ms = static_cast<uint32_t>(std::clamp(ini_num(path, "stale_output_ms", 1500), 0.0, 10000.0));
     c.auto_sample = ini_num(path, "auto_sample", 1) != 0;
     autocoll::set(ini_num(path, "auto_collision", 0) != 0);  // 2026-12-09: live ground + walls in the push (user: off)
-    {  // 2026-12-10 (user): skater body world collision auto | on | off (auto_coll.hpp diagcoll::g_body)
-        const std::string bc = ini_str(path, "body_collision", "auto");
-        diagcoll::g_body.store(bc == "on" ? diagcoll::kBodyOn : bc == "off" ? diagcoll::kBodyOff : diagcoll::kBodyAuto);
+    {  // 2026-12-10 (user): per body skating / walking collision (auto_coll.hpp); old body_collision=auto|on|off fallback
+        using namespace diagcoll;
+        const std::string old = ini_str(path, "body_collision", "auto");
+        const std::string bs = ini_str(path, "body_coll_skating", old == "on" || old == "off" ? old.c_str() : "cars");
+        g_skate[kBody].store(bs == "on" ? kOn : bs == "off" ? kOff : kCars);
+        g_walk[kBody].store(ini_num(path, "body_coll_walking", old == "off" ? 0 : 1) != 0);
+        g_skate[kPed].store(ini_num(path, "ped_coll_skating", 0) != 0);
+        g_walk[kPed].store(ini_num(path, "ped_coll_walking", 0) != 0);
+        g_skate[kDeck].store(ini_num(path, "deck_coll_skating", 0) != 0);  // 0.12.1 (user): off by default
+        g_walk[kDeck].store(ini_num(path, "deck_coll_walking", 1) != 0);
+        // 2026-12-10 (user): falling (bails, off-board air); missing key = the walking value (the old behaviour)
+        g_fall[kBody].store(ini_num(path, "body_coll_falling", g_walk[kBody].load()) != 0);
+        g_fall[kPed].store(ini_num(path, "ped_coll_falling", g_walk[kPed].load()) != 0);
+        g_fall[kDeck].store(ini_num(path, "deck_coll_falling", g_walk[kDeck].load()) != 0);
     }
     camera::g_type.store(ini_str(path, "camera_type", "high") == "low" ? 0 : 1);  // 2026-12-10 (user)
     camera::g_goofy.store((c.presentation_flags >> 3) & 1);  // the runtime's first stance (create flag bit 3)
@@ -365,6 +402,13 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.gun_force_aim = ini_num(path, "gun_force_aim", 1) != 0;
     c.gun_free_controls = std::clamp(static_cast<int>(ini_num(path, "gun_free_controls", 0)), 0, 2);
     c.gun_matrix_place = ini_num(path, "gun_matrix_place", 1) != 0;
+    c.gun_face_max_deg = std::clamp(static_cast<float>(ini_num(path, "gun_face_max_deg", 110)), 0.0f, 170.0f);
+    c.gun_face_rate_dps = std::max(30.0f, static_cast<float>(ini_num(path, "gun_face_rate_dps", 540)));
+    c.gun_head_look = ini_num(path, "gun_head_look", 1) != 0;
+    c.gun_spine_full = std::clamp(static_cast<int>(ini_num(path, "gun_spine_full", 1)), 0, 9);
+    c.gun_one_arm_deg = std::clamp(static_cast<float>(ini_num(path, "gun_one_arm_deg", 120)), 0.0f, 180.0f);
+    c.gun_drop_board = ini_num(path, "gun_drop_board", 1) != 0;
+    c.ped_heading_from_body = ini_num(path, "ped_heading_body", 0) != 0;
 
     c.ped_z_offset = std::clamp(static_cast<float>(ini_num(path, "ped_z_offset", 1.0)), -2.0f, 3.0f);
     const auto pb = split(ini_str(path, "place_bools", "0,0,0"));
@@ -697,7 +741,10 @@ struct Hold {
     vise::Vec3 at{};
     ULONGLONG check_at = 0, enforce_at = 0;
     uint32_t corrections = 0;
-    bool ped_coll = false;  // 2026-12-09 (user): Debug "GTA ped collision while skating" as last applied
+    bool ped_coll = false;  // 2026-12-09 (user): Debug "GTA ped" collision as last applied (skating / walking)
+    ULONGLONG verify_until = 0, verify_next = 0;  // 2026-12-11: re-check the release (stuck on foot)
+    uint32_t verify_fixes = 0;
+    bool rel_bad = false, rel_fz = false, rel_cd = false;  // release readback wrong / last seen state
 };
 
 enum class SkateState { off, activating, active };
@@ -1157,8 +1204,12 @@ bool life_read(SvLifecycleState& st) {
 // Off the board as Skate sees it (the bail detector and the fall guard must not act on these).
 bool life_off_board() {
     if (!g->life_have) return false;
-    const uint32_t ph = g->life.phase;
-    return ph == SV_LIFECYCLE_MOUNTING || ph == SV_LIFECYCLE_DISMOUNTING || ph == SV_LIFECYCLE_RELEASED ||
+    const uint32_t ph = g->life.phase, ss = g->life.skate_state;
+    // 2026-12-10 (user): Y with the card open left the phase at DISMOUNTING while Skate kept riding (PhysicsGround), so
+    // boost / jump refused "not on the board". Mount / dismount phases count only when Skate is not in physics riding.
+    const bool physics_riding = ss == 100 || ss == 200 || ss == 201;  // PhysicsGround, PhysicsAir, KnownAir
+    return ((ph == SV_LIFECYCLE_MOUNTING || ph == SV_LIFECYCLE_DISMOUNTING) && !physics_riding) ||
+           ph == SV_LIFECYCLE_RELEASED ||
            g->life.board_possession == 1u || (g->life.skate_state >= 500 && g->life.skate_state <= 503) ||
            g->life.skate_state == 702;
 }
@@ -1374,10 +1425,29 @@ uint32_t drop_degenerate(std::vector<SvHostTri>& all, std::vector<uint8_t>& kind
 bool g_push_pending = false;
 ULONGLONG g_push_last_ms = 0;
 uint64_t g_push_hash = 0;
-int g_push_min_ms = 500;
+int g_push_min_ms = 3000;
 std::atomic<bool> g_view_on{false};  // "Show Skate collision" (0.8.5: the triangles live in collision_view.cpp)
 std::atomic<bool> g_gun_free{false};  // 2026-12-10 experiment: this aim leaves GTA's actions enabled (gun::set_aim)
 bool g_aim_only = false;  // 2026-12-09 dynobj: the view is up only for the Review page aim cursor (no triangles)
+
+// 2026-12-10 (user) wipeout modes: the runtime (Skate engine patch 0055) drops wipeout request reasons whose bit is
+// set in SKATEV_WIPEOUT_IGNORE (hex, read live). forgiving = the ini list (landing / balance reasons by default),
+// off = all 34 reasons (a fall the engine itself flags, 2480 bit 3, still happens).
+std::atomic<int> g_wipeouts{0};  // 0 normal, 1 forgiving, 2 off
+uint64_t g_wipe_forgiving = 0;
+constexpr const char* kWipeNames[3] = {"normal", "forgiving", "off"};
+void wipeouts_apply() {
+    const int m = g_wipeouts.load();
+    const uint64_t mask = m == 2 ? (1ull << 34) - 1 : m == 1 ? g_wipe_forgiving : 0;
+    wchar_t hex[24];
+    std::swprintf(hex, 24, L"%llx", static_cast<unsigned long long>(mask));
+    SetEnvironmentVariableW(L"SKATEV_WIPEOUT_IGNORE", mask ? hex : nullptr);
+    LOGI("wipeouts: %s (SKATEV_WIPEOUT_IGNORE=%ls)", kWipeNames[m], mask ? hex : L"unset");
+}
+void VISE_CALL on_wipeouts_next(void*) {
+    g_wipeouts.store((g_wipeouts.load() + 1) % 3);
+    wipeouts_apply();
+}
 
 uint64_t hash_tris(const std::vector<SvHostTri>& v) {
     uint64_t h = 1469598103934665603ull ^ v.size();
@@ -1412,8 +1482,13 @@ void push_host_world(const char* why) {
     Runtime& r = g->run;
     if (!r.live() || !r.set_host_world || !s.have) return;
     const ULONGLONG now_ms = GetTickCount64();
-    const bool urgent = std::strcmp(why, "safeguard respawn check") == 0 || std::strcmp(why, "sample") == 0 ||
-                        g->push_count == 0;
+    // 2026-12-10 (measured rides, brain skate/notes/2026-12-10-perf-measured-ride.md): every push is a full runtime
+    // rebuild; a 3 s throttle for all of them left new floor behind at speed (falls), so floor sources go at once and
+    // only the noisy ones (rails, walls, edges, ramps, object collision, deferred) wait push_min_ms
+    static constexpr const char* kFloor[] = {"safeguard respawn check", "sample", "world cache", "baked cells",
+                                             "baked layer", "fine", "bail remount check"};
+    bool urgent = g->push_count == 0;
+    for (const char* f : kFloor) urgent = urgent || std::strcmp(why, f) == 0;
     // 0.8.5 (PORT.md section 27): the collision view asks for one compose when it turns on (not throttled; the set is
     // only sent when it differs from the last push, as any push)
     const bool view_req = std::strcmp(why, "collision view") == 0;
@@ -1572,6 +1647,9 @@ void push_finish(const PushCtx& c, uint32_t clear_hits) {
         }
     }
     rails::audit_push(all, kinds);  // 0.8.1: emitted rails vs the runtime's lip / burial rules (+ dump on request)
+    if (g_live_bounds_on && kinds.size() == all.size())  // 2026-12-11: tiles the runtime may replace (see above)
+        for (size_t i = 0; i < all.size(); ++i)
+            if (kinds[i] == 21) all[i].material |= 0x80000000u;
     // 0.8.0: same set as the last push -> nothing to send (urgent pushes always go: the fall guard counts them)
     const uint64_t h = hash_tris(all);
     g_push.compose_us += static_cast<double>(perf::now() - tc0) * 1e6 / static_cast<double>(g->qpc_freq.QuadPart);
@@ -1785,13 +1863,17 @@ void sample_tick() {
 // 3. player hold / release
 // ---------------------------------------------------------------------------------------------------------------
 
+// 2026-12-10 (user): Debug "GTA ped" skating / walking collision for the current Skate state
+bool ped_coll_want() {
+    return g->hold.for_skate && diagcoll::on(diagcoll::kPed, diagcoll::mode_of(g->life_have ? g->life.skate_state : 0));
+}
+
 void apply_hold(const vise::NativeHandle& ped, bool hold) {
     Hold& h = g->hold;
-    // 2026-12-09 anim-review: secmo_place_mode=2 keeps the skating ped unfrozen (velocity-driven)
-    ent_set_bool(nh::FREEZE_ENTITY_POSITION, ped, hold ? secmo::hold_freezes(h.for_skate) : h.was_frozen,
+    ent_set_bool(nh::FREEZE_ENTITY_POSITION, ped, hold ? true : h.was_frozen,
                  "FREEZE_ENTITY_POSITION");
-    // 2026-12-09 (user): Debug "GTA ped collision while skating" (off = SK8V's held ped without collision)
-    h.ped_coll = hold && h.for_skate && diagcoll::on(diagcoll::kPed);
+    // 2026-12-09 (user): Debug GTA ped collision (off = SK8V's held ped without collision)
+    h.ped_coll = hold && ped_coll_want();
     set_collision(ped, hold ? h.ped_coll : !h.was_coll_disabled);
     ent_set_bool(nh::SET_ENTITY_HAS_GRAVITY, ped, !hold, "SET_ENTITY_HAS_GRAVITY");
     // No CAN_PED_RAGDOLL getter in 1.0.2.1's table: released = ragdoll allowed (the player's normal state).
@@ -1810,8 +1892,15 @@ bool hold_player(bool for_skate) {
         return false;
     }
     h.ped = ped;
-    h.was_frozen = frozen(ped);
-    h.was_coll_disabled = coll_disabled(ped);
+    h.verify_until = 0;
+    // 2026-12-11 stuck on foot: a freeze / collision-off found here is a leftover (a release that didn't take, then
+    // carried on by every later hold and the park teleport); only the park editor freezes the player on purpose.
+    const bool fz0 = frozen(ped), cd0 = coll_disabled(ped);
+    h.was_frozen = fz0 && forge::active();
+    h.was_coll_disabled = cd0 && forge::active();
+    if (fz0 != h.was_frozen || cd0 != h.was_coll_disabled)
+        LOGW("hold: player found frozen=%d collisionDisabled=%d with no park editor: a leftover, released to normal "
+             "(unfrozen, collision on) at the end", fz0 ? 1 : 0, cd0 ? 1 : 0);
     h.at = coords(ped);
     h.for_skate = for_skate;  // 2026-12-09 anim-review: before apply_hold (it reads for_skate)
     apply_hold(ped, true);
@@ -1825,9 +1914,8 @@ bool hold_player(bool for_skate) {
          for_skate ? " (skate)" : " (test)", static_cast<unsigned long long>(ped.lo),
          static_cast<unsigned long long>(ped.hi), h.at.x, h.at.y, h.at.z, h.was_frozen ? 1 : 0,
          h.was_coll_disabled ? 1 : 0, fz ? 1 : 0, cd ? 1 : 0);
-    if (fz != secmo::hold_freezes(for_skate) || cd == h.ped_coll) LOGW(  // 2026-12-09 anim-review: mode 2 holds unfrozen
-        "hold readback: frozen=%d collisionDisabled=%d (expected %d, %d)", fz ? 1 : 0, cd ? 1 : 0,
-        secmo::hold_freezes(for_skate) ? 1 : 0, h.ped_coll ? 0 : 1);
+    if (!fz || cd == h.ped_coll) LOGW(
+        "hold readback: frozen=%d collisionDisabled=%d (expected 1, %d)", fz ? 1 : 0, cd ? 1 : 0, h.ped_coll ? 0 : 1);
     return true;
 }
 
@@ -1843,14 +1931,58 @@ void release_player(const char* why) {
         return;
     }
     apply_hold(h.ped, false);
+    const bool fz = frozen(h.ped), cd = coll_disabled(h.ped);
     LOGI("release (%s): frozen=%d collisionDisabled=%d (restored to %d / %d); %u re-asserts while held", why,
-         frozen(h.ped) ? 1 : 0, coll_disabled(h.ped) ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0,
-         h.corrections);
+         fz ? 1 : 0, cd ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0, h.corrections);
+    // 2026-12-11 stuck on foot: a release under the map read back frozen=1 collisionDisabled=1; re-check from the tick.
+    // Only a release that didn't take is redone: a freeze / collision change appearing after a good readback is someone
+    // else's (world_labels free camera, the engine) and is only logged.
+    h.rel_bad = fz != h.was_frozen || cd != h.was_coll_disabled;
+    h.rel_fz = fz;
+    h.rel_cd = cd;
+    h.verify_until = GetTickCount64() + 5000;  // long enough to log when an engine-side collision-off clears
+    h.verify_next = 0;
+    h.verify_fixes = 0;
+}
+
+// Redoes a release that didn't read back (skipped during a park teleport, which freezes on purpose); logs later changes.
+void release_verify() {
+    Hold& h = g->hold;
+    const ULONGLONG now = GetTickCount64();
+    if (!h.verify_until || now < h.verify_next || skate_ui::park_busy() || forge::active()) return;
+    h.verify_next = now + 250;
+    if (!same(player_ped(), h.ped) || !exists(h.ped)) {
+        h.verify_until = 0;
+        return;
+    }
+    const bool fz = frozen(h.ped), cd = coll_disabled(h.ped);
+    const bool off = fz != h.was_frozen || cd != h.was_coll_disabled;
+    if (off && h.rel_bad) {
+        apply_hold(h.ped, false);
+        ++h.verify_fixes;
+        LOGW("release check: frozen=%d collisionDisabled=%d (want %d / %d): released again -> readback %d / %d", fz ? 1 : 0,
+             cd ? 1 : 0, h.was_frozen ? 1 : 0, h.was_coll_disabled ? 1 : 0, frozen(h.ped) ? 1 : 0,
+             coll_disabled(h.ped) ? 1 : 0);
+    } else if (fz != h.rel_fz || cd != h.rel_cd) {
+        LOGI("release check: frozen=%d collisionDisabled=%d after a good release readback: changed by someone else, "
+             "left alone", fz ? 1 : 0, cd ? 1 : 0);
+    }
+    if (!off) h.rel_bad = false;  // took: anything after this is not ours to undo
+    h.rel_fz = fz;
+    h.rel_cd = cd;
+    if (now >= h.verify_until) {
+        LOGI("release check done: frozen=%d collisionDisabled=%d, %u re-releases", fz ? 1 : 0, cd ? 1 : 0,
+             h.verify_fixes);
+        h.verify_until = 0;
+    }
 }
 
 void hold_tick() {
     Hold& h = g->hold;
-    if (!h.held) return;
+    if (!h.held) {
+        release_verify();
+        return;
+    }
     const ULONGLONG now = GetTickCount64();
     const vise::NativeHandle ped = player_ped();
     if (!same(ped, h.ped)) {
@@ -1859,15 +1991,16 @@ void hold_tick() {
         if (g->skate != SkateState::off) g->reqs.fetch_or(kRStop);
         return;
     }
-    if (now >= h.enforce_at) {  // SK8V EnforceHeldPed: tasks may give the ped its collision back
+    const bool was = h.ped_coll, want = ped_coll_want();  // 2026-12-10 (user): switches on a skating / walking change
+    if (now >= h.enforce_at || want != was) {  // SK8V EnforceHeldPed: tasks may give the ped its collision back
         h.enforce_at = now + 500;
-        const bool was = h.ped_coll, want = h.for_skate && diagcoll::on(diagcoll::kPed);  // 2026-12-09 (user)
-        if (coll_disabled(ped) == want || frozen(ped) != secmo::hold_freezes(h.for_skate)) {  // 2026-12-09 anim-review
+        if (want != was || coll_disabled(ped) == want || !frozen(ped)) {  // held ped always frozen (review S12)
             if (want == was) ++h.corrections;
             apply_hold(ped, true);
         }
         if (want != was)
-            LOGI("Debug: GTA ped collision while skating -> %s; readback collisionDisabled=%d", want ? "on" : "off",
+            LOGI("Debug: GTA ped collision -> %s (%s); readback collisionDisabled=%d", want ? "on" : "off",
+                 diagcoll::mode_name(diagcoll::mode_of(g->life_have ? g->life.skate_state : 0)),
                  coll_disabled(ped) ? 1 : 0);
     }
     if (h.check_at && now >= h.check_at) {
@@ -1889,6 +2022,11 @@ void hold_tick() {
 
 // 2026-12-08: the suppressed set (every on-foot action in the game's action table, pause / frontend kept) lives in
 // controls.cpp; the camera (Skate 3's runtime camera, else a host chase camera, on by default) in camera.cpp.
+namespace gun {
+float face_aim(float board_hdg, float dt);  // 2026-12-10: root yaw offset toward the aim while aiming (radians)
+extern bool aiming;
+void set_aim(bool on, const char* why);
+}
 void suppress_controls(bool with_look) {
     (void)with_look;  // look (right stick) is always in the set now
     // 2026-12-10 experiment (RE note 3c, #2): ini gun_free_controls=1 leaves every GTA action enabled while aiming
@@ -1979,6 +2117,19 @@ void stop_skating(const char* why, bool put_away = false) {
         LOGI("stop (%s): sv_deactivate -> %u", why, ok);
     }
     g->skate = SkateState::off;
+    if (gun::aiming) {  // 2026-12-10 review H4 / D16: end the aim before the camera and the release
+        gun::set_aim(false, "skating stopped");
+        // while aiming only the entity matrix moved: one native placement at the last skater position (as skate_tick
+        // placed it), so physics / the collider are not left at the aim-start position when the ped is released
+        const vise::NativeHandle ped = player_ped();
+        const SvVec3& sp = g->out.skater_position;
+        const vise::Vec3 at{sp.x, sp.y, sp.z + g->cfg.ped_z_offset};
+        const float h = heading_rad(ped);
+        if (std::isfinite(at.x + at.y + at.z + h)) {
+            place_ped(ped, at);
+            set_heading(ped, h);
+        }
+    }
     {
         transition::Scope ts("stop.board");
         if (stow) board::on_put_away(why);  // 2026-12-09 lifecycle: hidden, kept (no ground drop)
@@ -1994,7 +2145,7 @@ void stop_skating(const char* why, bool put_away = false) {
         marker::on_inactive();
     }
     { transition::Scope ts("stop.cloth"); cloth::on_stop(player_ped()); }  // 0.8.8: props visible again
-    secmo::on_stop();  // 2026-12-09 anim-review: ride summary
+    secmo::on_stop();  // 2026-12-09 anim-review: diag state reset
     ainj::on_stop();   // 2026-12-09 anim-inject: hook placement off, ride summary
     garments::on_stop();  // 2026-12-09 garments: ride summary
     // 2026-12-09 transition end
@@ -2985,17 +3136,42 @@ void skate_tick(const SvPad& pad, float dt) {
     if (bail::check(o, ped, now)) return;  // 2026-12-09 bail handoff: Wipeout -> GTA ragdoll (skating stopped)
     if (std::isfinite(p.x + p.y + p.z)) {
         // SK8V (no pose hook): GTA ped forward is opposite Skate's skater heading; degrees -> radians.
-        const float hdg = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad);
-        // 2026-12-09 anim-inject: diag + hook placement publish; ainj_matrix_place moves the ped by its matrix (then
-        // no teleport natives this tick). 2026-12-09 anim-review: secmo_place_mode 1/2 place the ped (mode 0 = the two
-        // calls below, as 0.9.1)
-        const bool by_matrix =
-            ainj::place(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset}, hdg, secmo::place_mode() != 0);
-        if (!by_matrix && !secmo::place(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset}, hdg, dt)) {
+        // 2026-12-10 gun aim: the ped root turns toward the aim (pose bones stay world-true: they are built against
+        // the ped's matrix), so a 360 under aim no longer twists GTA's aim pose through 180
+        // 2026-12-10 (user: the minimap arrow did not match the body, so the hand-off to GTA turned): riding = the board's
+        // nose (runtime board_rotation, q*(0,1,0)); walking (Biped / off the board) = Skate's pelvis facing.
+        // The pose is world-true, so only the ped root (minimap, GTA's hand-off) changes. ini ped_heading_body=0: as 0.9.
+        float base = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad);
+        if (g->cfg.ped_heading_from_body) {
+            const bool walking = life_off_board() || std::strncmp(o.state_utf8, "Biped", 5) == 0;
+            float body = 0.0f;
+            if (walking) {
+                const bool ok = pose::body_heading(body);
+                if (ok) base = body;
+                static ULONGLONG next_walk_log = 0;  // 2026-12-10: the walking arrow did not turn: what feeds it
+                if (GetTickCount64() >= next_walk_log) {
+                    next_walk_log = GetTickCount64() + 1000;
+                    LOGI("ped facing (walking, state %s): pelvis %s %.1f deg, Skate heading+180 %.1f deg -> %.1f deg", o.state_utf8,
+                         ok ? "ok" : "STALE", body * kRadToDeg, wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad) * kRadToDeg,
+                         base * kRadToDeg);
+                }
+            } else {
+                const SvQuat& q = o.board_rotation;
+                const float v[3] = {0.0f, 1.0f, 0.0f};  // the nose: -Y pointed the minimap arrow backwards (user 2026-12-10)
+                // q * v * conj(q), q = (x, y, z, w)
+                const float tx = 2.0f * (q.y * v[2] - q.z * v[1]), ty = 2.0f * (q.z * v[0] - q.x * v[2]),
+                            tz = 2.0f * (q.x * v[1] - q.y * v[0]);
+                const float nx = v[0] + q.w * tx + (q.y * tz - q.z * ty), ny = v[1] + q.w * ty + (q.z * tx - q.x * tz);
+                if (std::isfinite(nx + ny) && nx * nx + ny * ny > 1e-4f) base = std::atan2(-nx, ny);
+            }
+        }
+        const float hdg = wrap_pi(base + gun::face_aim(base, dt));
+        // 2026-12-09 anim-inject: while aiming (and with ainj_matrix_place) ainj moves the ped by its matrix (then
+        // no teleport natives this tick). The secmo placement modes / forced update were deleted 2026-12-10 (review S12).
+        if (!ainj::place(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset}, hdg)) {
             place_ped(ped, {p.x, p.y, p.z + g->cfg.ped_z_offset});
             set_heading(ped, hdg);
         }
-        secmo::after_place(ped);  // 2026-12-09 anim-review: secmo_force_update (default off)
     }
     cam_update(o);
     fall_guard_tick(o, dt);  // 0.6.0: may stop skating (respawn); nothing below uses runtime state
@@ -3587,9 +3763,6 @@ void VISE_CALL on_rails_toggle(void*, int32_t on) { rails::set_enabled(on != 0);
 void VISE_CALL on_dynamic_toggle(void*, int32_t on) { dynamic::set_enabled(on != 0); }
 void VISE_CALL on_ped_parts_toggle(void*, int32_t on) { dynamic::set_ped_parts(on != 0); }  // 2026-12-09 dynbounds
 void VISE_CALL on_rt_verbose_toggle(void*, int32_t on) { g_rt_verbose.store(on != 0); }
-void VISE_CALL on_pose_pass_toggle(void*, int32_t on) { skel::hook_set_passthrough(on != 0); }
-void VISE_CALL on_pose_publish_toggle(void*, int32_t on) { pose::set_publish(on != 0); }
-void VISE_CALL on_pose_sib_toggle(void*, int32_t on) { skel::sib_set_enabled(on != 0); }
 void VISE_CALL on_view_toggle(void*, int32_t on) { g_view_on.store(on != 0); }
 void VISE_CALL on_bake_toggle(void*, int32_t on) { bake::set_enabled(on != 0); }
 void VISE_CALL on_wcache_toggle(void*, int32_t on) { wcache::set_enabled(on != 0); }  // 2026-12-09 worldcache
@@ -3608,13 +3781,13 @@ void rt_verbose_tick() {
     LOGI("runtime verbose log %s (sv_set_verbose_log -> %u)", want ? "ON" : "off", ret);
 }
 
-// 2026-12-09 (user): Debug "Skater body collision" / "Board deck collision" -> sv_set_world_collision (optional)
-// 2026-12-10 (user): body Auto = off the static world while riding (diagcoll::riding_state), on otherwise
+// 2026-12-09 (user): Debug "Skater body" / "Board deck" collision -> sv_set_world_collision (optional)
+// 2026-12-10 (user): the skating or walking value per diagcoll::riding_state; sent only when the mask changes
 void world_coll_tick() {
     static uint32_t sent = 3;  // the runtime's default (retail): nothing to send until the mask changes
     Runtime& r = g->run;
     const uint32_t state = g->life_have ? g->life.skate_state : 0;
-    const uint32_t want = diagcoll::world_mask(diagcoll::riding_state(state));
+    const uint32_t want = diagcoll::world_mask(diagcoll::mode_of(state));
     if (!r.live() || want == sent) return;
     sent = want;
     auto fn = reinterpret_cast<SvSetWorldCollisionFn>(GetProcAddress(r.mod, "sv_set_world_collision"));
@@ -3624,7 +3797,7 @@ void world_coll_tick() {
     if (!guarded(f)) return runtime_fault("sv_set_world_collision");
     LOGI("Skate world collision: skater body %s (%s, Skate state %s %u), board deck/trucks %s "
          "(sv_set_world_collision(%u) readback %u%s)",
-         want & 1 ? "on" : want & 4 ? "cars only" : "off", diagcoll::body_mode_name(diagcoll::g_body.load()),
+         want & 1 ? "on" : want & 4 ? "cars only" : "off", diagcoll::mode_name(diagcoll::mode_of(state)),
          skate_state_name(state), state, want & 2 ? "on" : "off", want, ret,
          ret != want ? ", MISMATCH: older runtime drops bit 2 (body off the world, cars too)" : "");
 }
@@ -3676,7 +3849,6 @@ constexpr int kRightHand = 22798;                             // SKEL_R_Hand id1
 constexpr uint64_t SHOOT_TRIGGER = 0xEAAB194FB3A80D82ull;  // PED::_SHOOT_TRIGGER_AT_COORDS h, v3, b, f32, i32, f32 -> h [dis, scr]
 constexpr uint64_t FORCED_AIM = 0x514D02F02A033E99ull;  // PLAYER::SET_PLAYER_FORCED_AIM i32, b, h, i32, b, b [corroborated]
 constexpr uint64_t IS_PED_AIMING = 0x4A3021953243129Dull;     // PED::_IS_PED_AIMING h -> b [scr]
-constexpr uint64_t IS_FREE_AIMING = 0xB41E31626C906982ull;    // PLAYER::IS_PLAYER_FREE_AIMING i32 -> b [name]
 constexpr uint64_t PED_FORCE_AIM = 0x5B0D5C1759968CEC;  // PED::_SET_PED_FORCE_AIM h, b (RE note 3c: bit 9 at +0x174)
 bool aiming = false;
 uint32_t weapon = 0;
@@ -3688,7 +3860,6 @@ uint32_t clip_weapon = 0;
 int clip = 0, clip_max = 0;
 ULONGLONG reload_until = 0;
 bool aim_started = false;  // set when an aim starts (the camera drift check resets)
-bool aim_diag_reset = false;  // set when an aim starts (the state log prints its first line)
 constexpr uint64_t GAMEPLAY_CAM_COORD = 0xF467A691A6ACDFDFull;  // CAMERA::GET_GAMEPLAY_CAM_COORD -> v3 [name]
 bool reloading() { return reload_until && GetTickCount64() < reload_until; }
 
@@ -3708,7 +3879,6 @@ void set_aim(bool on, const char* why) {
     if (aiming == on) return;
     aiming = on;
     aim_started = on;
-    aim_diag_reset = on;
     {  // 2026-12-10 experiments (RE note 3c): GTA actions enabled this aim? (gun_free_controls 2 = every other aim)
         static uint32_t aims = 0;
         const int m = g->cfg.gun_free_controls;
@@ -3723,11 +3893,13 @@ void set_aim(bool on, const char* why) {
             nat(PED_FORCE_AIM, c, "_SET_PED_FORCE_AIM");
         }
     }
+    camera::g_gta_aiming.store(false);
     camera::g_yield.store(on);
     controls::set_look_passthrough(on);
     // 2026-12-10 (user) experiment (SK8V's split): GTA's upper body on Skate's hips and spine, and GTA told to aim
     // with SET_PLAYER_FORCED_AIM(player 0, on, no target, -1, 0, 0), the scripts' own call [scr, 28 calls]
     if (g->cfg.gun_upper_gta) {
+        pose::set_spine_full(g->cfg.gun_spine_full);
         pose::set_upper_gta(on);
         vise::NativeCall c;
         c.push_i32(0);  // GET_PLAYER_INDEX() is the constant 0 in story mode [vrf]
@@ -3741,6 +3913,65 @@ void set_aim(bool on, const char* why) {
     LOGI("gun: aim %s (%s, weapon 0x%08X, %u shots so far)", on ? "ON" : "off", why, weapon, shots);
 }
 
+// 2026-12-10 (user: a 360 while aiming twists and glitches the body): GTA's aim pose is built relative to the ped root,
+// which faced the board, so the chest had to twist up to 180 deg (and flip side at 180). While aiming the root turns
+// toward the camera yaw, at most gun_face_max_deg from the board, rate-limited; past the limit it keeps the side it is
+// on (no jump at 180). Returns the offset added to the board heading (radians), 0 when not aiming.
+float face_aim(float board_hdg, float dt) {
+    static float off = 0.0f;
+    static ULONGLONG t_aim = 0;  // first tick of this aim (0 = not aiming)
+    const float max = g->cfg.gun_face_max_deg * kDegToRad;
+    if (!aiming) {
+        pose::set_aim_look(false, 0.0f, 0.0f);
+        pose::set_one_arm(false);
+        t_aim = 0;
+        return off = 0.0f;
+    }
+    if (!t_aim) t_aim = GetTickCount64();
+    vise::NativeCall cr;
+    cr.push_i32(2);
+    if (!nat(CAM_ROT, cr, "GET_FINAL_RENDERED_CAM_ROT")) return off;
+    vise::Vec3 rot = cr.return_vec3(0);  // radians: x pitch, z yaw
+    // 2026-12-10 (user: the first aim snapped behind-left; trace): until GTA's aim camera has taken over (~300 ms:
+    // waits for GTA's aim, then a 200 ms ease) GTA's gameplay camera follows the ped's heading, so turning the ped
+    // swung the camera with it and the two chased each other to the turn limit. Hold the turn until camera.cpp has
+    // handed the view to GTA and its ease is over (camera::g_gta_cam_at).
+    {
+        const ULONGLONG at = camera::g_gta_cam_at.load(), now = GetTickCount64();
+        if ((at == 0 || now < at) && now - t_aim < 1500) return off = 0.0f;  // 1.5 s cap: no skate camera to hand off
+    }
+    if (max > 0.0f && g->cfg.gun_matrix_place) {
+        const float rel = wrap_pi(rot.z - board_hdg);  // camera yaw and ped heading share the convention
+        const float target = std::fabs(rel) <= max ? rel : (off >= 0.0f ? max : -max);
+        const float step = g->cfg.gun_face_rate_dps * kDegToRad * std::clamp(dt, 0.0f, 0.1f);
+        off += std::clamp(target - off, -step, step);
+        // 2026-12-10 diag (user: the first aim swings ~135 deg left, later aims don't): per tick for the aim's first
+        // 1.5 s: does GTA's camera follow the ped's turn (camera relative to the ped constant = feedback loop)?
+        if (GetTickCount64() - t_aim < 1500) {
+            vise::NativeCall rh;
+            const float relh = nat(0xFB7667553B540AC9ull, rh, "GET_GAMEPLAY_CAM_RELATIVE_HEADING") ? rh.return_f32(0) : NAN;
+            LOGI("gun aim trace +%llu ms: camera %.1f (%s), cam rel to ped %.1f, ped now %.1f, board %.1f, turn %.1f -> "
+                 "target %.1f deg",
+                 static_cast<unsigned long long>(GetTickCount64() - t_aim), rot.z * kRadToDeg,
+                 GetTickCount64() - t_aim < 300 ? "skate view" : "GTA", relh * kRadToDeg,
+                 heading_rad(player_ped()) * kRadToDeg, board_hdg * kRadToDeg, off * kRadToDeg, target * kRadToDeg);
+        }
+    } else {
+        off = 0.0f;
+    }
+    // 2026-12-10 (user: the head did not match the aim): neck / head turn toward the camera ray, relative to the root
+    pose::set_aim_look(g->cfg.gun_head_look && g->cfg.gun_upper_gta, wrap_pi(rot.z - (board_hdg + off)), rot.x);
+    // 2026-12-10 (user): aiming behind the board: one arm (the left arm stays Skate's); 15 deg hysteresis
+    static bool one = false;
+    const float behind = std::fabs(wrap_pi(rot.z - board_hdg)) * 180.0f / kPi;
+    const float lim = g->cfg.gun_one_arm_deg;
+    const bool now_one = lim > 0.0f && (one ? behind > lim - 15.0f : behind > lim);
+    if (now_one != one) LOGI("gun: %s-arm aim (aim %.0f deg from the board)", now_one ? "one" : "two", behind);
+    one = now_one;
+    pose::set_one_arm(one);
+    return off;
+}
+
 void fire(const vise::NativeHandle& ped) {
     vise::NativeCall cc, cr;
     cr.push_i32(2);
@@ -3751,6 +3982,25 @@ void fire(const vise::NativeHandle& ped) {
     // starts at the drawn (Skate-posed) right hand, not the body.
     vise::Vec3 to{cp.x + dx * 300.0f, cp.y + dy * 300.0f, cp.z + dz * 300.0f};
     const bool hit = aimmark::centre_hit(ped, to);
+    // 2026-12-10 RE (brain world/skate/notes/2026-12-10-native-shooting-re.md): _SHOOT_TRIGGER_AT_COORDS fires the gun
+    // in the ped's hand from its muzzle through CWeapon::Fire (ammo, flash, sound); only the direction comes from `to`.
+    // Layout as the scripts call it: (ped, coord, 1, -1.0f, attach point 0 = primary hand, -1.0f). ini gun_native_fire=0:
+    // the script bullet below instead (only it needs the start point, review D11).
+    if (g->cfg.gun_native_fire) {
+        vise::NativeCall t;
+        t.push_handle(ped);
+        t.push_vec3(to);
+        t.push_bool(true);
+        t.push_f32(-1.0f);
+        t.push_i32(0);
+        t.push_f32(-1.0f);
+        if (nat(SHOOT_TRIGGER, t, "_SHOOT_TRIGGER_AT_COORDS")) {
+            if (++shots <= 3 || shots % 50 == 0)
+                LOGI("gun: shot #%u: the gun's muzzle (_SHOOT_TRIGGER_AT_COORDS) to %s (%.1f, %.1f, %.1f), weapon 0x%08X",
+                     shots, hit ? "the crosshair hit" : "300 m out", to.x, to.y, to.z, weapon);
+            return;
+        }
+    }
     vise::Vec3 from{NAN, NAN, NAN};
     // 2026-12-10: _GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE gave (-0.2, -0.3, -0.2) (not world space): every shot came
     // from near the map origin. GET_PED_BONE_COORDS (world), kept only within 3 m of the ped.
@@ -3785,26 +4035,6 @@ void fire(const vise::NativeHandle& ped) {
         const float len = std::sqrt(ux * ux + uy * uy + uz * uz);
         if (len > 0.5f) from = {from.x + ux / len * 0.3f, from.y + uy / len * 0.3f, from.z + uz / len * 0.3f};
     }
-    // 2026-12-10 RE (brain world/skate/notes/2026-12-10-native-shooting-re.md): _SHOOT_TRIGGER_AT_COORDS fires the gun
-    // in the ped's hand from its muzzle through CWeapon::Fire (ammo, flash, sound); only the direction comes from `to`.
-    // Layout as the scripts call it: (ped, coord, 1, -1.0f, attach point 0 = primary hand, -1.0f). ini gun_native_fire=0:
-    // the script bullet below instead.
-    if (g->cfg.gun_native_fire) {
-        vise::NativeCall t;
-        t.push_handle(ped);
-        t.push_vec3(to);
-        t.push_bool(true);
-        t.push_f32(-1.0f);
-        t.push_i32(0);
-        t.push_f32(-1.0f);
-        if (nat(SHOOT_TRIGGER, t, "_SHOOT_TRIGGER_AT_COORDS")) {
-            src = "the gun's muzzle (_SHOOT_TRIGGER_AT_COORDS)";
-            if (++shots <= 3 || shots % 50 == 0)
-                LOGI("gun: shot #%u: %s to %s (%.1f, %.1f, %.1f), weapon 0x%08X", shots, src,
-                     hit ? "the crosshair hit" : "300 m out", to.x, to.y, to.z, weapon);
-            return;
-        }
-    }
     vise::NativeCall c;
     c.push_vec3(from);
     c.push_vec3(to);
@@ -3836,15 +4066,45 @@ void force_aim() {
     nat(SET_CONTROL_VALUE, c, "SET_CONTROL_VALUE_NEXT_FRAME");
 }
 
+// 2026-12-10 review H1 / S8 (tick/frame beat probe): game frames between skating ticks, one GET_FRAME_COUNT per tick.
+// INPUT_AIM forced with SET_CONTROL_VALUE_NEXT_FRAME lasts one frame, so a tick gap >= 2 leaves a frame unforced. While
+// aiming, each such tick is logged ("beat:", first 50 per aim) to compare with the flicker times; gap-0 ticks (two
+// ticks in one frame) and gap >= 2 ticks are counted for the lean line.
+uint64_t gap0 = 0, gap2 = 0;
+void beat_tick(bool riding) {
+    static int32_t last = 0;
+    static uint32_t logged = 0;
+    static bool was_aiming = false;
+    static int64_t aim_q = 0;
+    if (!riding) {
+        last = 0, was_aiming = false;
+        return;
+    }
+    vise::NativeCall fc;
+    const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
+    const int32_t frame_gap = last && frame ? frame - last : 1;
+    last = frame;
+    if (frame_gap == 0) ++gap0;
+    else if (frame_gap >= 2) ++gap2;
+    if (aiming && !was_aiming) logged = 0, aim_q = perf::now();
+    was_aiming = aiming;
+    if (aiming && frame_gap >= 2 && logged < 50) {
+        ++logged;
+        LOGI("beat: aim +%.1f ms: %d game frames since the last tick (frame %d)",
+             static_cast<double>(perf::now() - aim_q) * 1e3 / static_cast<double>(g->qpc_freq.QuadPart), frame_gap, frame);
+    }
+}
+
 
 // Tick, before skate_tick: changes the pad Skate gets.
-void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
+void tick(const SvPad& pad, SvPad& run_pad, bool riding, bool on_board) {
     static bool was_on = false;
     const bool on = camera::g_gun.load();
     if (on != was_on) LOGI("gun mode %s", on ? "ON (LT aim, RT fire)" : "off");
     was_on = on;
     if (!on || !riding) return set_aim(false, !on ? "gun mode off" : "not riding");
     run_pad.left_trigger = 0;  // LT aims in gun mode (no left grab); RB stays GrabWorld
+    if (!on_board) run_pad.right_trigger = 0;  // 2026-12-10: off the board RT is Skate's throw / board call: never in gun mode
     const ULONGLONG t = GetTickCount64();
     if (reload_until && t >= reload_until) {  // a started reload finishes even if LT was let go
         reload_until = 0;
@@ -3866,6 +4126,20 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
         }
     }
     if (rb && !aiming) load_clip(player_ped());
+    // 2026-12-10 (user): aiming while standing (off the board, board in hand) drops the board, Skate 3's own drop
+    // (OB_DropBoard: a full LT pull from not-full, offboard_intentions.rs); while riding nothing changes.
+    {
+        static int lt_ticks = 0;  // ticks left of the synthetic full LT pull
+        // only while the board is in hand (possession 1): a second aim with the board on the ground sent the same
+        // LT pull, which Skate reads as "call the board back" (user 2026-12-10)
+        const bool held = g->life_have && g->life.board_possession == 1u;
+        if (g->cfg.gun_drop_board && rb && !aiming && !on_board && held)
+            lt_ticks = 3, LOGI("gun: aim while standing: dropping the board (Skate LT)");
+        if (lt_ticks > 0) {
+            --lt_ticks;
+            run_pad.left_trigger = 255;
+        }
+    }
     set_aim(rb, rb ? "LT held" : "LT released");
     if (!aiming) return;
     run_pad.right_trigger = 0;  // RT fires, no grab
@@ -3883,32 +4157,24 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
     const ULONGLONG now = GetTickCount64();
     const bool rt = pad.right_trigger > 128;
     // 2026-12-10 (user): GTA's camera was left behind the rider after a few aims (forced aim suspected). Once a second:
-    // gameplay camera to ped distance; past 12 m the forced aim stops for the rest of this aim, to test that.
+    // gameplay camera to ped distance; past 12 m the forced aim (reticle) stops for the rest of this aim.
     static bool no_force = false;
     static ULONGLONG next_drift = 0;
     if (aim_started) no_force = false, next_drift = now + 1000, aim_started = false;
-    if (now >= next_drift) {
+    if (now >= next_drift && !no_force) {
         next_drift = now + 1000;
         vise::NativeCall c;
         if (nat(GAMEPLAY_CAM_COORD, c, "GET_GAMEPLAY_CAM_COORD")) {
             const vise::Vec3 cp = c.return_vec3(0), pp = coords(player_ped());
             const float d = std::sqrt((cp.x - pp.x) * (cp.x - pp.x) + (cp.y - pp.y) * (cp.y - pp.y) + (cp.z - pp.z) * (cp.z - pp.z));
-            vise::NativeCall pa, fa;
-            pa.push_handle(player_ped());
-            fa.push_i32(0);
-            const int ped_aim = nat(IS_PED_AIMING, pa, "_IS_PED_AIMING") ? pa.return_bool(0) : -1;
-            const int free_aim = nat(IS_FREE_AIMING, fa, "IS_PLAYER_FREE_AIMING") ? fa.return_bool(0) : -1;
-            LOGI("gun: GTA camera %.1f m from the rider%s; GTA aiming: ped %d, free aim %d (upper body from GTA: %d)", d,
-                 no_force ? " (forced aim off)" : "", ped_aim, free_aim, g->cfg.gun_upper_gta ? 1 : 0);
-            if (d > 12.0f && !no_force) {
+            if (d > 12.0f) {
                 no_force = true;
                 LOGW("gun: GTA camera left behind (%.1f m): forced aim (reticle) off for this aim", d);
             }
         }
     }
-    // 2026-12-10 experiments (RE note 3c): #1 _SET_PED_FORCE_AIM(ped, 1) every tick (its bit is copied into the parent
-    // task when the gun task 0x152 is made, then cleared); #3 game frames between our ticks; #5 only 2 state reads.
-    // Logged on change: aiming, task 0x152 active, frames since the last tick.
+    // 2026-12-10 experiment (RE note 3c, #1): _SET_PED_FORCE_AIM(ped, 1) every tick (its bit is copied into the parent
+    // task when the gun task 0x152 is made, then cleared). _IS_PED_AIMING feeds the camera hand-off.
     {
         const vise::NativeHandle pp = player_ped();
         if (g->cfg.gun_force_aim) {
@@ -3917,23 +4183,9 @@ void tick(const SvPad& pad, SvPad& run_pad, bool riding) {
             c.push_bool(true);
             nat(PED_FORCE_AIM, c, "_SET_PED_FORCE_AIM");
         }
-        static uint32_t prev = 0xFFFFFFFFu;
-        static int32_t last_frame = 0;
-        vise::NativeCall a, tk, fc;
+        vise::NativeCall a;
         a.push_handle(pp);
-        tk.push_handle(pp);
-        tk.push_i32(0x152);
-        const uint32_t aim = nat(IS_PED_AIMING, a, "_IS_PED_AIMING") && a.return_bool(0) ? 1u : 0u;
-        const uint32_t task = nat(0x3855BEAA4F89FCCEull, tk, "GET_IS_TASK_ACTIVE") && tk.return_bool(0) ? 1u : 0u;
-        const int32_t frame = nat(0x030EFF3E882056A7ull, fc, "GET_FRAME_COUNT") ? fc.return_i32(0) : 0;
-        const int32_t gap = last_frame ? frame - last_frame : 0;
-        last_frame = frame;
-        const uint32_t bits = aim | task << 1 | static_cast<uint32_t>(std::min(gap, 9)) << 2;
-        if (aim_diag_reset) prev = 0xFFFFFFFFu, aim_diag_reset = false;
-        if (bits != prev) {
-            prev = bits;
-            LOGI("gun state: aiming %u, gun task 0x152 %u, game frames since last tick %d (frame %d)", aim, task, gap, frame);
-        }
+        camera::g_gta_aiming.store(nat(IS_PED_AIMING, a, "_IS_PED_AIMING") && a.return_bool(0));
     }
     if (!no_force) force_aim();  // GTA's reticle
     if (rt && now >= next_shot && !reloading() && clip > 0) {
@@ -3998,7 +4250,7 @@ void view_compose_local() {
 void view_tick(const vise::NativeHandle& pp) {
     const bool full = g_view_on.load() || bake_tool::wants_view() || rails::wants_view();  // aim / bake / rails editor
     // 2026-12-09 dynobj: the Review page's aim cursor alone shows only the tool lines (no collision triangles)
-    const bool aim_only = !full && aimmark::wants_view();
+    const bool aim_only = !full && (aimmark::wants_view() || cview::g_dirs.load());  // 2026-12-10: directions = tool lines
     const bool on = full || aim_only;
     const ULONGLONG now = GetTickCount64();
     if (on && aim_only != g_aim_only) {  // full <-> aim only: drop the triangle copy (set_active(false) frees it)
@@ -4145,13 +4397,89 @@ void view_tick(const vise::NativeHandle& pp) {
                     if (show_bd) gizmo(o.board_position, o.board_rotation, 0.5f, -1);
                     if (show_sk) {
                         gizmo(o.skater_position, o.skater_rotation, 0.8f, -1);
-                        const float h = heading_rad(pp);  // the GTA ped as placed: upright, yaw only
-                        if (std::isfinite(h + pc.x + pc.y + pc.z))
-                            gizmo({pc.x, pc.y, pc.z}, {0.0f, 0.0f, std::sin(h * 0.5f), std::cos(h * 0.5f)}, 0.8f, 8);
+                    }
+                }
+                // 2026-12-10 (user): the GTA ped's own collision, apart from Skate's skater shapes. shortcut: an
+                // upright capsule (radius 0.35 m, feet at origin - ped_z_offset, top 0.8 m above the origin) plus its
+                // heading, not the engine's real bound; read the bound from the ped if this needs to be exact.
+                if (cview::layer_on(cview::kGtaPed) && std::isfinite(pc.x + pc.y + pc.z)) {
+                    constexpr float kR = 0.35f;
+                    const float z0 = pc.z - g->cfg.ped_z_offset + kR, z1 = pc.z + 0.8f - kR;
+                    constexpr int kSeg = 12;
+                    for (int i = 0; i < kSeg; ++i) {
+                        const float a0 = 6.2831853f * i / kSeg, a1 = 6.2831853f * (i + 1) / kSeg;
+                        for (float z : {z0, z1}) {
+                            const float p0[3] = {pc.x + kR * std::cos(a0), pc.y + kR * std::sin(a0), z};
+                            const float p1[3] = {pc.x + kR * std::cos(a1), pc.y + kR * std::sin(a1), z};
+                            add(p0, p1, 12, 0, cview::kGtaPed);
+                        }
+                        if (i % 3 == 0) {
+                            const float b0[3] = {pc.x + kR * std::cos(a0), pc.y + kR * std::sin(a0), z0};
+                            const float b1[3] = {b0[0], b0[1], z1};
+                            add(b0, b1, 12, 0, cview::kGtaPed);
+                        }
+                    }
+                    const float h = heading_rad(pp);
+                    if (std::isfinite(h)) {
+                        const float a[3] = {pc.x, pc.y, pc.z};
+                        const float b[3] = {pc.x - std::sin(h) * 0.8f, pc.y + std::cos(h) * 0.8f, pc.z};
+                        add(a, b, 12, 1, cview::kGtaPed);
                     }
                 }
                 // 2026-12-09 dynobj: Review page aim cursor (hit cross, the hit object's box; dot + label on screen)
                 aimmark::view_lines([&](const float a[3], const float b[3], uint8_t col) { add(a, b, col, 0, cview::kTool); });
+                // 2026-12-10 (user): Debug "Show directions": flat arrows at the ped, one height and colour each, for
+                // the headings the placement, the animation and the aim actually use (GTA heading: forward (-sin, cos)).
+                if (cview::g_dirs.load()) {
+                    const SvOutput& o = g->out;
+                    float h_skate = NAN, h_board = NAN, h_pelvis = NAN;
+                    if (g->run.live()) {
+                        h_skate = wrap_pi((o.skater_heading_degrees + 180.0f) * kDegToRad);
+                        const SvQuat& q = o.board_rotation;  // nose = q * (0, 1, 0)
+                        const float nx = 2.0f * (q.x * q.y - q.w * q.z), ny = 1.0f - 2.0f * (q.x * q.x + q.z * q.z);
+                        if (nx * nx + ny * ny > 1e-4f) h_board = std::atan2(-nx, ny);
+                        float b = 0.0f;
+                        if (pose::body_heading(b)) h_pelvis = b;
+                    }
+                    const float h_ped = heading_rad(pp), h_cam = rot.z;
+                    struct Dir { float h; uint8_t col; float z; float len; const char* name; };
+                    const Dir dirs[] = {{h_ped, 7, 0.15f, 1.6f, "GTA ped (white)"},
+                                        {h_skate, 3, 0.30f, 1.4f, "Skate heading+180 (yellow)"},
+                                        {h_board, 2, -0.85f, 1.2f, "board nose (orange)"},
+                                        {h_pelvis, 1, 0.0f, 1.2f, "Skate pelvis (green)"},
+                                        {h_cam, 5, 0.55f, 2.0f, "camera / aim (cyan)"}};
+                    for (const Dir& d : dirs) {
+                        if (!std::isfinite(d.h + pc.x + pc.y + pc.z)) continue;
+                        const float fx = -std::sin(d.h), fy = std::cos(d.h);
+                        const float a[3] = {pc.x, pc.y, pc.z + d.z};
+                        const float t[3] = {pc.x + fx * d.len, pc.y + fy * d.len, pc.z + d.z};
+                        add(a, t, d.col, 1, cview::kTool);
+                        for (int sgn = -1; sgn <= 1; sgn += 2) {  // arrow head
+                            const float hx = -std::sin(d.h + sgn * 2.6f), hy = std::cos(d.h + sgn * 2.6f);
+                            const float e[3] = {t[0] + hx * 0.25f, t[1] + hy * 0.25f, t[2]};
+                            add(t, e, d.col, 1, cview::kTool);
+                        }
+                    }
+                    {  // 2026-12-10 (user): legend, bottom right (screen units: +-1 = half height; 16:9 edge 1.78)
+                        const struct { uint8_t col; const char* t; } leg[] = {
+                            {7, "WHITE  - GTA PED (MINIMAP)"}, {3, "YELLOW - SKATE HEADING+180"},
+                            {2, "ORANGE - BOARD NOSE"}, {1, "GREEN  - SKATE PELVIS"}, {5, "CYAN   - CAMERA / AIM"}};
+                        float ly = -0.62f;
+                        for (const auto& e : leg) {
+                            aimmark::screen_text(scr, 0.62f, ly, 0.045f, e.t, e.col);
+                            ly -= 0.075f;
+                        }
+                    }
+                    static ULONGLONG next_dir_log = 0;
+                    if (now >= next_dir_log) {
+                        next_dir_log = now + 1000;
+                        auto deg = [](float r) { return std::isfinite(r) ? r * kRadToDeg : NAN; };
+                        LOGI("directions: GTA ped %.1f | Skate heading+180 %.1f | board nose %.1f | Skate pelvis %.1f | "
+                             "camera %.1f deg | aiming %d, state '%s'",
+                             deg(h_ped), deg(h_skate), deg(h_board), deg(h_pelvis), deg(h_cam), camera::g_yield.load() ? 1 : 0,
+                             g->run.live() ? o.state_utf8 : "-");
+                    }
+                }
                 aimmark::view_screen(scr);
                 bake_tool::view_screen(scr);
                 cview::FrameIn f;
@@ -4219,7 +4547,7 @@ void perf_log_second(bool riding) {
     std::snprintf(b, sizeof(b),
                   "pose hook: writer calls %llu/s (player %llu, busy skips %llu), %s; player calls timed %llu: ours "
                   "%.1f us avg (pre %.1f + post %.1f), max %.0f us, original writer %.1f us avg; other peds' writer "
-                  "%.1f us avg (sampled %llu); sibling passes %.0f us/s; VirtualQuery in the hook %llu",
+                  "%.1f us avg (sampled %llu); VirtualQuery in the hook %llu",
                   static_cast<unsigned long long>(hp.calls - prev_calls),
                   static_cast<unsigned long long>(hp.matches - prev_matches),
                   static_cast<unsigned long long>(hp.busy - prev_busy),
@@ -4227,7 +4555,7 @@ void perf_log_second(bool riding) {
                   static_cast<unsigned long long>(hp.timed), hp.timed ? (hp.pre_us + hp.post_us) / hp.timed : 0.0,
                   hp.timed ? hp.pre_us / hp.timed : 0.0, hp.timed ? hp.post_us / hp.timed : 0.0, hp.max_ours_us,
                   hp.timed ? hp.orig_us / hp.timed : 0.0, hp.other_n ? hp.other_us / hp.other_n : 0.0,
-                  static_cast<unsigned long long>(hp.other_n), hp.sib_us, static_cast<unsigned long long>(hp.vq_calls));
+                  static_cast<unsigned long long>(hp.other_n), static_cast<unsigned long long>(hp.vq_calls));
     extra[1] = b;
     prev_calls = hp.calls, prev_matches = hp.matches, prev_busy = hp.busy;
     hud_overlay::WindowStats ws;
@@ -4251,7 +4579,7 @@ void perf_log_second(bool riding) {
     prev_push = g_push;
     std::snprintf(b, sizeof(b),
                   "switches: walls rays %s, fine probes %s, rails %s, cars/peds %s, runtime verbose %s, pose %s, hook "
-                  "pass-through %s, siblings via ini/toggle, baked cells %s, collision view %s",
+                  "pass-through %s, baked cells %s, collision view %s",
                   walls::rays() ? "on" : "PAUSED", g_fine_probes.load() ? "on" : "PAUSED", rails::enabled() ? "on" : "OFF",
                   dynamic::enabled() ? "on" : "OFF", g_rt_verbose.load() ? "ON" : "off", pose::enabled() ? "on" : "OFF",
                   hp.pass ? "ON" : "off", bake::enabled() ? "on" : "off", g_view_on.load() ? "ON" : "off");
@@ -4269,6 +4597,7 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
     const uint64_t now = GetTickCount64();
     if (!skating) {
         n = 0, pose_sum = pose_max = rest_sum = rest_max = 0, next = now + 5000;
+        gun::gap0 = gun::gap2 = 0;
         return;
     }
     const double pu = static_cast<double>(pose_q) * f, ru = static_cast<double>(rest_q) * f;
@@ -4281,10 +4610,12 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
     next = now + 5000;
     skel::LeanPerf lp;
     skel::lean_perf(lp);
-    logf(VISE_LOG_INFO, "lean (5 s): %llu ticks; pose tick %.0f us avg / %.0f max; garment+cloth+diag ticks %.0f us avg / %.0f "
+    logf(VISE_LOG_INFO, "lean (5 s): %llu ticks (game frames since the last tick: 0 in %llu, 2+ in %llu); pose tick %.0f us "
+             "avg / %.0f max; garment+cloth+diag ticks %.0f us avg / %.0f "
              "max; pose writer hook (ours, player) %.1f us avg / %.0f max over %llu calls; cloth job hook (ours) %.1f us "
              "avg / %.0f max over %llu jobs",
-             static_cast<unsigned long long>(n), pose_sum / static_cast<double>(n), pose_max,
+             static_cast<unsigned long long>(n), static_cast<unsigned long long>(gun::gap0),
+             static_cast<unsigned long long>(gun::gap2), pose_sum / static_cast<double>(n), pose_max,
              rest_sum / static_cast<double>(n), rest_max, lp.writer_avg_us, lp.writer_max_us,
              static_cast<unsigned long long>(lp.writer_n), lp.cloth_avg_us, lp.cloth_max_us,
              static_cast<unsigned long long>(lp.cloth_n));
@@ -4294,9 +4625,11 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
     const double pt = pf.ticks ? static_cast<double>(pf.ticks) : 1.0;
     logf(VISE_LOG_INFO,
          "lean (5 s) split: pose tick = resolve %.0f + sv_get_character_pose %.0f + rest (frame build, publish) %.0f us "
-         "avg over %llu ticks (%llu resolves, %llu cached); cloth hook per path: other peds %.1f us avg / %.0f max (%llu), "
-         "player A %.1f / %.0f (%llu), player B %.1f / %.0f (%llu), player other %.1f / %.0f (%llu)",
-         pf.resolve_us / pt, pf.getpose_us / pt, (pf.tick_us - pf.resolve_us - pf.getpose_us) / pt,
+         "[entity/root reads %.0f, pass 1+2 %.0f, publish %.0f] avg over %llu ticks (%llu resolves, %llu "
+         "cached); cloth hook per path: other peds %.1f us avg / %.0f max (%llu), player A %.1f / %.0f (%llu), player B "
+         "(left to GTA) %.1f / %.0f (%llu), player other %.1f / %.0f (%llu)",
+         pf.resolve_us / pt, pf.getpose_us / pt, (pf.tick_us - pf.resolve_us - pf.getpose_us) / pt, pf.read_us / pt,
+         pf.pass_us / pt, pf.pub_us / pt,
          static_cast<unsigned long long>(pf.ticks), static_cast<unsigned long long>(pf.resolves),
          static_cast<unsigned long long>(pf.cached), lp.path_avg_us[0], lp.path_max_us[0],
          static_cast<unsigned long long>(lp.path_n[0]), lp.path_avg_us[1], lp.path_max_us[1],
@@ -4304,6 +4637,7 @@ void lean_note(bool skating, int64_t pose_q, int64_t rest_q) {
          static_cast<unsigned long long>(lp.path_n[2]), lp.path_avg_us[3], lp.path_max_us[3],
          static_cast<unsigned long long>(lp.path_n[3]));
     n = 0, pose_sum = pose_max = rest_sum = rest_max = 0;
+    gun::gap0 = gun::gap2 = 0;
 }
 
 void VISE_CALL on_pose_toggle(void*, int32_t on) { pose::set_enabled(on != 0); }
@@ -4380,8 +4714,8 @@ void try_attach_menu() {
                               &p.page) != VISE_OK)
         return;
     if (ext->register_submenu(kDebugPageId, "Skate: debug",
-                              "vise-skate tests and probes: ground sample, pad, controls, hold, skeleton, pose hook, "
-                              "world stats. Results go to the log ([skate]).",
+                              "vise-skate timing logs, A/B switches and probes: ground sample, pad, controls, world "
+                              "stats, rails. Results go to the log ([skate]).",
                               &p.debug_page) != VISE_OK)
         p.debug_page = 0;
     const char* dbg = p.debug_page ? kDebugPageId : kPageId;
@@ -4440,6 +4774,15 @@ void try_attach_menu() {
     tog(kPageId, "Hit reactions: peds + cars (on/off)", "Peds you hit go into GTA ragdoll and are pushed along your "
         "velocity; cars get the push Skate's contact gave them (ini react_peds / react_cars, react_*). Log: [skate] react:.",
         react::configured(), &react::menu_toggle);
+    // 2026-12-10 (user): wipeout mode cycle; takes effect at once (the runtime reads it live)
+    if (menu_handle_t wh = 0; p.item_count < static_cast<int>(std::size(p.items)) &&
+                              ext->register_action(kPageId, "Wipeouts: next mode (normal / forgiving / off)",
+                                                   "Cycles how easily you fall: normal = Skate 3; forgiving = no falls "
+                                                   "from landing angle / hard landings / board twist / balance (ini "
+                                                   "wipeouts_forgiving); off = no falls from any reason. Start: ini "
+                                                   "wipeouts. Log: [skate] wipeouts:.",
+                                                   &on_wipeouts_next, nullptr, &wh) == VISE_OK)
+        keep(wh);
     // 2026-12-09: the GTA ragdoll handoff row is removed from the menu (user: Skate's own bails now that collisions
     // are exact); ini bail_handoff=1 still turns the code path on.
     if (bail::on()) tog(kPageId, "Bail: GTA ragdoll handoff (on/off)", "On a Skate bail (Wipeout) caused by a VEHICLE impact the player "
@@ -4458,56 +4801,16 @@ void try_attach_menu() {
     act(kPageId, p.text_api ? "Skate: ..." : "Status (logged)", "Logs the full status ([skate] in the log).", kRStatus,
         &p.status_item);
     // ---- Skate: debug (2026-12-08 reorg: toggles on top, then actions; bake rows moved to 'Skate: bake') ----
-    tog(dbg, "Log panel (on/off)", "Shows the last [skate] log lines top-left of the game (borderless window; ini "
-        "log_panel*).", log_panel::enabled(), &log_panel::menu_toggle);
+    // 2026-12-10 (user): the two timing logs first; the finished pose / garment / bone-watch / matrix A/B rows and the
+    // hold / skeleton / pose-writer tests left the menu (their code and ini keys stay; the pad card's Debug page keeps
+    // its own rows)
     tog(dbg, "Perf profile (logged)", "One [skate] perf: line per second: game frame time / fps, our tick and each "
         "subsystem (walls, fine, rails, push, pose tick + hook, legend window, audio, ...).", false, &on_perf_toggle);
-    tog(dbg, "A/B: Pose hook pass-through", "On: the pose hook only calls the game's writer (no pose, timing still "
-        "logged). Compare FPS with Perf profile on.", false, &on_pose_pass_toggle);
-    // 2026-12-09 anim-inject (PORT.md section 45)
-    tog(dbg, "A/B: Anim-time placement (hook)", "On: right before the game poses the player (anim batch), the pose "
-        "hook moves the ped to where the next tick puts it, so props / attachments placed in that batch (hat) are not "
-        "left behind while moving (ini ainj_hook_place). Log: [skate] ainj:.", ainj::hook_place_on(),
-        &ainj::menu_hook_place_toggle);
-    tog(dbg, "A/B: Matrix placement (no per-tick teleport)", "On: the ped is moved by writing its matrix each tick; "
-        "the teleport natives run only every ainj_native_ms (ini ainj_matrix_place; off while secmo_place_mode is set). "
-        "Log: [skate] ainj:.", ainj::matrix_place_on(), &ainj::menu_matrix_place_toggle);
-    // 2026-12-09 garments (PORT.md section 46)
-    tog(dbg, "A/B: Garments: write linked skeletons", "On: every other skeleton of the player's entity (same entity "
-        "matrix; found by the writer / render-palette hooks and a scan) gets the full skating pose at its writer call "
-        "and right before its skinning palette (ini garm_link_apply). Log: [skate] garm:.", garments::link_apply_on(),
-        &garments::menu_link_apply_toggle);
-    tog(dbg, "A/B: Garments: linked also from the player's pass", "On: linked skeletons are also written right after "
-        "the player's own writer call (ini garm_link_post).", garments::link_post_on(), &garments::menu_link_post_toggle);
-    tog(dbg, "A/B: Garments: re-apply before skinning", "On: right before the player's skinning palette is built, our "
-        "pose is copied back into the skeleton (the last CPU write before render; ini garm_pal_reapply).",
-        garments::pal_reapply_on(), &garments::menu_pal_reapply_toggle);
-    tog(dbg, "A/B: Garments: bind-relative (ovr_rel)", "Off: garments / hat / props keep the game's transform relative "
-        "to their nearest posed bone. On: held at bind relative to it (ini ovr_rel=1; face and MH_ helpers keep the "
-        "game's, ini ovr_bind_keep).", garments::ovr_bind_on(), &garments::menu_ovr_bind_toggle);
-    tog(dbg, "Garments: re-apply after the game's fragment sync", "On: right after the game re-poses the skeleton "
-        "from its fragment instance (shirt, hat, head go back to GTA's pose there), our full pose is copied back "
-        "(ini garm_frag_reapply). Off: only measured. Log: [skate] garm: frag sync.", garments::frag_reapply_on(),
-        &garments::menu_frag_reapply_toggle);
-    tog(dbg, "A/B: Clothes fix: pose into the game's frame copy", "On: our pose is written into the anim frame right "
-        "before the game copies it into its frame dictionary (job 0x0435EC20), so whatever reads that copy (clothes / "
-        "hat / hair suspects) sees the board pose. Off: the game's copy. Log: [skate] garm: capture (ini garm_cap_inject).",
-        garments::cap_inject_on(), &garments::menu_cap_inject_toggle);
-    // 2026-12-09 garments2 (notes/2026-12-09-garments.md section 7)
-    tog(dbg, "Clothes fix: render copy", "On: the player's render copy of the skeleton (0x035B6940: a stack clone "
-        "posed from GTA's anim frame, used for the draws when the render-player gate is set) gets our full pose right "
-        "after the game's writer (ini garm_clone). Log: [skate] garm: render copy.", garments::clone_fix_on(),
-        &garments::menu_clone_toggle);
-    tog(dbg, "A/B: Bone watch (hardware, 5 s)", "On while skating: hardware watchpoints log which game code writes / reads "
-        "a shirt bone, the head and the pose buffer pointer for bonewatch_seconds (crouch meanwhile), then [skate] "
-        "bonewatch: lines. Switch off and on again for another run.", false, &bonewatch::menu_toggle);
-    tog(dbg, "A/B: Bone watch: anim frame (hardware, 5 s)", "On while skating: the same on GTA's anim output frame "
-        "(the shirt bone's and SKEL_Spine3's tracks): who copies / reads the frame before and after our injection. "
-        "Log: [skate] bonewatch:.", false, &bonewatch::menu_toggle_frame);
-    tog(dbg, "A/B: Pose publish to the hook", "Off: the pose is still computed each tick but not handed to the hook.",
-        true, &on_pose_publish_toggle);
-    tog(dbg, "A/B: Pose other skeletons (experimental)", "Other skeletons posed from the player's anim output get the "
-        "skating pose (ini pose_siblings; off by default: gated, see PORT.md 21).", false, &on_pose_sib_toggle);
+    tog(dbg, "Runtime verbose log", "The runtime's own verbose log (sv_set_verbose_log): its perf lines (sim tick, "
+        "install) and collision rebuild times in plugins\\skate\\skatev-runtime.log. Off by default.", false,
+        &on_rt_verbose_toggle);
+    tog(dbg, "Log panel (on/off)", "Shows the last [skate] log lines top-left of the game (borderless window; ini "
+        "log_panel*).", log_panel::enabled(), &log_panel::menu_toggle);
     tog(dbg, "A/B: Legend window", "Off: no legend window at all (not created; no hint box either).", true,
         &on_legend_window_toggle);
     tog(dbg, "A/B: Wall rays", "Off: no new wall rays (the cached walls stay).", true, &on_walls_rays_toggle);
@@ -4521,8 +4824,6 @@ void try_attach_menu() {
     tog(dbg, "A/B: Ped body shapes", "On: nearby peds collide as capsules posed from their bones (farther ones as one "
         "upright capsule); off: peds are boxes again (ini dyn_ped_parts).", dynamic::ped_parts_enabled(),
         &on_ped_parts_toggle);  // 2026-12-09 dynbounds
-    tog(dbg, "A/B: Runtime verbose log", "The runtime's own verbose log (sv_set_verbose_log); off by default.", false,
-        &on_rt_verbose_toggle);
     act(dbg, "World stats (logged)", "Logs the wall cache, rails and the tracked vehicles / peds.", kRWorldStats,
         nullptr);
     act(dbg, "Sample ground now", "Probes a heightfield around the player, spread over ticks; logs probes, triangles "
@@ -4533,20 +4834,9 @@ void try_attach_menu() {
         nullptr);
     act(dbg, "Suppress controls (10 s test)", "Disables the skate control set for 10 s; logs the pad against "
         "IS_CONTROL_PRESSED. Try to walk, sprint, jump.", kRSuppressTest, nullptr);
-    act(dbg, "Hold player (test)", "Freeze, collision / gravity / ragdoll off; reads the state back now and after 1 s.",
-        kRHold, nullptr);
-    act(dbg, "Release", "Restores what Hold changed and reads it back.", kRRelease, nullptr);
-    act(dbg, "Skeleton probe (logged)", "Resolves the player's skeleton, checks it against the bone natives and dumps "
-        "every bone to plugins\\skate\\skeleton_<model>.json.", kRSkelProbe, nullptr);
     act(dbg, "Character report (logged)", "Current player model: height, arm / leg chains, limb and roll-bone twist "
         "axes, the runtime's fitted lengths, ground offset vs ped_z_offset; writes plugins\\skate\\character_<model>.json.",
         kRCharReport, nullptr);
-    act(dbg, "Pose hook test (head, 5 s)", "Swings the head through the pose hook while you stand. Logs hook install "
-        "and per-second counts.", kRPoseHookTest, nullptr);
-    act(dbg, "Pose write test (head, 5 s)", "Old tick-time write test (the game overwrites it by design).", kRPoseTest,
-        nullptr);
-    act(dbg, "Find pose writer (2 s watch)", "Hardware write watch on the head's pose records: logs which game code "
-        "writes them. Stand still.", kRWatch, nullptr);
     auto act_fn = [&](const char* page, const char* label, const char* desc, menu_action_fn fn) {
         menu_handle_t h = 0;
         if (p.item_count < static_cast<int>(std::size(p.items)) &&
@@ -4830,6 +5120,8 @@ std::string test_command(const mini_json::Value& c) {
 // tick
 // ---------------------------------------------------------------------------------------------------------------
 
+int tp_pick = -1;  // 2026-12-10 (user): the saved teleport to go to (-1 = the skate park)
+
 void tick_body() {
     Plugin& p = *g;
     ++p.ticks;
@@ -4942,12 +5234,27 @@ void tick_body() {
         pin.on_foot_ok = lb_on_foot_ok;
         pm = pad_menu::tick(pin);
         if (pm.host == pad_menu::Host::park) r |= kRPark;
+        if (pm.host == pad_menu::Host::tp_go && pm.tp >= 0) tp_pick = pm.tp, r |= kRPark;  // 2026-12-10 (user)
+        if (pm.host == pad_menu::Host::tp_add) {  // 2026-12-10 (user): save where the player stands
+            const vise::NativeHandle pp = player_ped();
+            const vise::Vec3 at = coords(pp);
+            const int i = std::isfinite(at.x + at.y + at.z) ? teleports::add(at.x, at.y, at.z, heading_rad(pp) * kRadToDeg) : -1;
+            LOGI("teleport: saved '%s' at (%.2f, %.2f, %.2f) heading %.1f deg (teleports_user.txt)", teleports::name(i),
+                 at.x, at.y, at.z, heading_rad(pp) * kRadToDeg);
+        }
         if (pm.host == pad_menu::Host::view_toggle) on_view_toggle(nullptr, g_view_on.load() ? 0 : 1);
         if (pm.suppress_game && p.skate == SkateState::off) controls::suppress();  // riding: skate_tick suppresses
         // 2026-12-09 cardstyle2: while the board is out (skating, activating, a bail handoff on foot) the game's weapon
         // / item / character wheels stay shut on LB (skate_tick's full set covers skating when suppress_controls=1;
         // this small set also covers the handoff and suppress_controls=0)
         if (pin.board_out) controls::suppress_wheel();
+    }
+    {  // 2026-12-11 (user): LB + d-pad up (card up / go-to-marker) opened GTA's phone, stuck open. Keep the phone shut
+       // while the card is up or LB is held, and after that until d-pad up is released.
+        static bool up_latch = false;
+        const bool lb_card = pm.active || (pad.buttons & kXLShoulder);
+        up_latch = (pad.buttons & kXDpadUp) && (up_latch || lb_card);
+        if (lb_card || up_latch) controls::suppress_phone();
     }
     // While the menu is open (and until the buttons are up after it closed) Skate gets a neutral pad.
     SvPad run_pad = pad;
@@ -4998,7 +5305,8 @@ void tick_body() {
         const quickmenu::TickOut qo = quickmenu::tick(qi);
         run_pad.buttons = static_cast<uint16_t>((run_pad.buttons & ~qo.mask) | qo.add);
         if (qo.rs_override) run_pad.right_x = qo.rs_x, run_pad.right_y = qo.rs_y;
-        gun::tick(pad, run_pad, qi.riding && !qi.menu_open);  // 2026-12-10 (user): gun mode
+        gun::beat_tick(qi.riding);  // 2026-12-10 review H1: tick/frame beat probe (before gun::tick)
+        gun::tick(pad, run_pad, qi.riding && !qi.menu_open, qi.on_board);  // 2026-12-10 (user): gun mode
         switch (qo.host) {
             case quickmenu::Action::open_boards: skate_ui::menu_request_direct(skate_ui::Direct::boards); break;
             case quickmenu::Action::open_teleport: skate_ui::menu_request_direct(skate_ui::Direct::teleport); break;
@@ -5040,7 +5348,10 @@ void tick_body() {
         LOGI("park: teleport requested");
         if (p.skate != SkateState::off) stop_skating("teleport: skate park");
         if (p.hold.held) release_player("teleport: skate park");
-        skate_ui::park_begin(player_ped(), p.cfg.ped_z_offset);
+        float to[3], th = 0;
+        const bool saved = tp_pick >= 0 && teleports::get(tp_pick, to, th);
+        tp_pick = -1;
+        skate_ui::park_begin(player_ped(), p.cfg.ped_z_offset, saved ? to : nullptr, th);
     }
     if (skate_ui::park_tick()) sample_begin("teleport");  // placed on the ground: ready the Skate host world there
     if (r & kRSkelProbe) skeleton_probe();
@@ -5105,7 +5416,7 @@ void tick_body() {
         cloth::tick(pp, pin.skating);  // 0.8.8: diag + prop hide (PORT.md section 29)
         secmo::tick(pp, pin.skating);  // 2026-12-09 anim-review: per-stage diag (read-only, ini secmo_diag)
         ainj::tick(pin.skating);       // 2026-12-09 anim-inject: per-second anim-batch / placement diag
-        garments::tick(pin.skating);   // 2026-12-09 garments: linked skeletons, palette hook, [skate] garm: diag
+        garments::tick(pin.skating);   // 2026-12-09 garments: cloth job feed, [skate] garm: diag
     bonewatch::tick(pin.skating);  // 2026-12-09 bone watch (debug row only)
         lean_note(pin.skating, lp1 - lp0, perf::now() - lp1);  // 2026-12-09 lean: one cost line every 5 s
     }
@@ -5286,6 +5597,11 @@ void VISE_CALL on_tick(void*, double) {
 
 }  // namespace
 
+namespace pad_menu {  // 2026-12-10 (user): the LB card's Debug "Fall mode" row
+const char* wipeouts_name() { return kWipeNames[g_wipeouts.load()]; }
+void wipeouts_next() { on_wipeouts_next(nullptr); }
+}  // namespace pad_menu
+
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     try {
         vise::Host api(host);
@@ -5333,6 +5649,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         fine::set_coarse_lookup(&coarse_ground_at);  // 0.7.1
         rails::init(host, p->ini_path);    // 2026-12-08, logs its config and the park table
         orails::init(host, p->ini_path, skate_dir());  // 2026-12-09 rail-editor, logs its config
+        teleports::init(skate_dir());  // 2026-12-10 (user): teleports.txt + teleports_user.txt
         edges::init(host, p->ini_path);    // 2026-12-09 automesh, logs its config (default off)
         dynamic::init(host, p->ini_path);  // 0.4.0, logs its config
         aimmark::init(host, p->ini_path);  // 2026-12-09 dynobj: aim cursor + mark as solid
@@ -5354,8 +5671,22 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         bake_tool::init(host, p->ini_path, skate_dir());  // 2026-12-08: + bake panel settings, marks.json
         bake::set_ground_lookup(&coarse_ground_at);
         wcache::init(host, p->ini_path, skate_dir());  // 2026-12-09 worldcache: logs its config, starts its reader
-        g_push_min_ms = static_cast<int>(GetPrivateProfileIntW(L"skate", L"push_min_ms", 500, p->ini_path.c_str()));
+        g_push_min_ms = static_cast<int>(GetPrivateProfileIntW(L"skate", L"push_min_ms", 3000, p->ini_path.c_str()));
         g_push_min_ms = std::clamp(g_push_min_ms, 0, 5000);
+        {  // 2026-12-10 wipeout modes (ini wipeouts, wipeouts_forgiving)
+            wchar_t buf[256];
+            GetPrivateProfileStringW(L"skate", L"wipeouts_forgiving", L"3,5,6,8,11,19", buf, 256, p->ini_path.c_str());
+            for (wchar_t* s = buf; *s;) {
+                wchar_t* end = nullptr;
+                const long i = std::wcstol(s, &end, 10);
+                if (end == s) break;
+                if (i >= 0 && i < 34) g_wipe_forgiving |= 1ull << i;
+                s = *end ? end + 1 : end;
+            }
+            GetPrivateProfileStringW(L"skate", L"wipeouts", L"normal", buf, 256, p->ini_path.c_str());
+            g_wipeouts.store(_wcsicmp(buf, L"forgiving") == 0 ? 1 : _wcsicmp(buf, L"off") == 0 ? 2 : 0);
+            wipeouts_apply();
+        }
         cview::init(host, p->ini_path);                       // 0.8.5 (PORT.md section 27)
         bake_clean::init(host, p->ini_path, skate_dir());     // 0.8.5: logs its config
         ramps::init(host, p->ini_path, skate_dir());          // 2026-12-09 ramps: logs its config, reads ramps.json
@@ -5393,7 +5724,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         trick_hud::bind(nullptr, nullptr);  // before sv_destroy; the overlay thread (its painter) is joined
         trick_hud::shutdown();
         skel::watch_shutdown();  // never leave debug registers set
-        garments::shutdown();    // 2026-12-09 garments: restore the palette builder entry bytes
+        garments::shutdown();    // 2026-12-09 garments: restore the cloth job entry bytes
     bonewatch::shutdown();   // 2026-12-09 bone watch: worker joined (registers cleared), handler removed
         pose::shutdown();        // restore the pose writer's entry bytes
         if (p->hold.held) LOGW("unload with the player held: natives can't run here, the hold stays until a reload");

@@ -57,6 +57,7 @@ struct Model {
     float lo[3] = {}, hi[3] = {};
     uint32_t n_tris = 0;
     bool copied = false;         // the runtime's <low32>.svwc is in place (exact shape in the runtime)
+    bool rejected = false;       // 2026-12-10: sticks out of GET_MODEL_DIMENSIONS by > bnd_mismatch_m: the box is used
 };
 
 struct Cfg {
@@ -76,6 +77,7 @@ struct Cfg {
     float rail_width = 0.05f;     // bnd_rail_width
     bool view = true;             // bnd_view
     int view_max_lines = 8000;    // bnd_view_max_lines
+    float mismatch_m = 0.3f;      // bnd_mismatch_m: reject a template sticking out of the game's dims by more (0 = off)
 };
 
 // Plugin entry (no natives): ini block bnd_*; index + template copy (file I/O only).
@@ -91,8 +93,10 @@ void begin_tick();                     // resets the per-tick load budget
 
 // A model met without a template: appended to wanted.txt once (kind: 0 vehicle, 1 ped, 2 object).
 void note_missing(uint64_t key, uint32_t kind, const float lo[3], const float hi[3]);
-// Once per model: template bbox vs GET_MODEL_DIMENSIONS (evidence that model space matches).
-void note_dims(uint64_t key, const float lo[3], const float hi[3]);
+// Once per model: template bbox vs GET_MODEL_DIMENSIONS (evidence that model space matches). False = the template is
+// rejected (it sticks out of the dims box by more than bnd_mismatch_m): status() / model() then treat the model as
+// box-only.
+bool note_dims(uint64_t key, const float lo[3], const float hi[3]);
 
 // Tick only (natives): nearby objects. Returns false when an enumeration native failed.
 // 2026-12-09 dynobj: every object whose model becomes a body (body_model) is returned with its position (at most
@@ -118,8 +122,14 @@ size_t marked_count();
 // Appends the model (once). Returns 1 newly marked, 0 already marked, -1 the file write failed (marked for this
 // session anyway). lo / hi: GET_MODEL_DIMENSIONS (logged into the file for the generator / the user).
 int mark(uint64_t key, const float lo[3], const float hi[3], const char* source);
+// 2026-12-10 (user): a review verdict for the model (Mark aimed object: A solid + right shape, X solid + wrong
+// shape, B not solid), appended to cache\bounds\review_notes.tsv with where it was aimed. false: write failed.
+bool note(uint64_t key, const char* name, const char* verdict, const float at[3], const char* shape);
 // Model name from index.tsv or names.tsv (the generator writes names for wanted / marked keys); "" when unknown.
 const char* name_of(uint64_t key);
+// 2026-12-10 (user): pose tier by model name (mover_core.hpp: 0 prop, 1 mover, 2 fixed) from ini dyn_mover_patterns /
+// dyn_fixed_patterns; cached per key. Movers with a template always become bodies (body_model), any class.
+unsigned char tier(uint64_t key);
 // Template bbox from index.tsv (model space). False when the model has no template.
 bool index_bbox(uint64_t key, float lo[3], float hi[3]);
 

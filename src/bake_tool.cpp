@@ -1661,4 +1661,26 @@ bool aim_point(const vise::NativeHandle& ped, float hit[3], float normal[3], flo
     return true;
 }
 
+int add_map_mark(const float hit[3], const float normal[3], const char* note) {
+    if (!g.host || !std::isfinite(hit[0] + hit[1] + hit[2])) return 0;
+    Aim a;
+    a.have = true;
+    a.type = 0;
+    a.hit = {hit[0], hit[1], hit[2]};
+    a.n = {normal[0], normal[1], normal[2]};
+    region_from_aim(a, kSizes[std::clamp(g.size_i.load(), 0, kNSizes - 1)]);
+    Mark m;
+    m.id = g.next_id++;
+    std::snprintf(m.what, sizeof(m.what), "%s (%s)", a.what, note ? note : "Mark aimed object");
+    m.x0 = a.x0, m.y0 = a.y0, m.x1 = a.x1, m.y1 = a.y1, m.z0 = a.z0, m.z1 = a.z1;
+    m.thin_z = a.thin_z;
+    m.detail = g.detail.load();
+    now_str(m.time, sizeof(m.time));
+    g.marks.push_back(m);
+    marks_save();
+    TLOGI("mark #%d added: %s (%.1f..%.1f, %.1f..%.1f, z %.1f..%.1f), %s; %zu marks", m.id, m.what, m.x0, m.x1, m.y0,
+          m.y1, m.z0, m.z1, detail_name(m.detail), g.marks.size());
+    return m.id;
+}
+
 }  // namespace bake_tool

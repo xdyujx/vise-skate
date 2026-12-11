@@ -16,7 +16,8 @@
 //!   vise-skate-gen board-models               the board picker catalogue generated/data/board_models.json
 //!                                             (gen_skate_board_models.py)
 //!   vise-skate-gen compare-tiles <a> <b>      two world-cache output folders: headers + decompressed payloads
-//!   vise-skate-gen ramp-models                generated/data/ramp_models.bin + .json (gen_skate_ramp_models.py)
+//!   vise-skate-gen ramp-models                generated/data/ramp_models.bin + .json (gen_skate_ramp_models.py); adds
+//!                                             the world-label park picks (VISE_SKATE_BIN\scripts\.data\world_labels.json)
 //!   vise-skate-gen previews                   generated/data/skate_previews.bin (gen_skate_previews.py; needs
 //!                                             board_models.json + ramp_models.json, vicerpf.exe for the glTF)
 //!   vise-skate-gen park-rails                 generated/data/park_rails.bin + park_assets.json
@@ -160,6 +161,11 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
+/// larp's bin folder: VISE_SKATE_BIN, else %LOCALAPPDATA%\CNF-Larp-Community\bin.
+fn larp_bin() -> PathBuf {
+    env_path("VISE_SKATE_BIN").unwrap_or_else(|| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("CNF-Larp-Community").join("bin"))
+}
+
 /// <repo>/generated: the exe sits in tools/vise-skate-gen/target/release (dev) or bin\ (release); else the cwd.
 fn default_generated() -> PathBuf {
     if let Some(p) = env_path("VISE_SKATE_GENERATED") {
@@ -282,7 +288,7 @@ fn real_main() -> Result<()> {
             maprails::run(&game, &opts, &log, &prog)
         }
         "entity-bounds" => {
-            let bin = env_path("VISE_SKATE_BIN").unwrap_or_else(|| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("CNF-Larp-Community").join("bin"));
+            let bin = larp_bin();
             let opts = bounds::Opts {
                 out: a.val("--out")?.map(PathBuf::from).unwrap_or_else(|| bin.join("plugins").join("skate").join("cache").join("bounds")),
                 vehicles: a.flag("--vehicles"),
@@ -317,7 +323,7 @@ fn real_main() -> Result<()> {
             a.done()?;
             let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
             match cmd.as_str() {
-                "ramp-models" => ramps::run(&game, &gen, &prog),
+                "ramp-models" => ramps::run(&game, &gen, &larp_bin(), &prog),
                 "previews" => previews::run(&game, &gen, &prog),
                 _ => parkrails::run(&game, &gen, &prog),
             }

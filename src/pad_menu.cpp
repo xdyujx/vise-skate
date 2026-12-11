@@ -4,6 +4,7 @@
 
 #include "aim_mark.hpp"  // 2026-12-09 dynobj: Review page cursor rows + mark as solid
 #include "board.hpp"
+#include "teleports.hpp"  // 2026-12-10 (user): saved teleports
 #include "auto_coll.hpp"
 #include "collision_view.hpp"
 #include "bonewatch.hpp"
@@ -42,7 +43,7 @@ constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // lis
 enum Page : int { kMarker = 0, kBoards, kTeleport, kRamps, kDebug, kPageCount };
 constexpr const char* kPageName[kPageCount] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
 
-constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 18
+constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 19
 constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the selection)
 constexpr ULONGLONG kRepeatDelayMs = 400, kRepeatMs = 110, kFlashMs = 1800;
 
@@ -52,27 +53,25 @@ enum class Kind : uint8_t {
     board_model,    // arg = model
     board_drop,     // 2026-12-09 boardhand: toggle board::drop_stays
     park,
+    tp,             // 2026-12-10 (user): arg = teleports:: index (A go, B deletes a saved one)
     ramp_models,    // opens the ramp model list
     ramp_op,        // arg = ramps::Op
     ramp_model,     // arg = model
     ramp_cat,       // 2026-12-09 forge: next palette category in the model list
     forge_open,     // 2026-12-09 forge: open the park editor
     mark_review,
+    dbg_wipeouts,   // 2026-12-10 (user): wipeout mode cycle, Debug's first row
     dbg_view,
-    dbg_layer,      // 2026-12-09: arg = cview::Layer (rails, cars / peds; debuglegend: static / dynamic objects)
+    dbg_layer,     // 2026-12-09: arg = cview::Layer (rails, cars / peds; debuglegend: static / dynamic objects)
     dbg_world,      // 2026-12-09 debuglegend: world = the baked + auto-generated layers together
     dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
+    dbg_dirs,       // 2026-12-10 (user): Show directions (GTA ped vs Skate headings, aim)
     dbg_auto,       // 2026-12-09 (user): auto collision switch (auto_coll.hpp)
-    dbg_coll,       // 2026-12-09 (user): arg = diagcoll::Which (auto_coll.hpp)
+    dbg_coll,       // 2026-12-10 (user): arg = diagcoll::Body (auto_coll.hpp); A view, X skating, B walking
     dbg_wcache,
     dbg_bw_skel,
     dbg_bw_frame,
-    dbg_cap_inject,
-    dbg_frag_reapply,
     dbg_ovr_rel,
-    dbg_clone,         // 2026-12-09 garments2: render copy fix
-    dbg_probe_part,    // A/B probe: cycle the lifted kit part
-    dbg_probe_target,  // A/B probe: S / render copy
     // 2026-12-09 cardstyle2: Debug > Card position (the card anchors; hud_overlay pos_*)
     pos_open,
     pos_mode,          // edit the wheel slot / the skate card anchor
@@ -193,6 +192,23 @@ const char* op_name(int op) {
     return "?";
 }
 
+// 2026-12-10 (user): Debug collision rows: the body's view layer (white skater, azure GTA ped, yellow board)
+int coll_layer(int body) {
+    return body == diagcoll::kBody ? cview::kSkater : body == diagcoll::kPed ? cview::kGtaPed : cview::kBoard;
+}
+
+// X = the skating value (body: Off -> Cars -> On), B = the walking value, Y = the falling value. Atomic only: plugin_entry's ticks apply it
+// on the next skating / walking mask change and log the readback.
+void coll_switch(int body, int mode) {
+    const bool skating = mode == diagcoll::kRide;
+    std::atomic<int>& v = diagcoll::mode_values(mode)[body];
+    const int m = skating ? diagcoll::next_skate(body, v.load()) : !v.load();
+    v.store(m);
+    const char* val = skating ? diagcoll::skate_name(body, m) : m ? "On" : "Off";
+    logf(VISE_LOG_INFO, "Debug: %s - %s -> %s", diagcoll::body_name(body), diagcoll::mode_name(mode), val);
+    flash("%s - %s: %s", diagcoll::body_name(body), diagcoll::mode_name(mode), val);
+}
+
 // The current page's rows (rebuilt every tick from the live state: current board, placed ramps, toggle states).
 void build(List& l, int page, int level, bool view_on) {
     State& s = S();
@@ -218,8 +234,10 @@ void build(List& l, int page, int level, bool view_on) {
             break;
         case kTeleport:
             std::snprintf(l.title, sizeof(l.title), "Teleport");
-            std::snprintf(l.hint, sizeof(l.hint), "A go (stops skating first)");
+            std::snprintf(l.hint, sizeof(l.hint), "A go  X save here  B delete");
             add(l, Kind::park, 0, -1, "Skate park");
+            for (int i = 0; i < teleports::count(); ++i)  // 2026-12-10 (user): built-ins, then saved (B deletes)
+                add(l, Kind::tp, i, -1, "%s%s", teleports::name(i), teleports::user(i) ? "  (saved)" : "");
             break;
         case kRamps:
             if (!ramps::enabled()) {
@@ -265,14 +283,16 @@ void build(List& l, int page, int level, bool view_on) {
                 break;
             }
             std::snprintf(l.title, sizeof(l.title), "Debug");
-            std::snprintf(l.hint, sizeof(l.hint), "A: toggle / mark aimed");
+            std::snprintf(l.hint, sizeof(l.hint), "A: show  X: skate  B: walk  Y: fall");
             // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
             // (their code and the VISE Menu pages stay)
-            // 2026-12-10 (user): the collision switches first (body: A cycles Auto -> On -> Off; live, not saved)
-            add(l, Kind::dbg_coll, diagcoll::kBody, -1, "Skater body collision: %s",
-                diagcoll::body_mode_name(diagcoll::g_body.load()));
-            add(l, Kind::dbg_coll, diagcoll::kDeck, diagcoll::on(diagcoll::kDeck) ? 1 : 0, "Board deck collision");
-            add(l, Kind::dbg_coll, diagcoll::kPed, diagcoll::on(diagcoll::kPed) ? 1 : 0, "GTA ped collision while skating");
+            add(l, Kind::dbg_wipeouts, 0, -1, "Fall mode: %s", wipeouts_name());  // 2026-12-10 (user): top row
+            // 2026-12-10 (user): one collision row per body first: the swatch = its view layer (A), skate = X, walk = B
+            for (int b : {diagcoll::kBody, diagcoll::kPed, diagcoll::kDeck})
+                if (Item* it = add(l, Kind::dbg_coll, b, cview::layer_on(coll_layer(b)) ? 1 : 0, "%s  skate: %s  walk: %s  fall: %s",
+                                   diagcoll::body_name(b), diagcoll::skate_name(b, diagcoll::g_skate[b].load()),
+                                   diagcoll::g_walk[b].load() ? "On" : "Off", diagcoll::g_fall[b].load() ? "On" : "Off"))
+                    it->swatch = static_cast<int8_t>(cview::legend_colour(coll_layer(b)));
             add(l, Kind::dbg_view, 0, view_on ? 1 : 0, "Show Skate collision");
             {  // 2026-12-09 debuglegend: one row per view layer; its check box is the layer's colour (legend)
                 // 2026-12-09 (user): world split into pre-generated (light blue) and auto-generated (deep orange)
@@ -280,27 +300,22 @@ void build(List& l, int page, int level, bool view_on) {
                     int layer;
                     const char* text;
                 } rows[] = {{cview::kBaked, "Show world (pre-generated)"},
-                            {cview::kAuto, "Show auto-generated"},
                             {cview::kStatic, "Show static objects"},
                             {cview::kDynObj, "Show dynamic objects"},
                             {cview::kRails, "Show rails"},
-                            {cview::kDyn, "Show cars and NPCs"},
-                            // 2026-12-09 (user): the runtime's own shapes (sv_get_collision_shapes) + axis gizmos
-                            {cview::kSkater, "Show skater collision"},
-                            {cview::kBoard, "Show board collision"}};
+                            {cview::kDyn, "Show cars and NPCs"}};
                 for (const auto& r : rows)
                     if (Item* it = add(l, Kind::dbg_layer, r.layer, cview::layer_on(r.layer) ? 1 : 0, "%s", r.text))
                         it->swatch = static_cast<int8_t>(cview::legend_colour(r.layer));
             }
-            add(l, Kind::dbg_auto, 0, autocoll::on() ? 1 : 0, "Use auto collision");  // 2026-12-09 (user)
-            add(l, Kind::dbg_hulk, 0, react::hulk_on() ? 1 : 0, "Hulk");  // 2026-12-09 nativebump
             // 2026-12-09 (user): the old Review page, last: marking also makes the model solid (aim_mark.cpp); the
             // aim cursor shows while this page is open, its info rows under the action
-            add(l, Kind::mark_review, 0, -1, "Mark aimed object");
+            add(l, Kind::mark_review, 0, -1, "Mark aimed  A: OK  X: bad shape  B: not solid");  // 2026-12-10 (user)
             char info[3][48] = {};
             const int ni = aimmark::card_rows(info, 3);
             for (int i = 0; i < ni; ++i)
                 if (Item* it = add(l, Kind::none, 0, -1, "%s", info[i])) it->dim = true;
+            add(l, Kind::dbg_dirs, 0, cview::g_dirs.load() ? 1 : 0, "Show directions");  // 2026-12-10 (user): last
             break;
         }
         default: break;
@@ -311,6 +326,8 @@ int& cur_sel() {
     State& s = S();
     return s.sel[s.page][s.level[s.page] ? 1 : 0];
 }
+
+int s_tp = -1;  // 2026-12-10: the teleport A picked (TickOut::tp)
 
 // A on a row. Returns the plugin-local action (if any).
 Host activate(const Item& it, bool view_on) {
@@ -346,6 +363,11 @@ Host activate(const Item& it, bool view_on) {
             logf(VISE_LOG_INFO, "Teleport: skate park");
             flash("Teleport: skate park");
             return Host::park;
+        case Kind::tp:  // 2026-12-10 (user)
+            logf(VISE_LOG_INFO, "Teleport: %s", teleports::name(it.arg));
+            flash("Teleport: %s", teleports::name(it.arg));
+            s_tp = it.arg;
+            return Host::tp_go;
         case Kind::ramp_models: {
             s.level[kRamps] = 1;
             const int cur = ramps::model_selected();  // 2026-12-09 forge: open on its category, its row
@@ -379,8 +401,8 @@ Host activate(const Item& it, bool view_on) {
         case Kind::mark_review:
             logf(VISE_LOG_INFO, "Review: mark aimed object (rails\\review.json + solid: cache\\bounds\\marked.tsv)");
             orails::request_mark();   // atomic; object_rails tick captures the camera ray hit
-            aimmark::request_mark();  // 2026-12-09 dynobj: atomic; aim_mark tick marks the model as solid
-            flash("Marked: rail review + solid (see the log)");
+            aimmark::request_mark(aimmark::kSolidOk);  // 2026-12-10 (user): A = solid, right shape (X / B: tick)
+            flash("Marked: solid, right shape");
             return Host::none;
         case Kind::dbg_view:
             logf(VISE_LOG_INFO, "Debug: Show Skate collision -> %s", view_on ? "off" : "on");
@@ -389,6 +411,8 @@ Host activate(const Item& it, bool view_on) {
         case Kind::dbg_layer: {
             const bool on = !cview::layer_on(it.arg);
             cview::menu_layer_toggle(reinterpret_cast<void*>(static_cast<uintptr_t>(it.arg)), on ? 1 : 0);
+            if (it.arg == cview::kRails)  // 2026-12-10 (user): the rails row also switches the purple clearance boxes
+                cview::menu_layer_toggle(reinterpret_cast<void*>(static_cast<uintptr_t>(cview::kClear)), on ? 1 : 0);
             logf(VISE_LOG_INFO, "Debug: view layer %s -> %s", cview::layer_label(it.arg), on ? "on" : "off");
             flash("%s %s",
                   it.arg == cview::kRails    ? "Rails"
@@ -396,6 +420,7 @@ Host activate(const Item& it, bool view_on) {
                   : it.arg == cview::kDynObj ? "Dynamic objects"
                   : it.arg == cview::kSkater ? "Skater collision"
                   : it.arg == cview::kBoard  ? "Board collision"
+                  : it.arg == cview::kGtaPed ? "GTA ped collision"
                   : it.arg == cview::kBaked  ? "World"
                   : it.arg == cview::kAuto   ? "Auto-generated"
                                              : "Cars and NPCs",
@@ -418,22 +443,23 @@ Host activate(const Item& it, bool view_on) {
             flash("Auto collision %s", on ? "on" : "off");
             return Host::none;
         }
-        case Kind::dbg_coll: {  // 2026-12-09 (user): atomic only; plugin_entry's tick applies it and logs the readback
-            static const char* const names[] = {"GTA ped collision while skating", "Skater body collision",
-                                                "Board deck collision"};
-            if (it.arg == diagcoll::kBody) {  // 2026-12-10 (user): Auto -> On -> Off; the tick logs each switch
-                const int m = (diagcoll::g_body.load() + 1) % 3;
-                diagcoll::g_body.store(m);
-                logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], diagcoll::body_mode_name(m));
-                flash("%s: %s", names[it.arg], diagcoll::body_mode_name(m));
-                return Host::none;
-            }
-            const bool on = !diagcoll::on(it.arg);
-            diagcoll::g_on[it.arg].store(on);
-            logf(VISE_LOG_INFO, "Debug: %s -> %s", names[it.arg], on ? "on" : "off");
-            flash("%s %s", names[it.arg], on ? "on" : "off");
+        case Kind::dbg_coll: {  // 2026-12-10 (user): A = the body's view layer (X / B: coll_switch)
+            Item layer = it;
+            layer.kind = Kind::dbg_layer;
+            layer.arg = coll_layer(it.arg);
+            return activate(layer, view_on);
+        }
+        case Kind::dbg_dirs: {  // 2026-12-10 (user): atomic only; plugin_entry's view tick draws and logs
+            const bool on = !cview::g_dirs.load();
+            cview::g_dirs.store(on);
+            logf(VISE_LOG_INFO, "Debug: Show directions -> %s", on ? "on" : "off");
+            flash("Directions %s", on ? "on" : "off");
             return Host::none;
         }
+        case Kind::dbg_wipeouts:  // 2026-12-10 (user): plugin_entry sets the runtime's env mask and logs
+            wipeouts_next();
+            flash("Fall mode: %s", wipeouts_name());
+            return Host::none;
         case Kind::dbg_hulk: {  // 2026-12-09 nativebump: atomic + env var only; reactions' tick acts
             const bool on = !react::hulk_on();
             react::set_hulk(on);
@@ -461,44 +487,11 @@ Host activate(const Item& it, bool view_on) {
             flash("Bone watch (%s): runs while skating", frame ? "frame" : "skeleton");
             return Host::none;
         }
-        case Kind::dbg_cap_inject: {
-            const bool on = !garments::cap_inject_on();
-            garments::menu_cap_inject_toggle(nullptr, on ? 1 : 0);
-            logf(VISE_LOG_INFO, "Debug: Clothes fix (garm_cap_inject) -> %s", on ? "on" : "off");
-            flash("Clothes fix %s", on ? "on" : "off");
-            return Host::none;
-        }
-        case Kind::dbg_frag_reapply: {
-            const bool on = !garments::frag_reapply_on();
-            garments::menu_frag_reapply_toggle(nullptr, on ? 1 : 0);
-            logf(VISE_LOG_INFO, "Debug: garments frag re-apply -> %s", on ? "on" : "off");
-            flash("Frag re-apply %s", on ? "on" : "off");
-            return Host::none;
-        }
         case Kind::dbg_ovr_rel: {
             const bool on = !garments::ovr_bind_on();
             garments::menu_ovr_bind_toggle(nullptr, on ? 1 : 0);
             logf(VISE_LOG_INFO, "Debug: garments bind-relative (ovr_rel) -> %s", on ? "on" : "off");
             flash("ovr_rel %s", on ? "on" : "off");
-            return Host::none;
-        }
-        case Kind::dbg_clone: {
-            const bool on = !garments::clone_fix_on();
-            garments::menu_clone_toggle(nullptr, on ? 1 : 0);
-            logf(VISE_LOG_INFO, "Debug: clothes fix render copy (garm_clone) -> %s", on ? "on" : "off");
-            flash("Render copy fix %s", on ? "on" : "off");
-            return Host::none;
-        }
-        case Kind::dbg_probe_part: {
-            const int pp = garments::probe_cycle();
-            if (pp < 0) flash("Probe off");
-            else if (pp == 99) flash("Probe: all bones lifted");
-            else flash("Probe: part %d lifted", pp);
-            return Host::none;
-        }
-        case Kind::dbg_probe_target: {
-            garments::probe_target_toggle();
-            flash("Probe target: %s", garments::probe_target_copy() ? "render copy" : "S");
             return Host::none;
         }
         case Kind::pos_open:
@@ -656,9 +649,35 @@ TickOut tick(const TickIn& in) {
         if (a_fire && n > 0) {
             const Item it = s.list.items[sel];
             out.host = activate(it, in.view_on);
+            out.tp = s_tp;
             build(s.list, s.page, s.level[s.page], in.view_on);  // a sub-list opened / a state changed
             int& sel2 = cur_sel();
             sel2 = s.list.n > 0 ? std::clamp(sel2, 0, s.list.n - 1) : 0;
+        } else if ((rise & (kXX | kXB)) && n > 0 && s.list.items[sel].kind == Kind::mark_review) {
+            // 2026-12-10 (user): X = solid but the wrong shape, B = should not be solid (notes; B does not go back here)
+            const int v = rise & kXX ? aimmark::kSolidBadShape : aimmark::kNotSolid;
+            logf(VISE_LOG_INFO, "Review: mark aimed object -> %s", v == aimmark::kNotSolid ? "not solid" : "solid, wrong shape");
+            orails::request_mark();
+            aimmark::request_mark(v);
+            flash("Marked: %s", v == aimmark::kNotSolid ? "not solid" : "solid, wrong shape");
+        } else if ((rise & (kXX | kXB | kXY)) && n > 0 && s.list.items[sel].kind == Kind::dbg_coll) {
+            // 2026-12-10 (user): on the collision rows X = skating, B = walking collision; B does not go back here
+            // (Debug's collision rows are on level 0 anyway); B goes back on every other row
+            coll_switch(s.list.items[sel].arg, rise & kXX ? diagcoll::kRide : rise & kXY ? diagcoll::kFall : diagcoll::kWalk);
+            build(s.list, s.page, s.level[s.page], in.view_on);
+        } else if ((rise & kXX) && s.page == kTeleport) {  // 2026-12-10 (user): save the current spot
+            out.host = Host::tp_add;
+        } else if ((rise & kXB) && s.page == kTeleport && n > 0 && s.list.items[sel].kind == Kind::tp) {
+            const int i = s.list.items[sel].arg;
+            if (teleports::user(i)) {
+                logf(VISE_LOG_INFO, "Teleport: deleted '%s'", teleports::name(i));
+                flash("Deleted %s", teleports::name(i));
+                teleports::remove(i);
+            } else {
+                flash("Built-in teleport: not deleted");
+            }
+            build(s.list, s.page, s.level[s.page], in.view_on);
+            sel = s.list.n > 0 ? std::clamp(sel, 0, s.list.n - 1) : 0;
         } else if ((rise & kXB) && s.level[s.page] > 0) {
             s.level[s.page] = 0;
             logf(VISE_LOG_INFO, "B: back to '%s'", kPageName[s.page]);

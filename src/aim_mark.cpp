@@ -9,6 +9,7 @@
 //   GET_MODEL_DIMENSIONS, GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS (axes with scale, as world_dynamic)
 
 #include "aim_mark.hpp"
+#include "bake_tool.hpp"  // 2026-12-10: map geometry marks go to the bake marks
 
 #include "entity_bounds.hpp"
 #include "world_dynamic.hpp"
@@ -65,7 +66,7 @@ struct Cfg {
     bool on = true;            // dyn_aim
     int ms = 60;               // dyn_aim_ms
     float range = 60.0f;       // dyn_aim_range
-    int32_t flags = 19;        // dyn_aim_flags (map 1 + vehicles 2 + objects 16, as orails_mark_flags)
+    int32_t flags = 511;       // dyn_aim_flags: every collision type (19 = map + vehicles + objects missed bridge decks)
     int32_t options = 4;       // dyn_aim_options
     bool text = true;          // dyn_aim_text
     float text_size = 0.03f;   // dyn_aim_text_size (camera units: 1 = half the screen height)
@@ -80,6 +81,7 @@ struct Aim {
     int r = -1;           // 1 hit, 0 nothing, -1 failed / none yet
     vise::Vec3 at{}, n{};
     int type = 0;         // 0 no entity (map), 1 ped, 2 vehicle, 3 object
+    uint32_t mat = 0;     // 2026-12-10: surface material hash (GET_SHAPE_TEST_RESULT_INCLUDING_MATERIAL)
     uint64_t model = 0;
     vise::NativeHandle ent{};
     bool box = false;     // the outline below is valid
@@ -103,7 +105,7 @@ struct Verify {
 struct State {
     const vise_host_api_v1* host = nullptr;
     Cfg cfg;
-    std::atomic<bool> mark_req{false};
+    std::atomic<int> mark_req{-1};  // 2026-12-10: the verdict (aim_mark.hpp Verdict), -1 = none
     bool open = false;
     ULONGLONG next = 0, next_log = 0;
     Aim aim;
@@ -217,6 +219,7 @@ void cast(const vise::NativeHandle& ped, Aim& h) {
     h.at = {co.v[0], co.v[1], co.v[2]};
     h.n = {no.v[0], no.v[1], no.v[2]};
     h.ent = vise::NativeHandle{eh.q[0], eh.q[1]};
+    std::memcpy(&h.mat, mat.v, 4);
     h.r = finite3(h.at) ? 1 : -1;
 }
 
@@ -261,7 +264,7 @@ void resolve(Aim& h) {
     if (!exists) {
         h.type = 0;
         std::snprintf(h.name, sizeof(h.name), "map geometry");
-        std::snprintf(h.status, sizeof(h.status), "%s", kTermMap);  // 2026-12-09 dynobj2 terms
+        std::snprintf(h.status, sizeof(h.status), "%s (material %08X)", kTermMap, h.mat);  // 2026-12-09 dynobj2 terms
         return;
     }
     vise::NativeCall ct, cm;
@@ -378,7 +381,7 @@ const char* glyph(char ch) {
     }
 }
 
-void text(std::vector<hud_overlay::ViewSeg>& out, float x, float y, float h, const char* s) {
+void text(std::vector<hud_overlay::ViewSeg>& out, float x, float y, float h, const char* s, uint8_t col = kCol) {
     const float u = h / 6.0f;
     for (; *s; ++s, x += 5.5f * u) {
         const char* g = glyph(*s);
@@ -387,14 +390,18 @@ void text(std::vector<hud_overlay::ViewSeg>& out, float x, float y, float h, con
             if (*g < '0' || *g > '9') continue;
             d[n++] = *g - '0';
             if (n == 4) {
-                out.push_back({x + d[0] * u, y + d[1] * u, x + d[2] * u, y + d[3] * u, kCol, 0});
+                out.push_back({x + d[0] * u, y + d[1] * u, x + d[2] * u, y + d[3] * u, col, 0});
                 n = 0;
             }
         }
     }
 }
 
-void do_mark(const vise::NativeHandle& ped) {
+const char* verdict_name(int v) {
+    return v == kNotSolid ? "not solid" : v == kSolidBadShape ? "solid, WRONG SHAPE" : "solid, right shape";
+}
+
+void do_mark(const vise::NativeHandle& ped, int verdict) {
     State& s = S();
     Aim h;
     cast(ped, h);  // fresh: the request may come from the skate list menu with the review page closed
@@ -405,6 +412,14 @@ void do_mark(const vise::NativeHandle& ped) {
         ALOGW("mark as solid: %s (nothing marked)", h.status);
         return;
     }
+    if (h.type == 0) {  // 2026-12-10 (user): static map geometry (bridge decks...) goes to the bake marks for diagnosis
+        const float at[3] = {h.at.x, h.at.y, h.at.z}, n[3] = {h.n.x, h.n.y, h.n.z};
+        const int id = bake_tool::add_map_mark(at, n, verdict_name(verdict));  // 2026-12-10: the verdict as the note
+        ALOGI("mark map geometry: (%.2f, %.2f, %.2f) normal (%.2f, %.2f, %.2f) material %08X: %s", h.at.x, h.at.y,
+              h.at.z, h.n.x, h.n.y, h.n.z, h.mat,
+              id ? "added to plugins\\skate\\bake\\marks.json (Bake all marks bakes it)" : "bake mark NOT added");
+        return;
+    }
     if (h.type != 3 || !h.model) {
         ALOGI("mark as solid: %s at (%.2f, %.2f, %.2f) is %s: %s", h.name, h.at.x, h.at.y, h.at.z,
               h.type == 0 ? kTermMap : h.type == 1 || h.type == 2 ? "car / NPC" : "not an object",
@@ -412,6 +427,13 @@ void do_mark(const vise::NativeHandle& ped) {
                           : "always solid; nothing marked");
         return;
     }
+    {  // 2026-12-10 (user): the verdict note for every object, whatever it does to the model
+        const float at[3] = {h.at.x, h.at.y, h.at.z};
+        const bool ok = ebounds::note(h.model, h.name, verdict_name(verdict), at, h.status);
+        ALOGI("review note: %s (%016llX) -> %s (shown as: %s)%s", h.name, static_cast<unsigned long long>(h.model),
+              verdict_name(verdict), h.status, ok ? " (cache\\bounds\\review_notes.tsv)" : "; review_notes.tsv write FAILED");
+    }
+    if (verdict == kNotSolid) return;  // B: a note only; the model is not marked solid
     static const float z3[3] = {0, 0, 0};
     const int r = ebounds::mark(h.model, h.dims.ok ? h.dims.lo : z3, h.dims.ok ? h.dims.hi : z3, "Review page");
     const bool listed = ebounds::listed(h.model);
@@ -453,7 +475,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.on = ini_num(ini, L"dyn_aim", 1) != 0;
     c.ms = std::clamp(static_cast<int>(ini_num(ini, L"dyn_aim_ms", 60)), 16, 2000);
     c.range = std::clamp(static_cast<float>(ini_num(ini, L"dyn_aim_range", 60)), 2.0f, 500.0f);
-    c.flags = static_cast<int32_t>(ini_num(ini, L"dyn_aim_flags", 19));
+    c.flags = static_cast<int32_t>(ini_num(ini, L"dyn_aim_flags", 511));
     c.options = static_cast<int32_t>(ini_num(ini, L"dyn_aim_options", 4));
     c.text = ini_num(ini, L"dyn_aim_text", 1) != 0;
     c.text_size = std::clamp(static_cast<float>(ini_num(ini, L"dyn_aim_text_size", 0.03)), 0.005f, 0.2f);
@@ -462,14 +484,14 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
           c.on ? "ON" : "off (ini dyn_aim=0)", c.ms, c.range, c.flags, c.options, c.text ? "on" : "off", c.text_size);
 }
 
-void request_mark() { S().mark_req.store(true); }
+void request_mark(int verdict) { S().mark_req.store(verdict); }
 
 void tick(const vise::NativeHandle& ped, bool review_open) {
     State& s = S();
     if (!s.host) return;
     const ULONGLONG now = GetTickCount64();
-    if (s.mark_req.exchange(false)) {
-        if (ped.valid()) do_mark(ped);
+    if (const int verdict = s.mark_req.exchange(-1); verdict >= 0) {
+        if (ped.valid()) do_mark(ped, verdict);
         else ALOGW("mark as solid: no player ped");
         s.next = now + static_cast<ULONGLONG>(s.cfg.ms);
     }
@@ -572,4 +594,8 @@ int card_rows(char rows[][48], int max) {
     return n;
 }
 
+// 2026-12-10 (user): the stroke font for other screen text (Show directions legend)
+void screen_text(std::vector<hud_overlay::ViewSeg>& segs, float x, float y, float h, const char* s, uint8_t col) {
+    text(segs, x, y, h, s, col);
+}
 }  // namespace aimmark

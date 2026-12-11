@@ -57,6 +57,7 @@ $entries = @(
     "$asi|plugins",
     "$ini|plugins",
     "$dll|plugins\skate",
+    "$Repo\teleports.txt|plugins\skate",  # 2026-12-10: built-in teleports (saved ones: teleports_user.txt, never overwritten)
     "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate",
     # 2026-12-09 runtime-data: the plugin's game-derived tables (card thumbnails, ramp models, park rails)
     "$gen\data\skate_previews.bin|plugins\skate\data",

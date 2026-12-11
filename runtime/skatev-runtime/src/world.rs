@@ -1,4 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles from the GTA VI plugin as the static world (sv_set_host_world; Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live StaticBounds merged over the host's tiles (live_static_bounds=on, around_on).
 //! Static GTA collision around the skater, as Skate collision + grind rails.
 //! The static map is GTA's own loaded collision, read from its physics level
 //! (`live.rs`), never from per-frame GTA raycasts; moving GTA entities are
@@ -25,6 +26,9 @@ pub struct HostWorld {
     /// The host's counter for this set (logged; a new one replaces the old).
     pub generation: u32,
     pub tris: Vec<svwc::Tri>,
+    /// Per triangle: a world-cache tile triangle live StaticBounds may replace (material bit 31 from the host, set
+    /// only with `live_static_bounds=on`); empty = none.
+    pub tile: Vec<bool>,
 }
 
 /// Half-size of the XY square of collision built around the skater.
@@ -62,6 +66,8 @@ pub struct StaticWorld {
     live: Option<crate::live::Level>,
     /// Triangles the host sent (`sv_set_host_world`), used while `live` is None.
     host: Option<Arc<HostWorld>>,
+    /// GTA VI StaticBounds merged over the host's tiles (`live_static_bounds=on`).
+    on: Option<Arc<crate::static_bounds::On>>,
     /// What the last build found, reused where nothing nearby changed.
     reuse: crate::reuse::AreaCache,
     /// The sidecar reads (recovered surfaces, ground joints) depend on the
@@ -79,6 +85,7 @@ impl StaticWorld {
             ground: crate::ground::GroundSource::open(path),
             live: None,
             host: None,
+            on: None,
             reuse: Default::default(),
             sidecars_at: None,
             recovered_area: Default::default(),
@@ -94,6 +101,11 @@ impl StaticWorld {
     /// live level is set.
     pub fn set_host(&mut self, host: Option<Arc<HostWorld>>) {
         self.host = host;
+    }
+
+    /// `live_static_bounds=on` (None: off / shadow, plain host builds).
+    pub fn set_on(&mut self, on: Option<Arc<crate::static_bounds::On>>) {
+        self.on = on;
     }
 
     /// Whether an area can be built at all (a live level or host triangles).
@@ -116,7 +128,10 @@ impl StaticWorld {
     pub fn around(&mut self, center: Vec3) -> Result<Area, String> {
         let Some(level) = self.live else {
             return match self.host.clone() {
-                Some(host) => self.around_host(&host, center),
+                Some(host) => match self.on.clone() {
+                    Some(on) => self.around_on(&on, &host, center),
+                    None => self.around_host(&host, center),
+                },
                 None => Err("GTA's loaded collision (its physics level) has not been found yet, and the host sent no triangles".into()),
             };
         };
@@ -169,6 +184,59 @@ impl StaticWorld {
 }
 
 impl StaticWorld {
+    /// `live_static_bounds=on`: GTA VI's loaded StaticBounds pieces around `center` merged with the host's set
+    /// (`static_bounds::merge`: tiles only where live has no floor). Not settled, off or a failed walk: the plain
+    /// host build (today's). One log line per build either way.
+    fn around_on(&mut self, on: &crate::static_bounds::On, host: &HostWorld, center: Vec3) -> Result<Area, String> {
+        let t0 = std::time::Instant::now();
+        let p = [center.x, center.y];
+        let plain = |w: &mut Self, why: &str| {
+            on.record_build(None);
+            let r = w.around_host(host, center);
+            on.log(&format!("live static bounds: tiles-only area around ({:.0}, {:.0}) ({why}): built {} ms", p[0], p[1], t0.elapsed().as_millis()));
+            r
+        };
+        let Some(store) = on.usable() else { return plain(self, "store not settled or off") };
+        // live within the tiles' own reach (wcache_push_radius 64 m = about a 3 x 3 tile block): the whole RADIUS
+        // square read 2-3x the tiles' triangles and built in 1.5-2.7 s instead of 0.6 (2026-12-11); tiles stay beyond
+        let half = crate::static_bounds::LIVE_HALF;
+        let walk = match store.walk(p, half) {
+            Ok(w) => w,
+            Err(e) => {
+                on.walk_result(Some(&e));
+                return plain(self, &format!("walk failed: {e}"));
+            }
+        };
+        on.walk_result(None);
+        let walked = t0.elapsed();
+        let (tris, m) = crate::static_bounds::merge(&walk.tris, &walk.fail_boxes, host, p, half);
+        let sig = crate::static_bounds::host_sig(host, &m.fallback);
+        let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new() };
+        let mut area = self.around_host(&merged, center)?;
+        let line = format!(
+            "live static bounds: area around ({:.0}, {:.0}): {} pieces ({} failed, {} stale{}), {} live triangles + {} host (non-tile) + {} tile triangles kept ({} dropped, {} cells tiles-only, {} cells with tile fallback); walk {} ms, built {} ms{}",
+            p[0],
+            p[1],
+            walk.decoded,
+            walk.failed,
+            walk.stale,
+            if walk.fails.is_empty() { String::new() } else { format!(": {}", walk.fails.join("; ")) },
+            m.live,
+            m.host,
+            m.tiles_kept,
+            m.tiles_dropped,
+            m.untrusted,
+            m.fallback.len(),
+            walked.as_millis(),
+            (t0.elapsed() - walked).as_millis(),
+            area.changed.map_or(String::new(), |n| format!(", {n} triangles changed"))
+        );
+        on.log(&line);
+        area.note = format!("{line}; {}", area.note);
+        on.record_build(Some(crate::static_bounds::Built { pieces: walk.pieces, cells: m.fallback, sig }));
+        Ok(area)
+    }
+
     /// As `around`, from the host's triangles: those whose bounding box
     /// reaches into the RADIUS square around `center`. No sidecars (they are
     /// GTA V Los Santos data); surfaces come from the host's material index.
@@ -562,7 +630,7 @@ mod tests {
                 tris.push(svwc::Tri { v: [[x0, y0, z], [x1, y1, z], [x0, y1, z]], material: 0 });
             }
         }
-        HostWorld { center: Vec3::ZERO, generation, tris }
+        HostWorld { center: Vec3::ZERO, generation, tris, tile: Vec::new() }
     }
 
     #[test]

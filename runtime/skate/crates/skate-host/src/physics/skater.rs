@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port). Apache-2.0, see runtime/NOTICE.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); 2026-12-10: patch 0054 (wipeout reasons). Apache-2.0, see runtime/NOTICE.
 //! The game's single skater: stock graph animation and its physical skeleton.
 //! Loading creates the real bodies from the animator's initial evaluated pose.
 use super::{
@@ -126,6 +126,9 @@ pub(crate) struct SkaterRuntime {
     /// time limit, so a bail ends when the body settles or on the player's
     /// WipeOutRecover).
     pub skatev_bail_maximum_time: Option<f32>,
+    /// SkateV 2026-12-10 (overlay 0054): the wipeout request reasons (index, value) of the last
+    /// frame that requested a wipeout, kept past the per-frame clear for the host's bail log.
+    pub skatev_last_wipeout: Vec<(u8, f32)>,
     /// SkateV: one-shot start velocity (Skate world) for the next off-board
     /// (centre-of-mass branch) launch; armed by RetailQuirk::BackwardsMan.
     pub skatev_launch_override: Option<[f32; 3]>,
@@ -350,6 +353,7 @@ impl SkaterRuntime {
             skatev_hall_of_meat: false,
             skatev_broken_bone_duration: 0.0,
             skatev_bail_maximum_time: None,
+            skatev_last_wipeout: Vec::new(),
             skatev_launch_override: None,
             skatev_boost: None,
             skatev_boost_report: None,

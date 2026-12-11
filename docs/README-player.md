@@ -28,5 +28,5 @@ To change an option or reinstall, run Setup.cmd again (finished steps are kept).
 
 vise-skate: MIT, `files\LICENSE` and `files\NOTICE`. The Skate runtime (`files\bin\SkateVRuntime.dll`,
 `xex_image.exe`): Apache-2.0, `files\runtime\`. Everything else that ships (skate-xma, vicerpf, the generators'
-crates, the bundled Python, numpy and Pillow) has its licence and source in `files\licenses\`. The Downloads page shows
+crates) has its licence and source in `files\licenses\`. The Downloads page shows
 each external file with its licence and pinned version.

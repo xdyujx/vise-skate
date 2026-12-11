@@ -59,6 +59,7 @@ add_library(vise_skate_asi SHARED
     src/reactions.cpp       # 2026-12-09 reactions (0.9.0): ped ragdoll + push, car impulses (PORT.md section 32)
     src/marker.cpp          # 0.5.0 (2026-12-08): session-marker tile + teleport follow
     src/skate_ui.cpp        # 0.5.0 (2026-12-08): marker hint, Back+LB list menu, skate park teleport
+    src/teleports.cpp       # 2026-12-10 (user): saved teleports (X saves, B deletes)
     src/quickmenu.cpp       # 2026-12-09 quickmenu: hold-LB quick menu + boosts
     src/pad_menu.cpp        # 2026-12-09 padmenu: the gamepad card (LB held: pages, d-pad / A / B)
     src/hud_overlay.cpp     # 0.7.0 (2026-12-08): d-pad legend overlay window (GDI + UpdateLayeredWindow)
@@ -72,7 +73,7 @@ add_library(vise_skate_asi SHARED
     src/bake_panel.cpp      # 2026-12-08: bake progress panel (painted by the overlay thread)
     src/bake_clean.cpp      # 0.8.5 (2026-12-08): bake-time bad-triangle drop + cell file cleanup (PORT.md section 27)
     src/cloth.cpp           # 0.8.8 (2026-12-09): clothes / hat diag, prop hide (PORT.md section 29)
-    src/secmo.cpp           # 2026-12-09 anim-review: secondary-motion placement experiments + stage diag
+    src/secmo.cpp           # 2026-12-09 anim-review: secondary-motion stage diag (read-only)
     src/ainj.cpp            # 2026-12-09 anim-inject: placement vs the anim batch (diag, hook / matrix placement)
     src/bonewatch.cpp       # 2026-12-09 bone watch: hardware watchpoints on a garment bone
     src/garments.cpp        # 2026-12-09 garments: linked skeletons, palette hook, full-bone write diag (PORT.md section 46)
@@ -161,6 +162,12 @@ if(VISE_SKATE_TESTS)
     target_compile_features(auto_coll_test PRIVATE cxx_std_20)
     if(MSVC)
         target_compile_options(auto_coll_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    endif()
+    # 2026-12-10 (user): mover / fixed / prop tiers by model name, pose deltas, derived turn speed (mover_core.hpp)
+    add_executable(mover_core_test tests/mover_core_test.cpp)
+    target_compile_features(mover_core_test PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(mover_core_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
     endif()
     # 2026-12-10 test bridge: pad names, pad / native argument parsing, pad merge (test_bridge_core.hpp)
     add_executable(test_bridge_test tests/test_bridge_test.cpp)

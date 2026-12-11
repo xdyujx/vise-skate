@@ -29,6 +29,12 @@
 
 namespace pose {
 std::atomic<bool> g_upper_gta{false};  // 2026-12-10 gun aim: arms, neck, head from GTA (set_upper_gta)
+std::atomic<int> g_spine_full{3};       // 2026-12-10: SKEL_Spine<d> fully GTA's from this d (lower ones blend)
+std::atomic<bool> g_look{false};         // 2026-12-10: neck / head look at g_look_dir (model space) while aiming
+std::atomic<bool> g_one_arm{false};      // 2026-12-10: aiming behind the board: the left arm stays Skate's (one-arm aim)
+std::atomic<float> g_body_hdg{0.0f};     // 2026-12-10: Skate's pelvis facing, GTA heading (radians), set each pose tick
+std::atomic<unsigned long long> g_body_at{0};  // GetTickCount64 of that value (0 = none)
+std::atomic<float> g_look_dir[3];
 namespace {
 
 constexpr float kPi = 3.14159265358979f;
@@ -47,7 +53,10 @@ struct State {
     std::vector<int16_t> pslot;      // parent slot per bone (-1 root); -2 = parent not animated (not computable)
     std::vector<uint8_t> posed_name; // SKEL_* / RB_* (driven by the runtime)
     std::vector<uint8_t> upper;      // 2026-12-10 gun aim: under SKEL_Spine0, not spine (neck, head, arms): GTA's locals
-    std::vector<float> spine_w;      // 2026-12-10 gun aim: SKEL_Spine<d> weight toward GTA's object rotation (0 = not spine)
+    std::vector<uint8_t> left_arm;   // 2026-12-10 gun aim: SKEL_L_Clavicle and below (Skate's again for one-arm aiming)
+    std::vector<float> spine_w;      // 2026-12-10 gun aim: SKEL_Spine<d> -> d + 1 (0 = not spine); weight at frame time
+    std::vector<float> look_fwd;     // 2026-12-10 gun aim: 3 per bone, the bone's forward in its object frame (bind: model +Y)
+    int look_neck = -1, look_head = -1, pelvis = -1;  // pelvis: 2026-12-10 the walking body heading
     // test
     bool test_on = false;
     ULONGLONG test_t0 = 0, test_end = 0;
@@ -120,6 +129,7 @@ struct State {
     std::vector<uint8_t> rok;
     bool diag_start_pending = true;
     bool diag_start_on = false;  // 2026-12-09 lifecycle: ini pose_diag_start (default 0: ~11 ms per start)
+    bool log_verbose = false;    // ini log_verbose
     ULONGLONG next_diag = 0;
     // 0.7.2 (2026-12-08, PORT.md section 20): pose_mode=output|after_writer, the clothes diag (category per slot,
     // armed at each ride's first publish), injection counters for the ride
@@ -151,6 +161,7 @@ struct State {
     std::vector<uint8_t> done;
     LARGE_INTEGER qf{};
     double t_tick = 0, t_tick_max = 0, t_getpose = 0, t_build = 0, t_resolve = 0;
+    double t_read = 0, t_pass = 0, t_pub = 0;  // 2026-12-10 review S2: the "rest" split (entity/root reads, passes, publish)
     uint64_t n_tick = 0, n_skate = 0, n_resolve = 0, n_cached = 0, n_entries = 0;
     // 2026-12-09 transition (PORT.md section 33): the character is sent once per (model, scale, runtime handle) and
     // kept across rides (the runtime's presenter keeps it through sv_deactivate / sv_request_activate); the
@@ -442,18 +453,14 @@ bool resolve(const TickIn& in, skel::Pose& p) {
             g_s.bind_follow[i] = 1;  // 2026-12-09 garments: ovr_rel=bind
     }
     // 2026-12-10 gun aim (SK8V gun_pose.h Compose): SKEL_Spine<d> bones blend from Skate's to GTA's object rotation
-    // by (d + 1) / (top + 1); every other bone under SKEL_Spine0 (neck, head, arms) follows with GTA's local.
+    // (weight from d at frame time, g_spine_full); every other bone under SKEL_Spine0 (neck, head, arms) follows with
+    // GTA's local; SKEL_Neck0 / SKEL_Head then turn toward the aim (look_fwd: their forward from the bind pose).
     g_s.upper.assign(n, 0);
     g_s.spine_w.assign(n, 0.0f);
-    int top = -1;
-    for (uint32_t i = 0; i < n; ++i)
-        if (std::strncmp(bones[i].name, "SKEL_Spine", 10) == 0 && bones[i].name[10] >= '0' && bones[i].name[10] <= '9' &&
-            bones[i].name[11] == 0)
-            top = std::max(top, bones[i].name[10] - '0');
     for (uint32_t i = 0; i < n; ++i) {
         const char* nm = bones[i].name;
         if (std::strncmp(nm, "SKEL_Spine", 10) == 0 && nm[10] >= '0' && nm[10] <= '9' && nm[11] == 0) {
-            g_s.spine_w[i] = float(nm[10] - '0' + 1) / float(top + 1);
+            g_s.spine_w[i] = float(nm[10] - '0' + 1);
             continue;
         }
         for (int a = bones[i].parent, guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard)
@@ -461,6 +468,37 @@ bool resolve(const TickIn& in, skel::Pose& p) {
                 g_s.upper[i] = 1;
                 break;
             }
+    }
+    g_s.left_arm.assign(n, 0);
+    for (uint32_t i = 0; i < n; ++i)
+        for (int a = static_cast<int>(i), guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard)
+            if (std::strcmp(bones[a].name, "SKEL_L_Clavicle") == 0) {
+                g_s.left_arm[i] = 1;
+                break;
+            }
+    {  // bind object rotation (parents first, by walking up) -> the look bones' forward in their own object frame
+        g_s.look_fwd.assign(size_t(n) * 3, 0.0f);
+        g_s.look_neck = g_s.look_head = g_s.pelvis = -1;
+        for (uint32_t i = 0; i < n; ++i) {
+            const bool neck = std::strcmp(bones[i].name, "SKEL_Neck0") == 0, head = std::strcmp(bones[i].name, "SKEL_Head") == 0;
+            const bool pelvis = std::strcmp(bones[i].name, "SKEL_Pelvis") == 0;
+            if (!neck && !head && !pelvis) continue;
+            float q[4] = {0, 0, 0, 1};
+            for (int a = static_cast<int>(i), guard = 0; a >= 0 && a < static_cast<int>(n) && guard < 64; a = bones[a].parent, ++guard) {
+                float t[4];
+                qmul(bones[a].bq, q, t);  // bind object = ... parent bind local * own bind local
+                std::memcpy(q, t, sizeof(q));
+            }
+            qnorm(q);
+            // the face is -Y in the bind pose (2026-12-10: +Y turned the head away from the aim; logged +Y -> (0, -1, 0))
+            float c[4], v[4] = {0, -1, 0, 0}, tmp[4], r[4];  // face direction into the bone frame: conj(q) * v * q
+            qconj(q, c);
+            qmul(c, v, tmp);
+            qmul(tmp, q, r);
+            std::memcpy(&g_s.look_fwd[size_t(i) * 3], r, 3 * sizeof(float));
+            (pelvis ? g_s.pelvis : neck ? g_s.look_neck : g_s.look_head) = static_cast<int>(i);
+            PLOG("gun look: %s forward in its frame (%.2f, %.2f, %.2f)", bones[i].name, r[0], r[1], r[2]);
+        }
     }
     g_s.cat_slot.assign(p.slots, 4);
     g_s.bone_of_slot.assign(p.slots, -1);
@@ -1118,7 +1156,11 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         g_s.diag_start_pending = true;
     }
     skel::Entity ent{};
-    if (!skel::read_entity(p, ent)) return;
+    LARGE_INTEGER tr;
+    QueryPerformanceCounter(&tr);
+    const bool ent_ok = skel::read_entity_tick(p, ent);
+    g_s.t_read += qpc_us_since(tr);
+    if (!ent_ok) return;
     // 2026-12-09 transition: the character stays with the runtime across rides; re-sent only for another model, a
     // changed entity scale or a new runtime handle (recovery). Pre-warmed while idle when possible (prewarm_tick).
     const float sc = entity_scale(ent);
@@ -1192,6 +1234,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         return;
     }
     // pass 1: the runtime's world matrices -> model space, for every bone it poses
+    LARGE_INTEGER tp;
+    QueryPerformanceCounter(&tp);
     const size_t nb = g_s.total;
     g_s.rq.assign(nb * 4, 0.0f);
     g_s.rtr.assign(nb * 3, 0.0f);
@@ -1219,6 +1263,18 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         qnorm(&g_s.rq[i * 4]);
         std::memcpy(&g_s.rtr[i * 3], t, sizeof(t));
         g_s.rok[i] = 1;
+    }
+    // 2026-12-10 (user: the minimap arrow / GTA facing did not match the walking body): Skate's pelvis facing in the world
+    // (its face axis from the bind pose through its world axes), as a GTA heading for the walking placement
+    if (g_s.pelvis >= 0 && static_cast<size_t>(g_s.pelvis) < nb && g_s.rok[g_s.pelvis]) {
+        const float* m = &g_s.mats[size_t(g_s.pelvis) * 16];
+        const float* fl = &g_s.look_fwd[size_t(g_s.pelvis) * 3];
+        float fw[3];
+        for (int k = 0; k < 3; ++k) fw[k] = fl[0] * m[0 * 4 + k] + fl[1] * m[1 * 4 + k] + fl[2] * m[2 * 4 + k];
+        if (fw[0] * fw[0] + fw[1] * fw[1] > 1e-4f) {
+            g_body_hdg.store(std::atan2(-fw[0], fw[1]));  // GTA heading: forward = (-sin h, cos h)
+            g_body_at.store(GetTickCount64());
+        }
     }
     // GTA VI roll bones (the runtime moved them rigidly), measured always, replaced with pose_rolls=1
     apply_rolls();
@@ -1249,7 +1305,10 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     // helper parent (SKEL_*_Scapula / Acromion under BM_*_Clavicle, SKEL_*_Collarbone under MH_Sternum) are only
     // posed after the writer (their parent's object is not known before it).
     skel::Rec root{};
-    const bool root_ok = skel::read_rec(p.root_at(), root);
+    QueryPerformanceCounter(&tr);
+    const bool root_ok = skel::read_rec_tick(p.root_at(), root);
+    const double root_us = qpc_us_since(tr);
+    g_s.t_read += root_us;
     std::vector<uint8_t>& done = g_s.done;  // 0.8.0: reused scratch (no per-tick allocation)
     done.assign(g_s.total, 0);
     g_s.inject_planned = 0;
@@ -1257,7 +1316,13 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         const skel::Bone& b = g_s.bones[i];
         if (b.slot < 0 || g_s.pslot[i] < -1) continue;
         const bool parent_ok = b.parent < 0 || done[b.parent] || !g_s.posed_name[b.parent];
-        const bool gta_upper = g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.upper.size()) && g_s.upper[i];
+        // 2026-12-10 gun aim: GTA's locals for the bones above the waist blend (the fully-GTA spine keeps GTA's shape:
+        // its positions too, not Skate's), minus the left arm when aiming one-armed
+        const bool up = g_upper_gta.load(std::memory_order_relaxed);
+        const bool spine_gta = up && i < static_cast<int>(g_s.spine_w.size()) && g_s.spine_w[i] > 0.0f &&
+                               static_cast<int>(g_s.spine_w[i]) - 1 >= g_spine_full.load(std::memory_order_relaxed);
+        const bool one_arm = g_one_arm.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.left_arm.size()) && g_s.left_arm[i];
+        const bool gta_upper = spine_gta || (up && i < static_cast<int>(g_s.upper.size()) && g_s.upper[i] && !one_arm);
         if (g_s.posed_name[i] && !gta_upper && parent_ok && g_s.rok[i]) {
             skel::PoseEntry& e = f.e[f.n++];
             e = skel::PoseEntry{};
@@ -1293,11 +1358,29 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
                 e.inject = fin ? 1 : 0;
                 g_s.inject_planned += e.inject;
             }
-            if (g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.spine_w.size()) && g_s.spine_w[i] > 0.0f) {
+            if (one_arm && b.parent >= 0 && g_s.rok[b.parent]) {
+                // 2026-12-10 (user): the one-arm left arm hangs off GTA's torso (above the waist transition) with Skate's
+                // arm shape: Skate's local against Skate's parent, set as the local under the parent as it is now
+                const float* sq = &g_s.rq[size_t(b.parent) * 4];
+                const float* st = &g_s.rtr[size_t(b.parent) * 3];
+                float pc[4], lq[4], tmp[4], r[4];
+                qconj(sq, pc);
+                qmul(pc, e.q, lq);
+                qnorm(lq);
+                const float dv[4] = {e.t[0] - st[0], e.t[1] - st[1], e.t[2] - st[2], 0.0f};
+                qmul(pc, dv, tmp);
+                qmul(tmp, sq, r);
+                e.mode = skel::kPoseSetLocal;
+                std::memcpy(e.q, lq, sizeof(e.q));
+                for (int k = 0; k < 3; ++k) e.t[k] = r[k];
+                g_s.inject_planned -= e.inject;
+                e.inject = 0;
+            } else if (g_upper_gta.load(std::memory_order_relaxed) && i < static_cast<int>(g_s.spine_w.size()) && g_s.spine_w[i] > 0.0f) {
                 e.mode = skel::kPoseGameRot;  // 2026-12-10 gun aim: rotation toward GTA's, applied after the writer
                 g_s.inject_planned -= e.inject;
                 e.inject = 0;
-                e.lt[0] = g_s.spine_w[i];
+                const int d = static_cast<int>(g_s.spine_w[i]) - 1, full = std::max(0, g_spine_full.load(std::memory_order_relaxed));
+                e.lt[0] = d >= full ? 1.0f : float(d + 1) / float(full + 1);
             }
             done[i] = 1;
             continue;
@@ -1318,6 +1401,15 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
                     e.inject = 1;
                     ++g_s.inject_planned;
                 }
+            } else if (g_upper_gta.load(std::memory_order_relaxed) && g_look.load(std::memory_order_relaxed) &&
+                       (static_cast<int>(i) == g_s.look_neck || static_cast<int>(i) == g_s.look_head)) {
+                // 2026-12-10 gun aim: GTA's local, then turned toward the aim (neck 40 % up to 30 deg, head the rest up to 60)
+                const bool neck = static_cast<int>(i) == g_s.look_neck;
+                e.mode = skel::kPoseFollowLook;
+                std::memcpy(e.q, &g_s.look_fwd[size_t(i) * 3], 3 * sizeof(float));
+                for (int k = 0; k < 3; ++k) e.t[k] = g_look_dir[k].load(std::memory_order_relaxed);
+                e.lt[0] = neck ? 0.4f : 1.0f;
+                e.lt[1] = (neck ? 30.0f : 60.0f) * kPi / 180.0f;
             } else {
                 e.mode = skel::kPoseFollow;
             }
@@ -1325,6 +1417,12 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         }
     }
     g_s.n_entries += f.n;
+    g_s.t_pass += qpc_us_since(tp) - root_us;
+    QueryPerformanceCounter(&tp);
+    struct PubTimer {  // every return below
+        LARGE_INTEGER t;
+        ~PubTimer() { g_s.t_pub += qpc_us_since(t); }
+    } pub_timer{tp};
     // 2026-12-09 garments: coverage of the full-skeleton write, once per ride: every animated bone of all parts should
     // be in the frame (set object / follow / bind local); "unreached" = no posed ancestor (free roots such as
     // PH_GroundReference, OH_*: left to the game)
@@ -1405,12 +1503,6 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     }
     skel::hook_publish();
     ++g_s.pose_frames;
-    {  // 0.8.0: plans for the skeletons posed from the player's anim output (clothes / hair / hat)
-        static std::vector<std::string> sl;
-        sl.clear();
-        skel::sib_tick(p, sl);
-        for (const std::string& line : sl) PLOG("pose: %s", line.c_str());
-    }
     ++g_s.published;
     if (g_s.clothes_diag_pending && !g_s.clothes_diag_running) {
         // 0.7.2: once per ride, at the first publish: what rewrites our bones after the write (by the next frame),
@@ -1471,7 +1563,7 @@ void clothes_diag_log() {
         }
         if (d.sib_overflow) PLOG("pose: clothes diag: ... and %u more calls from further skeletons", d.sib_overflow);
     }
-    // 0.8.0: index table per channel, the injection's categories so far, the sibling plans
+    // 0.8.0: index table per channel, the injection's categories so far
     for (int ch = 0; ch < 2; ++ch) {
         std::string c;
         for (int k = 0; k < skel::kInjCats; ++k) {
@@ -1497,18 +1589,6 @@ void clothes_diag_log() {
         PLOG("pose: clothes diag: injection so far (channels): %s; bones written %llu, one channel %llu, refused %llu",
              c.empty() ? "none" : c.c_str(), static_cast<unsigned long long>(st.inj_bones),
              static_cast<unsigned long long>(st.inj_partial), static_cast<unsigned long long>(st.inj_refused));
-        skel::SibInfo si[32];
-        const uint32_t n = skel::sib_list(si, 32);
-        uint32_t posed = 0;
-        for (uint32_t k = 0; k < n; ++k) posed += (si[k].mapped_local + si[k].mapped_object) ? 1u : 0u;
-        PLOG("pose: clothes diag: other skeletons covered: %u plans, %u with mapped bones (sibling bones written so "
-             "far %llu)",
-             n, posed, static_cast<unsigned long long>(st.sib_bones));
-        for (uint32_t k = 0; k < n; ++k)
-            PLOG("pose: clothes diag:   sibling %p: %u bones / %u slots: copy local %u, copy object %u, follow %u, "
-                 "posed %llu times",
-                 reinterpret_cast<void*>(si[k].skel), si[k].total, si[k].slots, si[k].mapped_local,
-                 si[k].mapped_object, si[k].follow, static_cast<unsigned long long>(si[k].applied));
     }
 }
 
@@ -1529,6 +1609,11 @@ void stats_tick() {
     g_s.next_stats = now + 1000;
     if (!active && !g_s.publishing) return;
     g_s.publishing = active;
+    if (!g_s.log_verbose) {
+        g_s.prev = s;
+        g_s.published_prev = g_s.published;
+        return;
+    }
     PLOG("pose hook: last 1 s: writer calls %llu, player matches %llu, applied %llu, buffer moves %llu, stale %llu, "
          "no frame %llu, layout mismatch %llu, busy %llu; frames published %u",
          s.calls - g_s.prev.calls, s.matches - g_s.prev.matches, s.applied - g_s.prev.applied,
@@ -1559,14 +1644,6 @@ void stats_tick() {
              static_cast<unsigned long long>(s.post_done - g_s.prev.post_done),
              static_cast<unsigned long long>(s.post_skipped - g_s.prev.post_skipped),
              static_cast<unsigned long long>(s.reanchored - g_s.prev.reanchored));
-    if (active && s.sib_plans)
-        PLOG("pose hook: last 1 s: sibling skeletons: %llu plans, %llu calls posed, %llu bones written, %llu skipped, "
-             "%llu torn snapshots",
-             static_cast<unsigned long long>(s.sib_plans),
-             static_cast<unsigned long long>(s.sib_calls - g_s.prev.sib_calls),
-             static_cast<unsigned long long>(s.sib_bones - g_s.prev.sib_bones),
-             static_cast<unsigned long long>(s.sib_skipped - g_s.prev.sib_skipped),
-             static_cast<unsigned long long>(s.sib_torn - g_s.prev.sib_torn));
     g_s.prev = s;
     g_s.published_prev = g_s.published;
 }
@@ -1961,6 +2038,7 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
     g_s.rolls_on = ini_int("pose_rolls", 1) != 0;
     g_s.diag_secs = std::clamp(ini_int("pose_diag_seconds", 0), 0, 600);
     g_s.diag_start_on = ini_int("pose_diag_start", 0) != 0;  // 2026-12-09 lifecycle
+    g_s.log_verbose = ini_int("log_verbose", 0) != 0;        // 2026-12-10 review S10: "pose hook: last 1 s" lines
     g_s.scale_skeleton = ini_int("pose_scale_skeleton", 1) != 0;
     g_s.twist_max_deg = static_cast<float>(std::clamp(ini_int("pose_twist_max_deg", 120), 0, 180));
     g_s.prewarm = ini_int("pose_prewarm", 1) != 0;  // 2026-12-09 transition
@@ -1973,13 +2051,12 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
         if (m != "output" && m != "after_writer")
             PWARN("pose: ini pose_mode=%s unknown (output | after_writer): using output", m.c_str());
         skel::hook_set_output_mode(g_s.output_mode);
-        // 0.8.0 (PORT.md section 21): injection per channel, bit-15 reading, sibling skeletons
+        // 0.8.0 (PORT.md section 21): injection per channel, bit-15 reading
         // 0.8.0b (animation-pipeline.md section 2): bit 15 = no track in this frame (the offset points at a shared
         // sentinel): never written; all-ones lanes in a bone's own private track = "not set this frame": written
+        // (2026-12-10 review S9: the pose_siblings sibling plans deleted)
         const bool over_bind = ini_int("pose_inject_over_bind", 1) != 0;
         skel::inj_config(1, over_bind);
-        const bool sibs = ini_int("pose_siblings", 0) != 0;
-        skel::sib_set_enabled(sibs);
         g_s.reanchor = ini_int("pose_reanchor", 1) != 0;
         g_s.reanchor_pre = ini_prefixes("pose_reanchor_prefixes", "GM_");
         {  // 0.8.8: pose_reanchor_anchor=limb|torso, pose_reanchor_source=game|bind
@@ -1993,9 +2070,9 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
             if (sn != "game" && sn != "bind") PWARN("pose: ini pose_reanchor_source=%s unknown (game | bind): game", sn.c_str());
         }
         PLOG("pose: injection per channel (bit-15 offsets never written, shared tracks refused), pose_inject_over_bind "
-             "%d; pose_siblings %d (default 0: the 0.7.2 'siblings' were other entities); pose_reanchor %d (%s: object "
+             "%d; pose_reanchor %d (%s: object "
              "= Skate anchor x inverse(game anchor) x game object; pose_reanchor_anchor %s, pose_reanchor_source %s)",
-             over_bind ? 1 : 0, sibs ? 1 : 0, g_s.reanchor ? 1 : 0, join(g_s.reanchor_pre).c_str(),
+             over_bind ? 1 : 0, g_s.reanchor ? 1 : 0, join(g_s.reanchor_pre).c_str(),
              g_s.reanchor_limb ? "limb (nearest Skate-posed ancestor; GM_U* skip leg bones up to SKEL_Pelvis)"
                                : "torso (0.8.0b: nearest SKEL_Pelvis / SKEL_Spine*, across limbs)",
              g_s.reanchor_bind ? "bind" : "game (frame locals)");
@@ -2013,6 +2090,21 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
 
 void set_enabled(bool on) { g_s.enabled.store(on); }
 void set_upper_gta(bool on) { g_upper_gta.store(on); }
+void set_spine_full(int d) { g_spine_full.store(d); }
+void set_one_arm(bool on) { g_one_arm.store(on); }
+bool body_heading(float& rad) {
+    const unsigned long long at = g_body_at.load();
+    if (!at || GetTickCount64() - at > 500) return false;
+    rad = g_body_hdg.load();
+    return std::isfinite(rad);
+}
+void set_aim_look(bool on, float yaw_rel, float pitch) {
+    // model space: +Y forward, +Z up; yaw like the ped heading (forward = (-sin, cos))
+    g_look_dir[0].store(-std::sin(yaw_rel) * std::cos(pitch));
+    g_look_dir[1].store(std::cos(yaw_rel) * std::cos(pitch));
+    g_look_dir[2].store(std::sin(pitch));
+    g_look.store(on);
+}
 bool enabled() { return g_s.enabled.load(); }
 void request_test() { g_s.test_req.store(true); }
 void request_report() { g_s.report_req.store(true); }
@@ -2061,12 +2153,15 @@ void perf(Perf& o) {
     o.tick_max_us = g_s.t_tick_max;
     o.getpose_us = g_s.t_getpose;
     o.resolve_us = g_s.t_resolve;
+    o.read_us = g_s.t_read;
+    o.pass_us = g_s.t_pass;
+    o.pub_us = g_s.t_pub;
     o.resolves = g_s.n_resolve;
     o.cached = g_s.n_cached;
     o.entries = g_s.n_entries;
     o.bones = g_s.total;
     g_s.n_tick = g_s.n_skate = g_s.n_resolve = g_s.n_cached = g_s.n_entries = 0;
-    g_s.t_tick = g_s.t_tick_max = g_s.t_getpose = g_s.t_resolve = 0;
+    g_s.t_tick = g_s.t_tick_max = g_s.t_getpose = g_s.t_resolve = g_s.t_read = g_s.t_pass = g_s.t_pub = 0;
 }
 
 void shutdown() {

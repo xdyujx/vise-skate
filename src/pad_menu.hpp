@@ -50,7 +50,7 @@ void request_next_page();
 bool review_open();
 int page();  // 2026-12-10 test bridge: the card page (0 Marker, 1 Boards, 2 Teleport, 3 Ramps, 4 Debug)
 
-enum class Host : uint8_t { none, park, view_toggle };
+enum class Host : uint8_t { none, park, view_toggle, tp_go, tp_add };  // tp_*: 2026-12-10 saved teleports
 
 struct TickIn {
     uint16_t buttons = 0;         // raw pad (XInput layout)
@@ -68,6 +68,7 @@ struct TickOut {
     uint16_t mask = 0;         // buttons to hide from Skate and the quick menu this tick
     bool suppress_game = false;  // on foot, list page up: disable the game's controls this tick
     Host host = Host::none;    // a plugin-local action picked this tick
+    int tp = -1;               // Host::tp_go: teleports:: index
 };
 
 // Every tick, after the chord block and the skate list menu, before run_pad is masked.
@@ -77,5 +78,9 @@ TickOut tick(const TickIn& in);
 void legend(hud_overlay::LegendIn& li);
 
 void shutdown();
+
+// 2026-12-10 (user): Debug's first row, the wipeout mode (normal / forgiving / off); defined in plugin_entry.cpp.
+const char* wipeouts_name();
+void wipeouts_next();
 
 }  // namespace pad_menu

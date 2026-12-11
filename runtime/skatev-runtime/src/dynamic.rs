@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live prop shapes (memory vs file template per model, on mode installs the memory shape).
 //! Moving GTA entities (vehicles, peds, props) as Skate dynamic geometry.
 //! The host supplies entity transforms and explicit box fallbacks each frame.
 //! Owned model bounds become outward-facing triangles in Skate space and go through
@@ -64,6 +65,17 @@ pub struct Templates {
     masses: HashMap<u32, Mass>,
     /// Metres the skitch grab line sits behind the rearmost bound.
     pub standoff: f32,
+    /// 2026-12-11 live prop shapes (shadow / on): memory shapes vs the file templates.
+    live: LiveProps,
+}
+
+/// 2026-12-11: models compared (memory read settled) and the shadow tally.
+#[derive(Default)]
+struct LiveProps {
+    compared: std::collections::HashSet<u32>,
+    /// matched, differ, memory-only, failed
+    tally: [u32; 4],
+    summary_at: Option<std::time::Instant>,
 }
 
 /// Grab line height above the body's underside for a vehicle with no
@@ -105,7 +117,7 @@ impl Templates {
         let masses = std::fs::read_to_string(world_cache.with_extension("prop-masses.txt"))
             .map(|t| parse_masses(&t))
             .unwrap_or_default();
-        Self { directory: world_cache.with_extension("prop-models"), models: HashMap::new(), extents: HashMap::new(), misses: HashMap::new(), masses, standoff: SKITCH_STANDOFF }
+        Self { directory: world_cache.with_extension("prop-models"), models: HashMap::new(), extents: HashMap::new(), misses: HashMap::new(), masses, standoff: SKITCH_STANDOFF, live: LiveProps::default() }
     }
 
     /// Contact-exchange proxies (Skate space) for the moving vehicles and
@@ -230,13 +242,59 @@ impl Templates {
         self.models.insert(model, Some(surfaced));
     }
 
+    /// 2026-12-11 live prop shapes: once per model with a memory read (`prop_shapes`), memory vs the file template
+    /// logged; on mode installs the memory shape (the file's material kept), so the file is the fallback only for
+    /// models whose memory read failed.
+    fn live_prop(&mut self, model: u32, mem: Result<std::sync::Arc<crate::prop_shapes::Shape>, String>, on: bool, messages: &mut Vec<String>) {
+        if !self.live.compared.insert(model) {
+            return;
+        }
+        let file = svwc::Cache::open(&self.directory.join(format!("{model:08x}.svwc"))).and_then(|mut c| c.read_all()).ok().filter(|t| !t.is_empty());
+        let stats = file.as_ref().map(|t| {
+            let v: Vec<crate::static_bounds::Tri3> = t.iter().map(|x| x.v).collect();
+            let (lo, hi) = crate::prop_shapes::bbox(&v);
+            (t.len(), lo, hi)
+        });
+        let (verdict, text) = crate::prop_shapes::compare(&mem, stats);
+        self.live.tally[verdict as usize] += 1;
+        messages.push(format!("live prop shape {model:08x} ({}): {verdict:?}: {text}", if on { "on" } else { "shadow" }));
+        if let (true, Ok(s)) = (on, &mem) {
+            let material = file.as_ref().map_or(0, |t| t[0].material);
+            let tris = s.tris.iter().map(|&v| svwc::Tri { v, material }).collect();
+            self.misses.remove(&model);
+            self.install(model, tris, "bound triangles read from GTA memory (live_prop_shapes=on)", messages);
+        }
+    }
+
     /// Objects with no template are read from GTA's physics level (`level`):
     /// retried every 2 s, 10 times, until it has them.
     pub fn triangles(&mut self, bodies: &[HostBody], level: Option<&crate::live::Level>) -> (Vec<([[f32; 3]; 3], u32, u32)>, Vec<String>) {
         const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
         const TRIES: u8 = 10;
+        const SUMMARY: std::time::Duration = std::time::Duration::from_secs(30);
         let mut triangles = Vec::new();
         let mut messages = Vec::new();
+        let mode = crate::prop_shapes::mode();
+        if mode != "off" {
+            // every model the host noted, whether or not it is sent with its key (no template / box: model 0)
+            for (model, r) in crate::prop_shapes::take_fresh() {
+                self.live_prop(model, r, mode == "on", &mut messages);
+            }
+            // 2026-12-11 (user): a damaged fragment object's own shape (broken pieces left out), the model's material.
+            // shortcut: keys of objects gone or repaired stay installed (a few KB each); evict if that ever grows.
+            for (key, model, s) in crate::prop_shapes::take_instances() {
+                let material = self.models.get(&model).and_then(|o| o.as_ref()).and_then(|v| v.first()).map_or(0, |(t, _)| t.material);
+                let tris = s.tris.iter().map(|&v| svwc::Tri { v, material }).collect();
+                self.misses.remove(&key);
+                let source = format!("bound triangles of one damaged object of model {model:08x} from GTA memory ({} of {} children)", s.kids.0, s.kids.1);
+                self.install(key, tris, &source, &mut messages);
+            }
+            if !self.live.compared.is_empty() && self.live.summary_at.is_none_or(|t| t.elapsed() >= SUMMARY) {
+                self.live.summary_at = Some(std::time::Instant::now());
+                let [a, b, c, d] = self.live.tally;
+                messages.push(format!("live prop shapes ({mode}): {} models: matched {a}, differ {b}, memory-only {c}, failed {d}", a + b + c + d));
+            }
+        }
         for body in bodies {
             let live = level.filter(|_| (body.fallback.tag >> 28) & 0x7 == 2);
             if body.model != 0 && !self.models.contains_key(&body.model) {
@@ -404,7 +462,7 @@ mod tests {
 
     #[test]
     fn grab_line_spans_template_width_at_bone_height_behind_the_body_and_skips_non_vehicles() {
-        let mut t = Templates { directory: PathBuf::new(), models: HashMap::new(), extents: HashMap::new(), misses: HashMap::new(), masses: HashMap::new(), standoff: 0.0 };
+        let mut t = Templates { directory: PathBuf::new(), models: HashMap::new(), extents: HashMap::new(), misses: HashMap::new(), masses: HashMap::new(), standoff: 0.0, live: LiveProps::default() };
         t.extents.insert(7, (Vec3::new(-1.0, -2.5, -0.6), Vec3::new(1.0, 2.5, 0.8)));
         let fallback = HostBox { tag: 0x0000_0042, center: Vec3::ZERO, rotation: Quat::IDENTITY, half_extents: Vec3::ONE };
         let body = HostBody { model: 7, position: Vec3::new(10.0, 20.0, 1.0), axes: [Vec3::X, Vec3::Y, Vec3::Z], fallback,
@@ -475,7 +533,7 @@ bad line
 ");
         assert_eq!(masses.len(), 2);
         assert_eq!(masses[&0xeb70965f].kg, 1200.0);
-        let mut t = Templates { directory: PathBuf::new(), models: HashMap::new(), extents: HashMap::new(), misses: HashMap::new(), masses, standoff: 0.0 };
+        let mut t = Templates { directory: PathBuf::new(), models: HashMap::new(), extents: HashMap::new(), misses: HashMap::new(), masses, standoff: 0.0, live: LiveProps::default() };
         let fallback = HostBox { tag: 9, center: Vec3::new(5.0, 6.0, 1.0), rotation: Quat::IDENTITY, half_extents: Vec3::new(1.0, 2.0, 0.5) };
         let body = HostBody { model: 0xeb70965f, position: Vec3::new(5.0, 6.0, 0.3), axes: [Vec3::X, Vec3::Y, Vec3::Z], fallback,
             allow_box: true, velocity: Some((Vec3::new(0.0, 8.0, 0.0), Vec3::new(0.0, 0.0, 0.5))), grab_point: None };

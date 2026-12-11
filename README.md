@@ -17,30 +17,18 @@ Xbox 360 as an ISO (`Skate3.iso`, a dump of your own disc).
 
 ### Controls
 
-Everything starts from **LB** (left bumper), the button that opens GTA's weapon wheel.
+Hold **LB** + **D-pad left** to start or stop skating, press **Y** to step on the board, then ride with Skate 3's
+controls (push with A, flick-it tricks on the right stick, grab with the triggers). Hold **LB** for the skate card and
+add **D-pad right** to flip through its pages (Marker, Boards, Teleport, Ramps, Debug).
 
-| Do this | Result |
-|---|---|
-| Hold **LB** (weapon wheel) + press **D-pad left** | Start skating |
-| Hold **LB** while skating | Open the skate card |
-| Hold **LB** + **D-pad left** while skating | Stop skating |
-| Hold **LB** + **D-pad right** | Next card page: Marker, Boards, Teleport, Ramps, Debug |
-| Card list pages: **D-pad up / down**, **A**, **B** | Move, choose, back |
-| Marker page: **LB** + **D-pad down** / hold **D-pad up** | Place a marker / go to it |
-| Marker page, riding: **LB** + **A** / **X** | Speed boost / jump boost |
-| Riding: **LB** + **L3** / **R3** | Camera low or high / regular or goofy stance |
-| Riding: **LB** + **B** | Gun mode on / off (equip a gun on foot first) |
-| Gun mode: hold **LT**, pull **RT** | Aim through GTA's camera, fire (reloads itself when empty) |
-| Gun mode, holding **LT**: **B** | Reload |
-
-Riding itself uses Skate 3's controls (flick-it tricks on the right stick, push with A, grab with the triggers). Every
-setting is in VISE Menu > Skate, and in `vise-skate.ini`.
+**Full guide: [CONTROLS.md](CONTROLS.md)**: a first ride, every button, the park editor, the world label editor, the
+VISE Menu pages, the settings worth changing and fixes for common traps.
 
 Everything below is for developers building from source.
 
 ---
 
-Version 0.10.1. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
+Version 0.12.1. Built for and tested only on GTA VI **Xbox Series build 1.0.2.1** run on PC
 through the larp launcher, with VISE installed.
 
 - **Offline, single-player use only.** Nothing here touches online play.
@@ -84,7 +72,7 @@ install).
   `SkateVRuntime.dll`, `xex_image.exe`, `skate-xma.exe`). Pick the GTA VI folder and your Skate 3 ISO (both
   usually found for you; larp's folder is found in `%LOCALAPPDATA%\CNF-Larp-Community`), check the Downloads page,
   press **Install**. No compilers (the generators are `bin\vise-skate-gen.exe`). Python is only for converting Skate 3: if no Python 3.12+ with numpy + Pillow is found, the official embeddable Python
-  (~31 MB, bundled in the release) is unpacked into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
+  (~31 MB, downloaded on the Downloads page) is unpacked into `python\` (`tools/get-python.ps1`). **Advanced** holds the Skate data folder, world data (on), regenerate,
   stance (Regular/Goofy) and the restart option. In a source checkout without `bin\` the wizard says the binaries
   must be built and offers the developer setup.
 - **Developer setup** (`Setup - Developer.cmd`, or the button on the first page): every path of `setup.config.ps1` with a
@@ -106,9 +94,9 @@ Listed in [`downloads.json`](downloads.json) (the wizard reads it). Bundled = th
 |---|---|---|---|---|
 | [skate-3-rust-engine](https://github.com/SK8-ENGINE/skate-3-rust-engine) @ [`cb79689`](https://github.com/SK8-ENGINE/skate-3-rust-engine/tree/cb7968930f14dad38457e98720d1a274e469eec2) (source zip) | its `tools/asset_pipeline` converts your Skate 3 disc (Skate 3 data) | asset_pipeline + HUD modules Apache-2.0 by grant; the rest none (run in place only) | Player, Dev | no: most of it has no licence |
 | [SK8V](https://github.com/becaring/SK8V) @ [`6a1a6e2`](https://github.com/becaring/SK8V/tree/6a1a6e2e369d1bc11382636400ed2b9d99a58142) (source zip, `rust/skate-xma` used) | builds the `skate-xma` audio decoder (releases ship it prebuilt) | LGPL-2.1-or-later | Dev | no (source; the built `skate-xma.exe` is) |
-| [Python 3.13.15 embeddable](https://www.python.org/downloads/release/python-31315/) | runs the generators and the conversion when no Python 3.12+ with numpy + Pillow is found | PSF-2.0 | Player | yes |
-| [numpy 2.2.6](https://pypi.org/project/numpy/2.2.6/) wheel | the conversion tools (with the portable Python) | BSD-3-Clause + bundled-library notices | Player | yes |
-| [Pillow 11.3.0](https://pypi.org/project/pillow/11.3.0/) wheel | the conversion tools (with the portable Python) | MIT-CMU (HPND) | Player | yes |
+| [Python 3.13.15 embeddable](https://www.python.org/downloads/release/python-31315/) | runs the generators and the conversion when no Python 3.12+ with numpy + Pillow is found | PSF-2.0 | Player | no |
+| [numpy 2.2.6](https://pypi.org/project/numpy/2.2.6/) wheel | the conversion tools (with the portable Python) | BSD-3-Clause + bundled-library notices | Player | no |
+| [Pillow 11.3.0](https://pypi.org/project/pillow/11.3.0/) wheel | the conversion tools (with the portable Python) | MIT-CMU (HPND) | Player | no |
 | [ViceViewerVI](https://github.com/rpfexplorer/ViceViewerVI) name list @ [`17fe800`](https://github.com/rpfexplorer/ViceViewerVI/tree/17fe80068866f52c231811d343f04b64ed1c5d6b) (`names.txt.gz`) | the archive file names setup's `names` step builds vicerpf's list from (once, into `generated\work\names.txt`) | MIT | Player, Dev | no |
 | [vicerpf-core](https://github.com/0x000NULL/vicerpf) @ `582b5ab`, crates.io crates, Rust 1.98.1 (rustup) | the developer build; fetched by cargo / rustup, not staged (shown for information) | MIT / per crate / MIT + Apache-2.0 | Dev | n/a |
 
@@ -127,7 +115,7 @@ no game-derived data (since 2026-12-09 it reads the card thumbnails, ramp models
 files the player's own setup generates, see below); the script checks that positively (no source includes a generated
 header; the built `.asi` holds no PNG and none of the ramp / rail archetype names) and puts nothing from `generated\`
 into the zip. It ships `bin\skate_rail_census.exe` (our tool, no game data) so the player setup can build the park
-rails without Rust, and the bundled downloads (fetch them first: the wizard's Downloads page in Player mode, or
+rails without Rust, and the bundled downloads, if any (none since 0.11.0; fetch them first: the wizard's Downloads page in Player mode, or
 `setup.ps1 -Mode Player -Fetch`; packaging fails when one is missing or its hash differs).
 
 ## Setup (manual)
@@ -232,9 +220,10 @@ with the generators' reference headers.
 ## Use
 
 In game: VISE Menu > Skate, or hold LB for the skate card. Settings are in `vise-skate.ini` (every key is documented
-there; plugins are read at game start). Collision: `body_collision=auto` (default) lets the skater's body hit the
-map on foot and in bails but only cars while riding (fixes catching in bowls and floor clipping at speed); the card's
-Debug page cycles Auto / On / Off and can draw the skater and board collision shapes. Logs: `bin\vise.log` (lines `[skate]`) and `bin\plugins\skate\skatev-runtime.log`.
+there; plugins are read at game start). Collision: `body_coll_skating=cars` (default) lets the skater's body hit
+only cars while riding (fixes catching in bowls and floor clipping at speed) and `body_coll_walking=1` the map on foot
+and in bails; the card's Debug page has one row each for Skater body, GTA ped and Board deck: A draws its collision
+shapes, X switches its skating collision (body: Off / Cars / On), B its walking collision. Logs: `bin\vise.log` (lines `[skate]`) and `bin\plugins\skate\skatev-runtime.log`.
 
 ## Repository layout
 

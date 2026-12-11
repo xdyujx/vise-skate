@@ -32,6 +32,10 @@ Outputs (paths relative to the workspace root):
   generated/include/ramp_models_data.hpp  --header (the same tables as C++: reference for tests/skate_data_test.cpp
                                           and tools/card_render; not compiled into the plugin)
 
+World-label park picks (2026-12-11): objects the user marked "Park editor: <category>" in the world-label editor
+(VISE_SKATE_BIN/scripts/.data/world_labels.json) are appended after CURATED (read_picks; key -> name via the bounds
+cache names.tsv); a pick that cannot be found or decoded is skipped with a log line. No picks: output unchanged.
+
 Usage:
   python -I tools/gen/gen_skate_ramp_models.py
       [--header PATH] [--bin PATH] [--json PATH] [--check]
@@ -590,6 +594,48 @@ def check_header(path, rows):
     return ok, worst, len(models), len(vals) // 9
 
 
+def read_picks(labels_text, names_text, taken):
+    """World-label park picks (2026-12-11): objects marked "Park editor: <category>" in the world-label editor
+    (tools/luau/world_labels.luau) -> (CURATED-style rows, skipped lines). Model key -> name through the bounds cache
+    names.tsv (key64<TAB>name); id = the model name (stable in ramps.json). Same rule as ramps.rs read_picks."""
+    names = {}
+    for ln in names_text.splitlines():
+        f = ln.split('\t')
+        if not ln.startswith('#') and len(f) >= 2:
+            try:
+                names[int(f[0].strip(), 16)] = f[1].strip()
+            except ValueError:
+                pass
+    picks, skipped = [], []
+    try:
+        labels = json.loads(labels_text).get('labels') or []
+    except ValueError as e:
+        return picks, ['world_labels.json unreadable: %s' % e]
+    cats = [c for c, _d in CATEGORIES]
+    for lab in labels:
+        group = lab.get('park')
+        if not isinstance(group, str) or group in ('', 'no'):
+            continue
+        what = 'label #%s (%s)' % (lab.get('id', 0), lab.get('desc', ''))
+        try:
+            key = int(str(lab.get('model'))[2:], 16) if lab.get('etype') == 3 else None
+        except ValueError:
+            key = None
+        if key is None:
+            skipped.append('%s: not an object with a model key' % what)
+        elif group not in cats:
+            skipped.append('%s: unknown park category %s' % (what, group))
+        elif key not in names:
+            skipped.append('%s: no name for 0x%016X in the bounds cache names.tsv' % (what, key))
+        elif names[key] in taken or any(p[3] == names[key] for p in picks):
+            skipped.append('%s: %s is already in the palette' % (what, names[key]))
+        else:
+            name = names[key]
+            kind, mat = {'rails': ('rail', METAL), 'ledges': ('ledge', CONCRETE)}.get(group, ('ramp', CONCRETE))
+            picks.append((name, lab.get('desc') or name, group, name, kind, mat, 'world %s pick' % what))
+    return picks, skipped
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--header', default=OUT_HDR)
@@ -602,26 +648,57 @@ def main():
         print(s)
 
     log('gen_skate_ramp_models %s' % time.strftime('%Y-%m-%d %H:%M:%S'))
+    # world-label park picks (2026-12-11): appended after CURATED; a pick that fails is skipped, never fatal
+    labels = os.path.join(P.BIN, 'scripts', '.data', 'world_labels.json')
+    picks, skipped = [], []
+    if os.path.isfile(labels):
+        names = os.path.join(P.BIN, 'plugins', 'skate', 'cache', 'bounds', 'names.tsv')
+        names_text = open(names, encoding='utf-8').read() if os.path.isfile(names) else ''
+        picks, skipped = read_picks(open(labels, encoding='utf-8').read(), names_text, [c[3] for c in CURATED])
+    log('park picks: %d from %s (%d skipped)' % (len(picks), labels, len(skipped)))
+    for s in skipped:
+        log('  pick skipped: %s' % s)
     rows = []
-    for row in CURATED:
+    for i, row in enumerate(CURATED + picks):
         mid, display, group, name, kind, material, why = row[:7]
         z_lift = row[7] if len(row) > 7 else 0.0
+
+        # the plugin rejects the whole file past these (src/skate_data.hpp kMaxModels / kMaxPerCategory)
+        if i >= len(CURATED) and (len(rows) >= 64 or sum(1 for r in rows if r['group'] == group) >= 12):
+            log('  pick skipped: %s: the %s section is full (12 per section, 64 in all)' % (mid, group))
+            continue
+
+        def fail(msg):
+            log(('  pick skipped: ' if i >= len(CURATED) else '') + msg)
+            if i < len(CURATED):
+                sys.exit(1)
         entry = bm.find_entry(name)
         if not entry:
-            log('%s: %s NOT FOUND' % (mid, name))
-            sys.exit(1)
+            fail('%s: %s NOT FOUND' % (mid, name))
+            continue
         path = extract(entry)
         if not path:
-            log('%s: extract failed (%s)' % (mid, entry))
-            sys.exit(1)
+            fail('%s: extract failed (%s)' % (mid, entry))
+            continue
         b = open(path, 'rb').read()
         roots = zbn.find_embedded(b, len(b))
         if not roots:
-            log('%s: %s has no embedded bound: rejected (drawable only)' % (mid, name))
-            sys.exit(1)
+            fail('%s: %s has no embedded bound: rejected (drawable only)' % (mid, name))
+            continue
         children, counts = [], {}
-        walk(b, roots[0], None, children, counts)
-        tris, st = build(children, log)
+        try:
+            walk(b, roots[0], None, children, counts)
+            tris, st = build(children, log) if any(c.tris for c in children) else ([], {})
+        except Exception as e:  # noqa: BLE001  (a pick's bound the decoder does not know)
+            if i < len(CURATED):
+                raise
+            log('  pick skipped: %s: bound not decoded (%s)' % (mid, e))
+            continue
+        if not tris:
+            fail('%s: %s: bound has no triangles (unsupported bound)' % (mid, entry))
+            continue
+        if i >= len(CURATED):
+            log('  pick added: %s -> %s' % (name, group))
         xs = [v for t in tris for v in t]
         lo = [min(v[k] for v in xs) for k in range(3)]
         hi = [max(v[k] for v in xs) for k in range(3)]

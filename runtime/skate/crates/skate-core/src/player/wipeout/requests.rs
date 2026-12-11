@@ -1,4 +1,24 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-10: SK8V overlay patch 0055 (SKATEV_WIPEOUT_IGNORE reason mask). Apache-2.0, see runtime/NOTICE.
 //! Original request arrays20/56,count200,mode208 and timers192/196/204.
+
+///SkateV 0055: `mask` is SKATEV_WIPEOUT_IGNORE from the process environment, a hex bit mask of
+///reason indices (bit i = reason i) the host set; read live on each request, like SKATEV_HULK.
+pub fn ignored(mask: Option<&str>, index: usize) -> bool {
+    mask.and_then(|m| u64::from_str_radix(m.trim().trim_start_matches("0x"), 16).ok())
+        .is_some_and(|m| index < 64 && (m >> index) & 1 == 1)
+}
+
+#[cfg(test)]
+mod skatev_mask_tests {
+    use super::ignored;
+    #[test]
+    fn mask_bits() {
+        assert!(!ignored(None, 5));
+        assert!(!ignored(Some("garbage"), 5));
+        assert!(ignored(Some("0x28"), 5) && ignored(Some("28"), 3) && !ignored(Some("0x28"), 4));
+        assert!(!ignored(Some("0x0"), 0));
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Requests {
     pub reasons: [bool; 34],
@@ -39,6 +59,10 @@ impl Requests {
     }
     ///A repeated request increments the original counter even if its bit was set.
     pub fn request(&mut self, index: usize, value: f32) {
+        //SkateV 0055: reasons the host masked out (forgiving / off wipeout modes) never count.
+        if ignored(std::env::var("SKATEV_WIPEOUT_IGNORE").ok().as_deref(), index) {
+            return;
+        }
         self.reasons[index] = true;
         self.values[index] = value;
         self.count = self.count.wrapping_add(1);

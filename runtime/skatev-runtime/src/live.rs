@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: read_mem shared with static_bounds.rs (Apache-2.0, see NOTICE).
 //! Adapted for Legacy from Sol4ra's LS-Skate-LiveCollision (GTA V Enhanced),
 //! shared with SK8V by its author.
 //!
@@ -59,7 +60,7 @@ unsafe extern "system" {
 
 /// Reads GTA's memory; false when any byte is unreadable.
 #[cfg(windows)]
-fn read_mem(address: usize, out: &mut [u8]) -> bool {
+pub(crate) fn read_mem(address: usize, out: &mut [u8]) -> bool {
     if out.is_empty() {
         return true;
     }
@@ -73,7 +74,7 @@ fn read_mem(address: usize, out: &mut [u8]) -> bool {
 }
 
 #[cfg(not(windows))]
-fn read_mem(_address: usize, _out: &mut [u8]) -> bool {
+pub(crate) fn read_mem(_address: usize, _out: &mut [u8]) -> bool {
     false
 }
 

@@ -55,6 +55,7 @@ constexpr uint64_t CLEAR_TIMECYCLE_MODIFIER = 0x29CB6E04F1C0B50Dull;         // 
 constexpr uint64_t CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH = 0x19A22EB794602C16ull;
 constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77ull;       // -> h
 constexpr uint64_t GET_ENTITY_HEADING = 0x91D0AAF83DCF226Aull;  // h -> f32 radians
+constexpr uint64_t GET_FINAL_RENDERED_CAM_ROT = 0x7A22D9359FD97A42ull;  // i32 order -> v3 radians (x pitch, z yaw)
 }  // namespace nh
 
 constexpr uint32_t kCamDefaultScripted = 0x019286A9u;  // joaat("DEFAULT_SCRIPTED_CAMERA")
@@ -75,6 +76,8 @@ struct Cfg {
     float ground_clearance = 0.4f;
     float blend = 0.5f;
     int ease_ms = 500;
+    bool match = true;          // 2026-12-10: ride starts with GTA's camera direction (camera_match_gta)
+    float match_ease_s = 0.8f;  // time constant of the ease back behind the skater once moving (camera_match_ease_s)
     bool sync_gameplay = true;  // 2026-12-09 gameplay-cam sync
     int sync_ms = 100;
 };
@@ -113,6 +116,8 @@ struct State {
     // (not every 500 ms through reassert) and rendered only once it exists and has its first pose.
     bool render_on = false;   // SET_CAM_ACTIVE + RENDER_SCRIPT_CAMS(1) done for s.cam
     bool eased = false;       // this ride's first render (with the ini ease) done
+    float match_off = 0.0f;   // 2026-12-10: orbit offset (rad) so the ride starts looking where GTA's camera did
+    bool match_moving = false; // the skater moved since: the offset eases out
     uint32_t create_fails = 0;
     ULONGLONG fail_t0 = 0, next_try = 0;
     // 2026-12-09 lifecycle: last ride's camera, deactivated + destroyed once the ease back to GTA's camera is done;
@@ -849,6 +854,8 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.ground_clearance = num(ini, L"camera_ground_clearance", 0.4, 0, 3);
     c.blend = num(ini, L"camera_blend", 0.5, 0, 5);
     c.ease_ms = static_cast<int>(num(ini, L"camera_ease_ms", 500, 0, 5000));
+    c.match = num(ini, L"camera_match_gta", 1, 0, 1) != 0.0f;
+    c.match_ease_s = num(ini, L"camera_match_ease_s", 0.8, 0.05, 10.0);
     c.sync_gameplay = num(ini, L"camera_sync_gameplay", 1, 0, 1) != 0;
     c.sync_ms = static_cast<int>(num(ini, L"camera_sync_ms", 100, 0, 2000));
     s.vmode = static_cast<int>(num(ini, L"cam_vignette_fix", 1, 0, kVCount - 1));
@@ -885,12 +892,54 @@ void update(const SvOutput& o) {
     constexpr int kAimEaseMs = 200;
     static bool yielded = false;
     const bool yield = g_yield.load();
+    // 2026-12-10 (user: the first aim of a session snapped, later aims eased): on a session's first aim the gun task
+    // 0x152 is already running and GTA's _IS_PED_AIMING takes 2 frames and flickers 1/0/1 (later aims: 0 -> 1 in one
+    // frame; vise.log 2026-12-10 13:53 / 14:04 / 15:40 "gun state"). The hand-off ran on the aim's first tick, so the ease
+    // targeted a gameplay camera GTA then switched again. Now: CUT once GTA aims (again after a flicker), ease out on
+    // the next tick if GTA still aims; at most kAimWaitMs, then as before.
+    constexpr ULONGLONG kAimWaitMs = 250;
+    static ULONGLONG aim_t0 = 0;
+    static int aim_ticks = 0, aim_syncs = 0;
+    static ULONGLONG resync_until = 0;
     if (yield && s.render_on) {
-        if (s.have_last) sync_gameplay(s.last, "gun aim");
-        render(false, true, kAimEaseMs);
-        s.render_on = false;
-        yielded = true;
-        CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease %d ms))", kAimEaseMs);
+        const ULONGLONG t = GetTickCount64();
+        if (!aim_t0) aim_t0 = t, aim_ticks = 0, aim_syncs = 0;
+        aim_ticks = g_gta_aiming.load() ? aim_ticks + 1 : 0;
+        const bool late = t - aim_t0 >= kAimWaitMs;
+        if (aim_syncs && (aim_ticks >= 2 || late)) {
+            render(false, true, kAimEaseMs);
+            s.render_on = false;
+            yielded = true;
+            g_gta_cam_at.store(t + kAimEaseMs);
+            resync_until = t + kAimEaseMs + 500;  // re-sync window below (bounded: the right stick turns it after)
+            CLOGI("gun aim: GTA's gameplay camera (RENDER_SCRIPT_CAMS(0, ease %d ms)) after %llu ms, %d tick(s) of GTA "
+                  "aiming, %d gameplay-cam sync(s)%s",
+                  kAimEaseMs, t - aim_t0, aim_ticks, aim_syncs, late ? " (wait timed out)" : "");
+            aim_t0 = 0;
+        } else if (aim_ticks == 1 || (late && !aim_syncs)) {
+            if (s.have_last) sync_gameplay(s.last, "gun aim");
+            ++aim_syncs;
+        }
+    } else if (yield && yielded && s.have_last && GetTickCount64() < resync_until) {
+        // 2026-12-10 (user: the first aim still snapped; trace 17:49): on a session's first aim GTA's aim camera starts
+        // after our sync with its own heading (asked rel -19, got -152). Re-sync while it is off by > 10 deg; the body
+        // turn waits (g_gta_cam_at moves on) until it holds.
+        vise::NativeCall pc, hc, rc;
+        if (nat(nh::PLAYER_PED_ID, pc, "PLAYER_PED_ID")) {
+            hc.push_handle(pc.return_handle(0));
+            if (nat(nh::GET_ENTITY_HEADING, hc, "GET_ENTITY_HEADING") &&
+                nat(0xFB7667553B540AC9ull, rc, "GET_GAMEPLAY_CAM_RELATIVE_HEADING")) {
+                const float want = wrap(s.last.yaw - hc.return_f32(0)), got = rc.return_f32(0);
+                if (std::isfinite(got) && std::fabs(wrap(want - got)) > 10.0f * kDeg) {
+                    static int fixes = 0;
+                    sync_gameplay(s.last, ++fixes <= 20 ? "gun aim re-sync" : nullptr);
+                    g_gta_cam_at.store(GetTickCount64() + 100);
+                }
+            }
+        }
+    } else if (!yield) {
+        aim_t0 = 0;
+        g_gta_cam_at.store(0);
     }
     reassert();
     if (!s.on) return;
@@ -927,6 +976,31 @@ void update(const SvOutput& o) {
         p.yaw = wrap(s.from.yaw + wrap(p.yaw - s.from.yaw) * a);
         p.fov = s.from.fov + (p.fov - s.from.fov) * a;
     }
+    // 2026-12-10 (user): GTA -> Skate keeps GTA's camera direction. At the ride's first render the camera orbits the
+    // skater by (GTA camera yaw - Skate camera yaw); held while the skater stands, then eased out (camera_match_ease_s)
+    // once they move, so it settles behind the skater as Skate 3 places it.
+    if (s.cfg.match && !s.eased && !s.render_on && !yield && std::isfinite(p.yaw)) {
+        vise::NativeCall c;
+        c.push_i32(2);
+        if (nat(nh::GET_FINAL_RENDERED_CAM_ROT, c, "GET_FINAL_RENDERED_CAM_ROT")) {
+            s.match_off = wrap(c.return_vec3(0).z - p.yaw);
+            s.match_moving = false;
+            CLOGI("ride start: camera turned %.1f deg to GTA's view (eases out once the skater moves)", s.match_off / kDeg);
+        }
+    }
+    if (s.match_off != 0.0f) {
+        const float sp = std::sqrt(o.velocity.x * o.velocity.x + o.velocity.y * o.velocity.y);
+        if (sp > 1.0f) s.match_moving = true;
+        if (s.match_moving) {
+            const float k = std::clamp(dt / std::max(s.cfg.match_ease_s, 0.05f), 0.0f, 1.0f);
+            s.match_off = std::fabs(s.match_off) < 0.002f ? 0.0f : s.match_off * (1.0f - k);
+        }
+        const float cx = o.skater_position.x, cy = o.skater_position.y;
+        const float dx = p.x - cx, dy = p.y - cy, cs = std::cos(s.match_off), sn = std::sin(s.match_off);
+        p.x = cx + dx * cs - dy * sn;  // orbit about the skater (CCW, like GTA headings)
+        p.y = cy + dx * sn + dy * cs;
+        p.yaw = wrap(p.yaw + s.match_off);
+    }
     if (!(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) && std::isfinite(p.pitch) &&
           std::isfinite(p.yaw) && std::isfinite(p.fov)))
         return;
@@ -946,6 +1020,7 @@ void update(const SvOutput& o) {
         start_render();  // 2026-12-09 transition: render once the camera has its first pose
     }
     s.last = p;
+    g_view_yaw.store(p.yaw), g_view_pitch.store(p.pitch), g_view_ok.store(true);
     s.have_last = true;
     ++s.frames;
     if (!yield && s.cfg.sync_gameplay && now >= s.next_sync) {  // 2026-12-09 gameplay-cam sync (not while aiming)
@@ -1010,6 +1085,7 @@ void off(const char* why) {
     const bool was_rendering = s.render_on;
     s.render_on = false;
     s.eased = false;
+    s.match_off = 0.0f;
     s.next_try = 0;
     if (s.create_fails) {
         CLOGW("off (%s): no script camera was ever created this ride (%u CREATE_CAMERA tries returned -1)", why,

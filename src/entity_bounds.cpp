@@ -14,6 +14,7 @@
 // before the first body is sent; world_dynamic sends model 0 (box) for a model whose file was not in place.
 
 #include "entity_bounds.hpp"
+#include "mover_core.hpp"  // 2026-12-10 (user): mover / fixed tiers by model name
 
 #include <algorithm>
 #include <cmath>
@@ -64,6 +65,8 @@ struct State {
     std::unordered_set<uint64_t> dims_logged;
     std::unordered_set<uint64_t> marked;                 // 2026-12-09 dynobj: marked.tsv
     std::unordered_map<uint64_t, std::string> names;     // 2026-12-09 dynobj: names.tsv (generator)
+    std::vector<std::string> mover_pats, fixed_pats;     // 2026-12-10 (user): dyn_mover_patterns / dyn_fixed_patterns
+    std::unordered_map<uint64_t, unsigned char> tiers;   // 2026-12-10 (user): tier per model key (cached)
     int loads_left = 0;
     uint32_t copied = 0, copy_failed = 0, collisions = 0, loads = 0, load_us_max = 0;
     uint32_t scans = 0, scan_failed = 0, scan_seen = 0;
@@ -336,6 +339,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.rail_width = std::clamp(static_cast<float>(ini_num(ini, "bnd_rail_width", 0.05)), 0.01f, 0.5f);
     c.view = ini_num(ini, "bnd_view", 1) != 0;
     c.view_max_lines = std::clamp(static_cast<int>(ini_num(ini, "bnd_view_max_lines", 8000)), 0, 50000);
+    c.mismatch_m = std::clamp(static_cast<float>(ini_num(ini, "bnd_mismatch_m", 0.3)), 0.0f, 100.0f);
 
     const size_t slash = ini.find_last_of(L"\\/");
     const std::wstring plugins = slash == std::wstring::npos ? L"." : ini.substr(0, slash);
@@ -369,6 +373,14 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
         BLOGI("config dynobj: %zu models marked as solid (marked.tsv), %zu model names (names.tsv)", s.marked.size(),
               s.names.size());
     }
+    // 2026-12-10 (user): bridges and their barriers move by themselves: tracked live, never knocked; fences / posts
+    // never move: read once. Matched against the model name (index.tsv / names.tsv), case-insensitive substrings.
+    const std::string mp = ini_str(ini, "dyn_mover_patterns", "prefab_am_bridge_,_bascule,barrier_bridge,drawbridge");
+    const std::string fp = ini_str(ini, "dyn_fixed_patterns", "fence,post,bollard,railing,wall_");
+    s.mover_pats = mover::parse_patterns(mp);
+    s.fixed_pats = mover::parse_patterns(fp);
+    BLOGI("config movers: mover models '%s' (re-read live, never knocked), fixed models '%s' (read once, never knocked)",
+          mp.c_str(), fp.c_str());
     if (!c.on) {
         BLOGI("config: OFF (ini bnd_on=0): cars / props stay boxes");
         return;
@@ -412,7 +424,7 @@ bool listed(uint64_t key, uint8_t* cls) {
 Status status(uint64_t key) {
     State& s = S();
     if (!s.cfg.on) return kNone;
-    if (auto it = s.models.find(key); it != s.models.end()) return it->second.copied ? kReady : kNone;
+    if (auto it = s.models.find(key); it != s.models.end()) return it->second.copied && !it->second.rejected ? kReady : kNone;
     auto e = s.index.find(key);
     if (e == s.index.end() || s.failed.count(key)) return kNone;
     if (s.loads_left <= 0) return kPending;
@@ -429,7 +441,7 @@ Status status(uint64_t key) {
 const Model* model(uint64_t key) {
     State& s = S();
     auto it = s.models.find(key);
-    return it != s.models.end() && it->second.copied ? &it->second : nullptr;
+    return it != s.models.end() && it->second.copied && !it->second.rejected ? &it->second : nullptr;
 }
 
 void note_missing(uint64_t key, uint32_t kind, const float lo[3], const float hi[3]) {
@@ -447,10 +459,12 @@ void note_missing(uint64_t key, uint32_t kind, const float lo[3], const float hi
           static_cast<unsigned long long>(key), kind == 0 ? "vehicle" : "object");
 }
 
-void note_dims(uint64_t key, const float lo[3], const float hi[3]) {
+bool note_dims(uint64_t key, const float lo[3], const float hi[3]) {
     State& s = S();
-    const Model* m = model(key);
-    if (!m || !s.dims_logged.insert(key).second) return;
+    auto it = s.models.find(key);
+    if (it == s.models.end()) return false;
+    Model* m = &it->second;
+    if (!s.dims_logged.insert(key).second) return !m->rejected;
     float dl = 0, dh = 0;
     for (int k = 0; k < 3; ++k) dl = std::max(dl, std::fabs(m->lo[k] - lo[k])), dh = std::max(dh, std::fabs(m->hi[k] - hi[k]));
     BLOGI("model %016llX %s: template bbox vs GET_MODEL_DIMENSIONS: min (%.2f %.2f %.2f) vs (%.2f %.2f %.2f), max (%.2f %.2f "
@@ -458,6 +472,19 @@ void note_dims(uint64_t key, const float lo[3], const float hi[3]) {
           static_cast<unsigned long long>(key), m->name.c_str(), m->lo[0], m->lo[1], m->lo[2], lo[0], lo[1], lo[2], m->hi[0],
           m->hi[1], m->hi[2], hi[0], hi[1], hi[2], dl, dh,
           dl < 0.3f && dh < 0.3f ? "same model space" : "DIFFERENT (check the template's origin)");
+    // 2026-12-10: the dims are the drawable's bbox, which holds the collision; only a template sticking OUT of it is
+    // wrong (type-13 shapes read as cylinders: 49 of the 63 DIFFERENT). Smaller is normal (buried posts, foliage, roll
+    // bars without collision: the other 14).
+    float out = 0;
+    for (int k = 0; k < 3; ++k) out = std::max({out, lo[k] - m->lo[k], m->hi[k] - hi[k]});
+    const float lim = s.cfg.mismatch_m;
+    if (lim > 0 && out > lim) {
+        m->rejected = true;
+        BLOGW("model %016llX %s: template rejected: it sticks out of the GET_MODEL_DIMENSIONS box by %.2f m (> "
+              "bnd_mismatch_m %.2f): the game's dimension box is used instead (no exact shape, no template rails)",
+              static_cast<unsigned long long>(key), m->name.c_str(), out, lim);
+    }
+    return !m->rejected;
 }
 
 bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out) {
@@ -537,7 +564,9 @@ bool body_model(uint64_t key) {
     if (s.marked.count(key)) return true;
     uint8_t cls = kObject;
     if (!listed(key, &cls)) return false;
-    return cls == kProp || (cls == kObject && s.cfg.objects_all);
+    // 2026-12-10 (user): movers with a template always (any class); the bridge prefabs' _hd / _lod drawables have no
+    // bound, so no template: they stay out (only the _slod fragment collides)
+    return tier(key) == mover::kMover || cls == kProp || (cls == kObject && s.cfg.objects_all);
 }
 
 bool marked(uint64_t key) { return S().marked.count(key) != 0; }
@@ -578,6 +607,13 @@ const char* name_of(uint64_t key) {
     return "";
 }
 
+unsigned char tier(uint64_t key) {
+    State& s = S();
+    auto [it, fresh] = s.tiers.try_emplace(key, mover::kProp);
+    if (fresh) it->second = mover::classify(name_of(key), s.mover_pats, s.fixed_pats);
+    return it->second;
+}
+
 bool index_bbox(uint64_t key, float lo[3], float hi[3]) {
     const State& s = S();
     auto it = s.index.find(key);
@@ -594,4 +630,27 @@ void log_stats(const char* why) {
           s.wanted.size(), s.marked.size(), s.scans, s.scan_failed, s.scan_seen);
 }
 
+}  // namespace ebounds
+
+namespace ebounds {
+bool note(uint64_t key, const char* name, const char* verdict, const float at[3], const char* shape) {
+    State& s = S();
+    CreateDirectoryW(s.dir.c_str(), nullptr);
+    const std::wstring path = s.dir + L"\\review_notes.tsv";
+    const bool fresh = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
+    std::ofstream f(path, std::ios::app);
+    if (!f) return false;
+    if (fresh)
+        f << "# vise-skate: object review verdicts (pad card > Debug > Mark aimed object: A solid + right shape, X solid + "
+             "wrong shape, B not solid)\n# key64\tname\tverdict\tat x y z\tcollision shown then\twhen\n";
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char line[400];
+    std::snprintf(line, sizeof(line), "%016llX\t%s\t%s\t%.2f %.2f %.2f\t%s\t%04u-%02u-%02u %02u:%02u:%02u\n",
+                  static_cast<unsigned long long>(key), name && name[0] ? name : "?", verdict, at[0], at[1], at[2],
+                  shape ? shape : "", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    f << line;
+    f.flush();
+    return true;
+}
 }  // namespace ebounds

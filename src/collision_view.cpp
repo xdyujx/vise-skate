@@ -205,9 +205,9 @@ void init(const vise_host_api_v1*, const std::wstring& ini_path) {
     const wchar_t* keys[kLayerCount] = {L"debug_view_baked",  L"debug_view_auto", L"debug_view_rails",
                                         L"debug_view_clearance", L"debug_view_dynamic", nullptr,
                                         L"debug_view_static", L"debug_view_dynamic_objects",  // 2026-12-09 debuglegend
-                                        nullptr, nullptr};  // skater / board: Debug rows only (off at start)
+                                        nullptr, nullptr, nullptr};  // skater / board / GTA ped: Debug rows only
     for (int i = 0; i < kLayerCount; ++i)
-        if (keys[i]) g.on[i].store(ini_num(ini_path, keys[i], 1.0) != 0.0);
+        if (keys[i]) g.on[i].store(ini_num(ini_path, keys[i], 0.0) != 0.0);  // 2026-12-10 (user): all off at start
     // 2026-12-09 debuglegend
     c.max_static = static_cast<int>(std::clamp(ini_num(ini_path, L"debug_view_max_static", 4000.0), 100.0, 50000.0));
     c.legend = ini_num(ini_path, L"debug_view_legend_colours", 1.0) != 0.0;
@@ -223,6 +223,7 @@ uint8_t legend_colour(int layer) {
         case kDyn: return kColDyn;
         case kSkater: return kColSkater;  // 2026-12-09 (user)
         case kBoard: return kColBoard;
+        case kGtaPed: return 12;  // 2026-12-10 (user): azure, apart from the skater's white
         case kClear: return 16;  // dim purple (no Debug row)
         default: return 0xFF;
     }
@@ -246,6 +247,7 @@ const char* layer_label(int layer) {
         case kDynObj: return "View: dynamic objects";    // 2026-12-09 debuglegend
         case kSkater: return "View: skater collision";   // 2026-12-09 (user)
         case kBoard: return "View: board collision";
+        case kGtaPed: return "View: GTA ped collision";
         default: return "View: tools";
     }
 }

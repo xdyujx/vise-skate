@@ -1,4 +1,6 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: prop_shapes module and the sv_note_prop_entity export (prop / mover shapes from memory).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
 #![allow(non_snake_case)]
@@ -24,6 +26,8 @@ mod crash;
 mod boost_tests;
 pub mod world;
 pub mod live;
+pub mod static_bounds;
+pub mod prop_shapes;
 pub mod materials;
 pub mod surfaces;
 pub mod ground;
@@ -1309,15 +1313,14 @@ pub unsafe extern "C" fn sv_set_host_world(
 
 fn host_world(src: &[SvHostTri], center: SvVec3, generation: u32) -> world::HostWorld {
     let arr = |v: SvVec3| [v.x, v.y, v.z];
-    world::HostWorld {
-        center: Vec3::new(center.x, center.y, center.z),
-        generation,
-        tris: src
-            .iter()
-            .map(|t| svwc::Tri { v: [arr(t.a), arr(t.b), arr(t.c)], material: (t.material & 0xFF) as u8 })
-            .filter(|t| t.v.iter().flatten().all(|f| f.is_finite()))
-            .collect(),
-    }
+    let (tris, tile): (Vec<svwc::Tri>, Vec<bool>) = src
+        .iter()
+        .map(|t| (svwc::Tri { v: [arr(t.a), arr(t.b), arr(t.c)], material: (t.material & 0xFF) as u8 }, t.material & 0x8000_0000 != 0))
+        .filter(|(t, _)| t.v.iter().flatten().all(|f| f.is_finite()))
+        .unzip();
+    // material bit 31: a world-cache tile triangle (the plugin sets it only with live_static_bounds=on)
+    let tile = if tile.iter().any(|&b| b) { tile } else { Vec::new() };
+    world::HostWorld { center: Vec3::new(center.x, center.y, center.z), generation, tris, tile }
 }
 
 /// GTA handle of the vehicle being skitched, 0 when none (ABI 8 optional
@@ -1824,6 +1827,37 @@ pub unsafe extern "C" fn sv_set_dynamic_bodies(rt: *mut c_void, bodies: *const S
         }
         if rt.jobs.send(Job::DynamicBodies(accepted)).is_err() { return 0; }
         count
+    })
+}
+
+/// 2026-12-11 live prop shapes (optional export): the CObject entity of a prop / mover whose model (`model_hash`,
+/// low 32 bits of the key) has a body, at its native position. Reads the model's bound from memory once (game thread,
+/// this call). Returns 0 off (stop calling), 1 retry with another object of the model, 2 settled (no memory shape
+/// used), 0x80000000 | triangles: on mode uses the memory shape (send the body with its model key).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_note_prop_entity(rt: *mut c_void, model_hash: u32, entity: u64, x: f32, y: f32, z: f32) -> u32 {
+    guard(prop_shapes::OFF, || {
+        if unsafe { runtime(rt) }.is_none() {
+            return prop_shapes::OFF;
+        }
+        prop_shapes::note(model_hash, entity, [x, y, z])
+    })
+}
+
+/// 2026-12-11 (optional export): one object of a model whose memory shape is in use. Returns 0 (send the model key)
+/// or a key of the object's own shape (a fragment with pieces broken off); `parts` (may be null) gets broken |
+/// model's children << 16 | 0x80000000 when the object has its own bound (`prop_shapes::instance`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_note_prop_instance(rt: *mut c_void, model_hash: u32, entity: u64, x: f32, y: f32, z: f32, parts: *mut u32) -> u32 {
+    guard(0, || {
+        if unsafe { runtime(rt) }.is_none() {
+            return 0;
+        }
+        let (key, p) = prop_shapes::instance(model_hash, entity, [x, y, z]);
+        if !parts.is_null() {
+            unsafe { *parts = p };
+        }
+        key
     })
 }
 

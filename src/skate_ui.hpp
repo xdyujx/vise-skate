@@ -61,7 +61,8 @@ void menu_close(const char* why);
 
 // ---- skate park teleport (tick) ----
 // Starts the teleport of `ped` (not skating, not held). `origin_guess` = ped origin above ground if it can't be measured.
-void park_begin(const vise::NativeHandle& ped, float origin_guess);
+// 2026-12-10: to = x, y, z (null = park_pos / park_heading)
+void park_begin(const vise::NativeHandle& ped, float origin_guess, const float* to = nullptr, float heading_deg = 0);
 // True once, on the tick the ped was placed on the ground (then start the host-world resample).
 bool park_tick();
 bool park_busy();

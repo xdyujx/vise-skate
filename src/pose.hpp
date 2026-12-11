@@ -48,6 +48,10 @@ void set_enabled(bool on);  // menu toggle (atomic only)
 // 2026-12-10 gun aim (any thread, atomic only): on = the bones below SKEL_Spine3 (arms, neck, head) keep GTA's local
 // pose on top of Skate's hips and spine (kPoseFollow) instead of Skate's.
 void set_upper_gta(bool on);
+void set_spine_full(int d);  // 2026-12-10: SKEL_Spine<d> fully GTA's from this d while aiming (lower ones blend)
+void set_one_arm(bool on);   // 2026-12-10: while aiming, the left arm stays Skate's (one-arm aim behind the board)
+bool body_heading(float& rad);  // 2026-12-10: Skate's pelvis facing as a GTA heading (radians), false if stale (> 500 ms)
+void set_aim_look(bool on, float yaw_rel, float pitch);  // 2026-12-10: neck / head look (radians, rel. to the ped)
 bool enabled();
 void request_test();        // menu action (atomic only)
 void request_report();      // 0.7.1 menu action (atomic only)
@@ -94,6 +98,7 @@ bool publish();
 struct Perf {
     uint64_t ticks = 0, skate_ticks = 0, resolves = 0, cached = 0, entries = 0;
     double tick_us = 0, tick_max_us = 0, getpose_us = 0, resolve_us = 0;  // sums (max: max)
+    double read_us = 0, pass_us = 0, pub_us = 0;  // the rest: entity + root reads, pass 1 + 2, coverage/publish
     uint32_t bones = 0;
 };
 void perf(Perf& out);

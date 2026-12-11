@@ -32,8 +32,10 @@ namespace aimmark {
 // Plugin entry (no natives): ini dyn_aim* keys.
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 
-// Any thread: the next tick marks the aimed object as solid.
-void request_mark();
+// Any thread: the next tick marks the aimed object. 2026-12-10 (user) verdict: kSolidOk (A: solid, right shape),
+// kSolidBadShape (X: solid, wrong shape), kNotSolid (B: should not collide). Notes: cache\bounds\review_notes.tsv.
+enum Verdict : int { kSolidOk = 0, kSolidBadShape = 1, kNotSolid = 2 };
+void request_mark(int verdict = kSolidOk);
 
 // Tick (script thread). `review_open`: the LB card is up on its Review page.
 void tick(const vise::NativeHandle& ped, bool review_open);
@@ -47,6 +49,8 @@ bool centre_hit(const vise::NativeHandle& ped, vise::Vec3& at);
 // the label next to it).
 void view_lines(const std::function<void(const float a[3], const float b[3], uint8_t col)>& add);
 void view_screen(std::vector<hud_overlay::ViewSeg>& segs);
+// 2026-12-10 (user): text in screen units (y up, x right, +-1 = the vertical half-height), stroke font
+void screen_text(std::vector<hud_overlay::ViewSeg>& segs, float x, float y, float h, const char* s, uint8_t col);
 
 // The Review card's info rows (name, status); returns the count (<= max).
 int card_rows(char rows[][48], int max);

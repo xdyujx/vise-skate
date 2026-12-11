@@ -1,3 +1,4 @@
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-10: SK8V overlay patch 0054 (wipeout reasons for the host bail log). Apache-2.0, see runtime/NOTICE.
 //! CalcSuggestedState82D8ADE8 gets actual contacts, line distances and pose.
 use super::*;
 use skate_core::player::selector::{
@@ -51,6 +52,14 @@ pub(super) fn advance(
         //82DB5FF4 restores the actual counter also used by ground-history.
         skater.player_input.player.ground_history_frames_1304 = 100;
         super::transition::set(physics, skater, requested)?;
+    }
+    //SkateV 0054: keep what asked for this wipeout before the clear (host bail log).
+    if skater.wipeout.requests_wipeout(&skater.player_input.processed) {
+        let s = &skater.wipeout.state;
+        skater.skatev_last_wipeout = (0..s.reasons.len())
+            .filter(|&i| s.reasons[i])
+            .map(|i| (i as u8, s.values[i]))
+            .collect();
     }
     //SystemLogic82DB6000 clears the per-frame Wipeout request accumulator.
     skater.wipeout.state.clear_after_selection();
