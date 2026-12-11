@@ -1410,6 +1410,25 @@ std::atomic<bool> g_view_on{false};  // "Show Skate collision" (0.8.5: the trian
 std::atomic<bool> g_gun_free{false};  // 2026-12-10 experiment: this aim leaves GTA's actions enabled (gun::set_aim)
 bool g_aim_only = false;  // 2026-12-09 dynobj: the view is up only for the Review page aim cursor (no triangles)
 
+// 2026-12-10 (user) wipeout modes: the runtime (Skate engine patch 0055) drops wipeout request reasons whose bit is
+// set in SKATEV_WIPEOUT_IGNORE (hex, read live). forgiving = the ini list (landing / balance reasons by default),
+// off = all 34 reasons (a fall the engine itself flags, 2480 bit 3, still happens).
+std::atomic<int> g_wipeouts{0};  // 0 normal, 1 forgiving, 2 off
+uint64_t g_wipe_forgiving = 0;
+constexpr const char* kWipeNames[3] = {"normal", "forgiving", "off"};
+void wipeouts_apply() {
+    const int m = g_wipeouts.load();
+    const uint64_t mask = m == 2 ? (1ull << 34) - 1 : m == 1 ? g_wipe_forgiving : 0;
+    wchar_t hex[24];
+    std::swprintf(hex, 24, L"%llx", static_cast<unsigned long long>(mask));
+    SetEnvironmentVariableW(L"SKATEV_WIPEOUT_IGNORE", mask ? hex : nullptr);
+    LOGI("wipeouts: %s (SKATEV_WIPEOUT_IGNORE=%ls)", kWipeNames[m], mask ? hex : L"unset");
+}
+void VISE_CALL on_wipeouts_next(void*) {
+    g_wipeouts.store((g_wipeouts.load() + 1) % 3);
+    wipeouts_apply();
+}
+
 uint64_t hash_tris(const std::vector<SvHostTri>& v) {
     uint64_t h = 1469598103934665603ull ^ v.size();
     const uint64_t* w = reinterpret_cast<const uint64_t*>(v.data());
@@ -4681,6 +4700,15 @@ void try_attach_menu() {
     tog(kPageId, "Hit reactions: peds + cars (on/off)", "Peds you hit go into GTA ragdoll and are pushed along your "
         "velocity; cars get the push Skate's contact gave them (ini react_peds / react_cars, react_*). Log: [skate] react:.",
         react::configured(), &react::menu_toggle);
+    // 2026-12-10 (user): wipeout mode cycle; takes effect at once (the runtime reads it live)
+    if (menu_handle_t wh = 0; p.item_count < static_cast<int>(std::size(p.items)) &&
+                              ext->register_action(kPageId, "Wipeouts: next mode (normal / forgiving / off)",
+                                                   "Cycles how easily you fall: normal = Skate 3; forgiving = no falls "
+                                                   "from landing angle / hard landings / board twist / balance (ini "
+                                                   "wipeouts_forgiving); off = no falls from any reason. Start: ini "
+                                                   "wipeouts. Log: [skate] wipeouts:.",
+                                                   &on_wipeouts_next, nullptr, &wh) == VISE_OK)
+        keep(wh);
     // 2026-12-09: the GTA ragdoll handoff row is removed from the menu (user: Skate's own bails now that collisions
     // are exact); ini bail_handoff=1 still turns the code path on.
     if (bail::on()) tog(kPageId, "Bail: GTA ragdoll handoff (on/off)", "On a Skate bail (Wipeout) caused by a VEHICLE impact the player "
@@ -5461,6 +5489,20 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         wcache::init(host, p->ini_path, skate_dir());  // 2026-12-09 worldcache: logs its config, starts its reader
         g_push_min_ms = static_cast<int>(GetPrivateProfileIntW(L"skate", L"push_min_ms", 3000, p->ini_path.c_str()));
         g_push_min_ms = std::clamp(g_push_min_ms, 0, 5000);
+        {  // 2026-12-10 wipeout modes (ini wipeouts, wipeouts_forgiving)
+            wchar_t buf[256];
+            GetPrivateProfileStringW(L"skate", L"wipeouts_forgiving", L"3,5,6,8,11,19", buf, 256, p->ini_path.c_str());
+            for (wchar_t* s = buf; *s;) {
+                wchar_t* end = nullptr;
+                const long i = std::wcstol(s, &end, 10);
+                if (end == s) break;
+                if (i >= 0 && i < 34) g_wipe_forgiving |= 1ull << i;
+                s = *end ? end + 1 : end;
+            }
+            GetPrivateProfileStringW(L"skate", L"wipeouts", L"normal", buf, 256, p->ini_path.c_str());
+            g_wipeouts.store(_wcsicmp(buf, L"forgiving") == 0 ? 1 : _wcsicmp(buf, L"off") == 0 ? 2 : 0);
+            wipeouts_apply();
+        }
         cview::init(host, p->ini_path);                       // 0.8.5 (PORT.md section 27)
         bake_clean::init(host, p->ini_path, skate_dir());     // 0.8.5: logs its config
         ramps::init(host, p->ini_path, skate_dir());          // 2026-12-09 ramps: logs its config, reads ramps.json
