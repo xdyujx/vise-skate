@@ -328,6 +328,10 @@ struct Config {
     int watch_ms = 2000;
 };
 
+// 2026-12-11: live_static_bounds=on: world-cache tile triangles (push kind 21) go out with material bit 31 so the
+// runtime can leave them out where GTA's own loaded collision has floor (static_bounds.rs merge)
+bool g_live_bounds_on = false;
+
 Config load_config(const std::wstring& path, const std::wstring& bin, bool& found) {
     found = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
     Config c;
@@ -340,8 +344,10 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
     c.presentation_flags = static_cast<uint32_t>(ini_num(path, "presentation_flags", 1));
     // 2026-12-11: the runtime's GTA VI StaticBounds reader (static_bounds.rs) reads its mode from the environment;
     // off (default) leaves the variable unset, as before
-    if (const std::string lsb = ini_str(path, "live_static_bounds", "off"); lsb == "shadow" || lsb == "on")
+    if (const std::string lsb = ini_str(path, "live_static_bounds", "off"); lsb == "shadow" || lsb == "on") {
         SetEnvironmentVariableW(L"SKATEV_LIVE_STATIC_BOUNDS", lsb == "on" ? L"on" : L"shadow");
+        g_live_bounds_on = lsb == "on";
+    }
     {
         const char* keys[4] = {"gesture_up", "gesture_down", "gesture_left", "gesture_right"};
         for (int i = 0; i < 4; ++i)
@@ -1631,6 +1637,9 @@ void push_finish(const PushCtx& c, uint32_t clear_hits) {
         }
     }
     rails::audit_push(all, kinds);  // 0.8.1: emitted rails vs the runtime's lip / burial rules (+ dump on request)
+    if (g_live_bounds_on && kinds.size() == all.size())  // 2026-12-11: tiles the runtime may replace (see above)
+        for (size_t i = 0; i < all.size(); ++i)
+            if (kinds[i] == 21) all[i].material |= 0x80000000u;
     // 0.8.0: same set as the last push -> nothing to send (urgent pushes always go: the fall guard counts them)
     const uint64_t h = hash_tris(all);
     g_push.compose_us += static_cast<double>(perf::now() - tc0) * 1e6 / static_cast<double>(g->qpc_freq.QuadPart);

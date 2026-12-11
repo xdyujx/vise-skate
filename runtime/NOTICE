@@ -22,6 +22,9 @@ Modified by xdyujx for GTA VI (vise-skate), 2026-12-09:
   - 2026-12-11: GTA VI StaticBounds store reader + shadow comparison (SKATEV_LIVE_STATIC_BOUNDS): skatev-runtime/src/
     static_bounds.rs (new), lib.rs (module), live.rs (read_mem shared), worker.rs (host worlds handed to the shadow
     thread).
+  - 2026-12-11: live_static_bounds=on (live StaticBounds pieces merged over the host's world-cache tiles, rebuilds on
+    store / host-set changes): skatev-runtime/src/static_bounds.rs, world.rs (around_on, HostWorld::tile), lib.rs
+    (material bit 31 = tile), worker.rs (rebuild requests, host-push gating).
   - vendoring: skate/ holds the Skate engine already patched (the mashup's skate/ at ab43b8a + patches/skate
     0001-0053, as SK8V's tools/prepare-skate-overlay.ps1 materialises it into build/overlay/skate; the patches are
     kept in patches/skate for reference and are NOT to be applied again); Cargo.toml is SK8V's rust/Cargo.toml without

@@ -713,6 +713,9 @@ fn run(
         .ok();
     // GTA VI StaticBounds store read beside the host world (SKATEV_LIVE_STATIC_BOUNDS=shadow; off: not started)
     let live_bounds_shadow = crate::static_bounds::Shadow::start(log.clone());
+    // ... and merged into the areas (SKATEV_LIVE_STATIC_BOUNDS=on; None otherwise: plain host builds as before)
+    let live_bounds_on = crate::static_bounds::On::start(log.clone());
+    static_world.lock().unwrap().set_on(live_bounds_on.clone());
     let mut checking = false;
     let mut live_checked = std::time::Instant::now();
     let mut live_rebuilt = std::time::Instant::now();
@@ -1082,6 +1085,9 @@ fn run(
                     if let Some(s) = &live_bounds_shadow {
                         s.offer(&host);
                     }
+                    if let Some(o) = &live_bounds_on {
+                        o.offer(&host);
+                    }
                     pending_host = Some(host)
                 }
                 Job::SkitchStandoff(metres) => {
@@ -1404,7 +1410,9 @@ fn run(
                         None => "host world withdrawn".to_string(),
                     });
                     w.set_host(host);
-                    if live_level.is_none() {
+                    // live_static_bounds=on with a merged area installed: the live-bounds thread decides whether this
+                    // set changes anything the area uses (static_bounds::host_sig), not every push
+                    if live_level.is_none() && !live_bounds_on.as_ref().is_some_and(|o| o.gates_host()) {
                         // A new sample rebuilds where the player is; failures
                         // before it (no source) may now succeed.
                         rebuild_area = true;
@@ -1446,6 +1454,18 @@ fn run(
         {
             live_checked = std::time::Instant::now();
             checking = jobs.send((level, [t.x, t.y], Arc::clone(&installed_bounds))).is_ok();
+        }
+        // live_static_bounds=on: the live-bounds thread follows the skater and asks for rebuilds (store settled,
+        // pieces near the skater changed, or a host set that changes the merged area)
+        if let Some(o) = &live_bounds_on {
+            if let Some(t) = target {
+                o.set_target([t.x, t.y]);
+            }
+            if o.take_rebuild() {
+                rebuild_area = true;
+                prepare_failed_at = None;
+                stream_failed_at = None;
+            }
         }
         // Requests go out before the preloaded session exists, too.
         // Collision GTA streamed in or out rebuilds the working set where the

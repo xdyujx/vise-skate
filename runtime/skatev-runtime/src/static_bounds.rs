@@ -202,6 +202,8 @@ pub struct Stats {
     pub bad_index: usize,
     pub unknown_type: usize,
     pub bad_vtable: usize,
+    /// The innermost bound a failed decode stopped at (type, vtable, depth).
+    pub fail: String,
 }
 
 /// Image base for vtable checks (None: a file, vtables are 0).
@@ -217,8 +219,29 @@ impl Vt {
     }
 }
 
-/// The generator's walk: world triangles of the kept children of the bound at `o`.
+/// `walk_in`, noting where a failed decode stopped (the innermost bound) in `st.fail`.
 fn walk(m: &impl Mem, vt: Vt, o: u64, mat: &Mat, flags: (u64, u64), depth: u8, out: &mut Vec<[V3; 3]>, st: &mut Stats) -> R<()> {
+    let r = walk_in(m, vt, o, mat, flags, depth, out, st);
+    if r.is_err() && st.fail.is_empty() {
+        let mut h = [0u8; 0x128];
+        st.fail = if m.read(o, &mut h) || m.read(o, &mut h[..0x18]) {
+            let v = u64_at(&h, 0);
+            let vts = vt.0.map_or(format!("{v:#x}"), |i| format!("rva {:#x}", v.wrapping_sub(i)));
+            let size = match h[0x10] {
+                T_COMPOSITE => format!("{} children", u16_at(&h, 0x9A)),
+                T_BVH | T_GEOM => format!("{} verts, {} polys", u32_at(&h, 0xD0), u32_at(&h, 0xD4)),
+                _ => String::new(),
+            };
+            format!("bound type {} vtable {vts} at depth {depth} {size}", h[0x10])
+        } else {
+            format!("bound {o:#x} unreadable at depth {depth}")
+        };
+    }
+    r
+}
+
+/// The generator's walk: world triangles of the kept children of the bound at `o`.
+fn walk_in(m: &impl Mem, vt: Vt, o: u64, mat: &Mat, flags: (u64, u64), depth: u8, out: &mut Vec<[V3; 3]>, st: &mut Stats) -> R<()> {
     let mut h = rd(m, o, 0x60)?;
     let t = h[0x10];
     match t {
@@ -397,8 +420,35 @@ pub struct Walk {
     pub stale: usize,
     pub stats: Stats,
     pub tris: Vec<Tri3>,
-    /// (slot, root) of the composites read, for a later changed-near check.
-    pub ids: Vec<(u32, u64)>,
+    /// The composites decoded (for the changed-near check).
+    pub pieces: Vec<Piece>,
+    /// XY boxes (min x, min y, max x, max y) of composites in reach that failed or went stale: tiles stay there.
+    pub fail_boxes: Vec<[f32; 4]>,
+    /// Where the first few failed decodes stopped.
+    pub fails: Vec<String>,
+}
+
+/// A composite in the store: slot, root and its XY box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    pub slot: u32,
+    pub root: u64,
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+}
+
+impl Piece {
+    fn reaches(&self, c: [f32; 2], half: f32) -> bool {
+        self.hi[0] >= c[0] - half && self.lo[0] <= c[0] + half && self.hi[1] >= c[1] - half && self.lo[1] <= c[1] + half
+    }
+}
+
+/// The store changed near `c` since an area was built from `built`: a piece reaching `c +- half` now that the build
+/// did not read, or one the build read there that is gone (unloaded, or its slot holds a new root). `now` = `near`.
+pub fn changed_near(built: &[Piece], now: &[Piece], c: [f32; 2], half: f32) -> bool {
+    let id = |p: &Piece| (p.slot, p.root);
+    now.iter().filter(|p| p.reaches(c, half)).any(|p| !built.iter().any(|b| id(b) == id(p)))
+        || built.iter().filter(|b| b.reaches(c, half)).any(|b| !now.iter().any(|p| id(p) == id(b)))
 }
 
 impl Store {
@@ -427,12 +477,12 @@ impl Store {
         Ok((arr, n as usize))
     }
 
-    /// Composites whose bbox reaches the square `centre +- half`, decoded (kept children, world triangles).
-    pub fn walk(&self, centre: [f32; 2], half: f32) -> Result<Walk, String> {
+    /// Composites whose bbox reaches the square `centre +- half` (headers only), with the walk's slot counts.
+    fn scan(&self, centre: [f32; 2], half: f32, w: &mut Walk) -> Result<(u64, Vec<Piece>), String> {
         let (arr, n) = self.header()?;
         let slots = rd(&Live, arr, 8 * n).map_err(|_| "slot array unreadable")?;
-        let mut w = Walk { slots: n, ..Default::default() };
-        let (x0, x1, y0, y1) = ((centre[0] - half) as f64, (centre[0] + half) as f64, (centre[1] - half) as f64, (centre[1] + half) as f64);
+        w.slots = n;
+        let mut out = Vec::new();
         for i in 0..n {
             let p = u64_at(&slots, 8 * i) & !0xF;
             if p == 0 {
@@ -449,24 +499,56 @@ impl Store {
             }
             w.composites += 1;
             let (mx, mn) = (vec3_at(&h, 0x20), vec3_at(&h, 0x30));
-            if mx[0] < x0 || mn[0] > x1 || mx[1] < y0 || mn[1] > y1 {
-                continue;
+            let piece = Piece { slot: i as u32, root: p, lo: [mn[0] as f32, mn[1] as f32], hi: [mx[0] as f32, mx[1] as f32] };
+            if piece.reaches(centre, half) {
+                out.push(piece);
             }
+        }
+        Ok((arr, out))
+    }
+
+    /// The composites reaching `centre +- half` now (no decode).
+    pub fn near(&self, centre: [f32; 2], half: f32) -> Result<Vec<Piece>, String> {
+        self.scan(centre, half, &mut Walk::default()).map(|(_, p)| p)
+    }
+
+    /// Composites whose bbox reaches the square `centre +- half`, decoded (kept children, world triangles).
+    pub fn walk(&self, centre: [f32; 2], half: f32) -> Result<Walk, String> {
+        let mut w = Walk::default();
+        let (arr, reach) = self.scan(centre, half, &mut w)?;
+        for piece in reach {
+            let (i, p) = (piece.slot as u64, piece.root);
             w.in_reach += 1;
+            let failed_box = [piece.lo[0], piece.lo[1], piece.hi[0], piece.hi[1]];
             let mut st = Stats::default();
             let Ok(tris) = decode_root(&Live, Some(self.image), p, &mut st) else {
                 w.failed += 1;
+                w.fail_boxes.push(failed_box);
+                if w.fails.len() < 4 {
+                    w.fails.push(format!("slot {i} root {p:#x}: {}", st.fail));
+                }
                 continue;
             };
             // freed or reused while read: the slot or the root changed
-            let again = rd(&Live, arr + 8 * i as u64, 8).ok().map(|b| u64_at(&b, 0) & !0xF);
+            let again = rd(&Live, arr + 8 * i, 8).ok().map(|b| u64_at(&b, 0) & !0xF);
             let root_vt = rd(&Live, p, 8).ok().map(|b| u64_at(&b, 0));
             if again != Some(p) || root_vt != Some(self.image + VT_BOUND[5].1) {
                 w.stale += 1;
+                w.fail_boxes.push(failed_box);
                 continue;
             }
             w.decoded += 1;
-            w.ids.push((i as u32, p));
+            w.pieces.push(piece);
+            // only what reaches the square: a city piece spans far beyond it (a 128 m area read 1M triangles unclipped)
+            let (x0, x1, y0, y1) = (centre[0] - half, centre[0] + half, centre[1] - half, centre[1] + half);
+            let tris: Vec<[V3; 3]> = tris
+                .into_iter()
+                .filter(|t| {
+                    let (lx, hx) = (t[0][0].min(t[1][0]).min(t[2][0]) as f32, t[0][0].max(t[1][0]).max(t[2][0]) as f32);
+                    let (ly, hy) = (t[0][1].min(t[1][1]).min(t[2][1]) as f32, t[0][1].max(t[1][1]).max(t[2][1]) as f32);
+                    hx >= x0 && lx <= x1 && hy >= y0 && ly <= y1
+                })
+                .collect();
             w.stats.child_kept += st.child_kept;
             w.stats.child_dropped += st.child_dropped;
             w.stats.tris += st.tris;
@@ -501,10 +583,10 @@ pub struct Shadow {
 }
 
 impl Shadow {
-    /// Started only in shadow / on mode (on is not implemented: it runs the shadow comparison).
+    /// Started only in shadow mode.
     pub fn start(log: crate::worker::Log) -> Option<Shadow> {
         let mode = mode();
-        if mode == "off" {
+        if mode != "shadow" {
             return None;
         }
         let latest: Arc<Mutex<Option<Arc<crate::world::HostWorld>>>> = Arc::default();
@@ -525,9 +607,6 @@ impl Shadow {
                 }
             };
             log(&format!("live static bounds ({mode}): store at {:#x} (image {:#x}) after {tries} retries; comparing with the host world every {} s", store.module, store.image, SHADOW_EVERY.as_secs()));
-            if mode == "on" {
-                log("live static bounds: 'on' is not implemented yet; running the shadow comparison only");
-            }
             let mut last_gen = u32::MAX;
             loop {
                 std::thread::sleep(SHADOW_EVERY);
@@ -554,48 +633,365 @@ impl Shadow {
     }
 }
 
+// ---- on mode: live pieces + the host world, world-cache tiles only where live has no floor ----
+
+/// How often the on thread checks the store near the skater.
+const ON_EVERY: Duration = Duration::from_secs(1);
+/// Pieces reaching this far from the skater are watched (streaming further out waits for the next recentre).
+pub const NEAR: f32 = 48.0;
+/// Half-size of the square live pieces replace the tiles in (beyond it the area keeps the host's tiles).
+pub const LIVE_HALF: f32 = 96.0;
+/// The store counts as settled once no watched piece vanished for this long (and after start / a teleport).
+const STABLE: Duration = Duration::from_secs(5);
+/// A jump of the skater larger than this in one check is a teleport.
+const TELEPORT: f32 = 200.0;
+/// Walk failures in a row that switch the live source off for the session.
+const MAX_WALK_FAILS: u32 = 3;
+const CELL: f32 = 64.0;
+
+fn centroid(t: &Tri3) -> [f32; 2] {
+    [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0]
+}
+fn cell_of(p: [f32; 2]) -> (i32, i32) {
+    ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32)
+}
+
+/// What a merged build kept.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Merge {
+    pub live: usize,
+    /// Host triangles that are not world-cache tiles (rails, walls, ramps, props, bakes, patches): always kept.
+    pub host: usize,
+    pub tiles_kept: usize,
+    pub tiles_dropped: usize,
+    /// 64 m cells where tiles stay whole: no live floor there, or a piece reaching it failed to decode.
+    pub untrusted: usize,
+    /// Cells (sorted) where tiles can matter: untrusted, or a lattice point without live floor. A host push that
+    /// changes tiles elsewhere changes nothing in the merged area.
+    pub fallback: Vec<(i32, i32)>,
+}
+
+/// The merge rule (pure). Every live triangle and every non-tile host triangle is kept. A world-cache tile triangle
+/// (`host.tile`) is kept when its 64 m cell is untrusted (no live floor in the cell, or a failed / stale piece reaches
+/// it), or when it is floor over a lattice point (GRID m, square `c +- half`; or the point nearest its centroid)
+/// where live has no floor. Tile walls and tile floor that live already covers are dropped. Per 2 m point rather than
+/// per cell: a single missing piece then costs only its own footprint in tiles, and duplicate floor stays rare.
+pub fn merge(live: &[Tri3], fail_boxes: &[[f32; 4]], host: &crate::world::HostWorld, c: [f32; 2], half: f32) -> (Vec<svwc::Tri>, Merge) {
+    let top = coverage(live.iter().copied(), c, half);
+    let n = (2.0 * half / GRID) as usize;
+    let point = |k: usize| [c[0] - half + GRID * (0.5 + (k % n) as f32), c[1] - half + GRID * (0.5 + (k / n) as f32)];
+    let mut live_cells = std::collections::BTreeSet::new();
+    let mut fallback = std::collections::BTreeSet::new();
+    for (k, z) in top.iter().enumerate() {
+        if z.is_nan() {
+            fallback.insert(cell_of(point(k)));
+        } else {
+            live_cells.insert(cell_of(point(k)));
+        }
+    }
+    let failed = |cell: (i32, i32)| {
+        let (x0, y0) = (cell.0 as f32 * CELL, cell.1 as f32 * CELL);
+        fail_boxes.iter().any(|b| b[2] >= x0 && b[0] <= x0 + CELL && b[3] >= y0 && b[1] <= y0 + CELL)
+    };
+    let mut m = Merge { live: live.len(), ..Default::default() };
+    let mut out: Vec<svwc::Tri> = live.iter().map(|&v| svwc::Tri { v, material: 0 }).collect();
+    let mut untrusted = std::collections::BTreeSet::new();
+    for (i, t) in host.tris.iter().enumerate() {
+        if !host.tile.get(i).copied().unwrap_or(false) {
+            m.host += 1;
+            out.push(*t);
+            continue;
+        }
+        let cc = cell_of(centroid(&t.v));
+        let keep = if !live_cells.contains(&cc) || failed(cc) {
+            untrusted.insert(cc);
+            true
+        } else {
+            let mut hole = false;
+            let floor = floor_points(&t.v, c, half, |k, _| hole |= top[k].is_nan());
+            match point_at(centroid(&t.v), c, half) {
+                Some(k) => floor && (hole || top[k].is_nan()),
+                None => true, // beyond the lattice: the area's outer edge, keep
+            }
+        };
+        if keep {
+            m.tiles_kept += 1;
+            out.push(*t);
+        } else {
+            m.tiles_dropped += 1;
+        }
+    }
+    m.untrusted = untrusted.len();
+    fallback.extend(untrusted);
+    m.fallback = fallback.into_iter().collect();
+    (out, m)
+}
+
+fn tri_hash(t: &svwc::Tri) -> u64 {
+    let mut h = t.material as u64 ^ 0x9E37_79B9_7F4A_7C15;
+    for c in t.v.iter().flatten() {
+        h = (h ^ ((c * 1000.0).round() as i64 as u64)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 29;
+    }
+    h
+}
+
+/// What of a host set a merged area depends on: (non-tile triangles, tile triangles in `cells`), order-independent.
+pub fn host_sig(host: &crate::world::HostWorld, cells: &[(i32, i32)]) -> (u64, u64) {
+    let (mut other, mut tiles) = (0u64, 0u64);
+    for (i, t) in host.tris.iter().enumerate() {
+        if !host.tile.get(i).copied().unwrap_or(false) {
+            other = other.wrapping_add(tri_hash(t));
+        } else if cells.binary_search(&cell_of(centroid(&t.v))).is_ok() {
+            tiles = tiles.wrapping_add(tri_hash(t));
+        }
+    }
+    (other, tiles)
+}
+
+/// The last merged build: what it read and what of the host set it depends on.
+#[derive(Clone, Debug)]
+pub struct Built {
+    pub pieces: Vec<Piece>,
+    pub cells: Vec<(i32, i32)>,
+    pub sig: (u64, u64),
+}
+
+#[derive(Default)]
+struct OnState {
+    store: Option<Store>,
+    disabled: bool,
+    stable: bool,
+    walk_fails: u32,
+    target: Option<[f32; 2]>,
+    host: Option<Arc<crate::world::HostWorld>>,
+    built: Option<Built>,
+    /// Builds recorded so far (a rebuild is asked at most once per build).
+    builds: u64,
+}
+
+/// `live_static_bounds=on`: the store, its settle state and the last merged build, shared by the worker, the area
+/// builder and the `skatev-live-bounds` thread. Any failure switches it off for the session: plain host builds.
+pub struct On {
+    state: Mutex<OnState>,
+    rebuild: std::sync::atomic::AtomicBool,
+    log: crate::worker::Log,
+}
+
+impl On {
+    pub fn start(log: crate::worker::Log) -> Option<Arc<On>> {
+        if mode() != "on" {
+            return None;
+        }
+        let on = Arc::new(On { state: Default::default(), rebuild: Default::default(), log });
+        let me = on.clone();
+        let spawned = std::thread::Builder::new().name("skatev-live-bounds".into()).spawn(move || me.run());
+        if let Err(e) = spawned {
+            on.off(&format!("thread not started: {e}"));
+        }
+        Some(on)
+    }
+
+    fn off(&self, why: &str) {
+        let mut s = self.state.lock().unwrap();
+        if !s.disabled {
+            s.disabled = true;
+            s.built = None;
+            (self.log)(&format!("live static bounds OFF for this session: {why}; areas use the host world (tiles) only"));
+            self.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn run(self: Arc<Self>) {
+        if find_image().is_none() {
+            return self.off("no 1.0.2.1 image (PE size 0x0B06D000 / timestamp 0x6AF783D4) among the loaded modules");
+        }
+        let mut tries = 0;
+        let store = loop {
+            std::thread::sleep(ON_EVERY);
+            match Store::locate() {
+                Ok(s) => break s,
+                Err(e) if tries >= 600 => return self.off(&format!("{e} (after {tries} tries)")),
+                Err(_) => tries += 1,
+            }
+        };
+        (self.log)(&format!("live static bounds (on): store at {:#x} (image {:#x}) after {tries} retries; areas merge live pieces over the tiles once it settles", store.module, store.image));
+        self.state.lock().unwrap().store = Some(store);
+        let mut prev: Vec<Piece> = Vec::new();
+        let mut prev_at: Option<[f32; 2]> = None;
+        let mut settled_since = Instant::now();
+        let mut host_checked = u32::MAX;
+        let mut asked = u64::MAX;
+        loop {
+            std::thread::sleep(ON_EVERY);
+            let (target, host, built, disabled, builds) = {
+                let s = self.state.lock().unwrap();
+                (s.target, s.host.clone(), s.built.clone(), s.disabled, s.builds)
+            };
+            if disabled {
+                return;
+            }
+            let Some(t) = target else { continue };
+            let now = match store.near(t, NEAR) {
+                Ok(v) => v,
+                Err(e) => return self.off(&e),
+            };
+            let jumped = prev_at.is_some_and(|p| (p[0] - t[0]).hypot(p[1] - t[1]) > TELEPORT);
+            if jumped || vanished(&prev, &now, t) {
+                settled_since = Instant::now();
+            }
+            prev = now.clone();
+            prev_at = Some(t);
+            let stable = settled_since.elapsed() >= STABLE;
+            let was = std::mem::replace(&mut self.state.lock().unwrap().stable, stable);
+            if stable != was {
+                (self.log)(&format!(
+                    "live static bounds: store {} around ({:.0}, {:.0}) ({} pieces within {NEAR:.0} m){}",
+                    if stable { "settled" } else { "changing" },
+                    t[0],
+                    t[1],
+                    now.len(),
+                    if stable { "; rebuilding with live pieces" } else { "; areas use the tiles until it settles" }
+                ));
+                if stable {
+                    self.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            // one request per build: the next check after it is installed decides again
+            let (Some(b), true, false) = (built, stable, asked == builds) else { continue };
+            let why = if changed_near(&b.pieces, &now, t, NEAR) {
+                Some("pieces near the skater changed")
+            } else if let Some(h) = host.filter(|h| h.generation != host_checked) {
+                host_checked = h.generation;
+                let sig = host_sig(&h, &b.cells);
+                (sig != b.sig).then_some(if sig.0 != b.sig.0 { "host set changed (non-tile)" } else { "host tiles changed where live has no floor" })
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                asked = builds;
+                (self.log)(&format!("live static bounds: rebuild asked: {why}"));
+                self.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The store, when areas should use it (located, settled, not off).
+    pub fn usable(&self) -> Option<Store> {
+        let s = self.state.lock().unwrap();
+        s.store.filter(|_| s.stable && !s.disabled)
+    }
+
+    /// Host pushes rebuild only through this thread's signature check (a merged area is installed and usable).
+    pub fn gates_host(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.store.is_some() && s.stable && !s.disabled && s.built.is_some()
+    }
+
+    pub fn set_target(&self, t: [f32; 2]) {
+        self.state.lock().unwrap().target = Some(t);
+    }
+
+    pub fn offer(&self, host: &Option<Arc<crate::world::HostWorld>>) {
+        if let Some(h) = host {
+            self.state.lock().unwrap().host = Some(h.clone());
+        }
+    }
+
+    pub fn take_rebuild(&self) -> bool {
+        self.rebuild.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The area builder's report: a merged build (Some) or a plain host build (None).
+    pub fn record_build(&self, built: Option<Built>) {
+        let mut s = self.state.lock().unwrap();
+        s.built = built;
+        s.builds += 1;
+    }
+
+    /// A walk result: failures in a row switch the source off.
+    pub fn walk_result(&self, err: Option<&str>) {
+        let fails = {
+            let mut s = self.state.lock().unwrap();
+            s.walk_fails = if err.is_some() { s.walk_fails + 1 } else { 0 };
+            s.walk_fails
+        };
+        if let Some(e) = err
+            && fails >= MAX_WALK_FAILS
+        {
+            self.off(&format!("{fails} walks failed in a row ({e})"));
+        }
+    }
+
+    pub fn log(&self, line: &str) {
+        (self.log)(line);
+    }
+}
+
+/// A piece that reached `t +- NEAR` and vanished (unloaded, or its slot holds a new root): the store is churning.
+pub fn vanished(prev: &[Piece], now: &[Piece], t: [f32; 2]) -> bool {
+    prev.iter().filter(|p| p.reaches(t, NEAR)).any(|p| !now.iter().any(|q| (q.slot, q.root) == (p.slot, p.root)))
+}
+
 /// Floor coverage of a triangle set on a GRID-metre lattice over the square: per point, the top z of the upward
 /// facing triangles over it (NaN = none).
 fn coverage(tris: impl Iterator<Item = Tri3>, c: [f32; 2], half: f32) -> Vec<f32> {
     let n = (2.0 * half / GRID) as usize;
     let mut top = vec![f32::NAN; n * n];
-    let (ox, oy) = (c[0] - half + GRID * 0.5, c[1] - half + GRID * 0.5);
     for t in tris {
-        let [a, b, d] = t;
-        let nz = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
-        let len = {
-            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let v = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
-            let x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], nz];
-            (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
-        };
-        if len <= 1e-9 || (nz / len).abs() < 0.5 {
-            continue; // walls and steep faces are not floor
-        }
-        let lo = |k: usize, o: f32| (((a[k].min(b[k]).min(d[k]) - o) / GRID).ceil().max(0.0)) as usize;
-        let hi = |k: usize, o: f32| ((a[k].max(b[k]).max(d[k]) - o) / GRID).floor();
-        let (hx, hy) = (hi(0, ox), hi(1, oy));
-        if hx < 0.0 || hy < 0.0 {
-            continue;
-        }
-        for j in lo(1, oy)..=(hy as usize).min(n - 1) {
-            for i in lo(0, ox)..=(hx as usize).min(n - 1) {
-                let (px, py) = (ox + i as f32 * GRID, oy + j as f32 * GRID);
-                let w0 = ((b[0] - px) * (d[1] - py) - (b[1] - py) * (d[0] - px)) / nz;
-                let w1 = ((d[0] - px) * (a[1] - py) - (d[1] - py) * (a[0] - px)) / nz;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
-                    continue;
-                }
-                let z = w0 * a[2] + w1 * b[2] + w2 * d[2];
-                let p = &mut top[j * n + i];
-                if p.is_nan() || z > *p {
-                    *p = z;
-                }
+        floor_points(&t, c, half, |k, z| {
+            let p = &mut top[k];
+            if p.is_nan() || z > *p {
+                *p = z;
             }
-        }
+        });
     }
     top
+}
+
+/// Calls `each(index, z)` for the lattice points (of `coverage`) a floor triangle lies over; false when `t` is not
+/// floor (walls and steep faces, |normal z| < 0.5).
+fn floor_points(t: &Tri3, c: [f32; 2], half: f32, mut each: impl FnMut(usize, f32)) -> bool {
+    let n = (2.0 * half / GRID) as usize;
+    let (ox, oy) = (c[0] - half + GRID * 0.5, c[1] - half + GRID * 0.5);
+    let [a, b, d] = *t;
+    let nz = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+    let len = {
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+        let x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], nz];
+        (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
+    };
+    if len <= 1e-9 || (nz / len).abs() < 0.5 {
+        return false;
+    }
+    let lo = |k: usize, o: f32| (((a[k].min(b[k]).min(d[k]) - o) / GRID).ceil().max(0.0)) as usize;
+    let hi = |k: usize, o: f32| ((a[k].max(b[k]).max(d[k]) - o) / GRID).floor();
+    let (hx, hy) = (hi(0, ox), hi(1, oy));
+    if hx < 0.0 || hy < 0.0 {
+        return true;
+    }
+    for j in lo(1, oy)..=(hy as usize).min(n - 1) {
+        for i in lo(0, ox)..=(hx as usize).min(n - 1) {
+            let (px, py) = (ox + i as f32 * GRID, oy + j as f32 * GRID);
+            let w0 = ((b[0] - px) * (d[1] - py) - (b[1] - py) * (d[0] - px)) / nz;
+            let w1 = ((d[0] - px) * (a[1] - py) - (d[1] - py) * (a[0] - px)) / nz;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
+                continue;
+            }
+            each(j * n + i, w0 * a[2] + w1 * b[2] + w2 * d[2]);
+        }
+    }
+    true
+}
+
+/// The lattice point nearest `p` (None outside the square).
+fn point_at(p: [f32; 2], c: [f32; 2], half: f32) -> Option<usize> {
+    let n = (2.0 * half / GRID) as usize;
+    let i = ((p[0] - (c[0] - half)) / GRID).floor();
+    let j = ((p[1] - (c[1] - half)) / GRID).floor();
+    (i >= 0.0 && j >= 0.0 && (i as usize) < n && (j as usize) < n).then(|| j as usize * n + i as usize)
 }
 
 fn inside(t: &Tri3, c: [f32; 2], half: f32) -> bool {
@@ -716,6 +1112,69 @@ mod tests {
         let mut st = Stats::default();
         assert!(decode_root(&m, Some(0x1_4000_0000), 0x5000_0000, &mut st).is_err());
         assert_eq!(st.bad_vtable, 1);
+    }
+
+    fn quad(x0: f32, y0: f32, x1: f32, y1: f32, z: f32) -> [Tri3; 2] {
+        [[[x0, y0, z], [x1, y0, z], [x1, y1, z]], [[x0, y0, z], [x1, y1, z], [x0, y1, z]]]
+    }
+    fn host(tiles: &[Tri3], other: &[Tri3]) -> crate::world::HostWorld {
+        let tris: Vec<svwc::Tri> = tiles.iter().chain(other).map(|&v| svwc::Tri { v, material: 0 }).collect();
+        let tile = (0..tris.len()).map(|i| i < tiles.len()).collect();
+        crate::world::HostWorld { center: Default::default(), generation: 1, tris, tile }
+    }
+
+    #[test]
+    fn merge_keeps_tiles_only_where_live_has_no_floor() {
+        // live floor over x 0..64 of cell (0, 0); tiles cover the whole cell in 8 m quads; a wall tile; a rail
+        let live: Vec<Tri3> = quad(0.0, 0.0, 64.0, 64.0, 1.0).to_vec();
+        let mut tiles = Vec::new();
+        for i in 0..16 {
+            for j in 0..8 {
+                tiles.extend(quad(i as f32 * 8.0, j as f32 * 8.0, i as f32 * 8.0 + 8.0, j as f32 * 8.0 + 8.0, 1.0));
+            }
+        }
+        tiles.push([[10.0, 10.0, 0.0], [12.0, 10.0, 0.0], [10.0, 10.0, 3.0]]); // tile wall inside live floor
+        let rail: Tri3 = [[5.0, 5.0, 1.5], [6.0, 5.0, 1.5], [5.0, 5.1, 1.6]];
+        let h = host(&tiles, &[rail]);
+        let (out, m) = merge(&live, &[], &h, [64.0, 32.0], 80.0);
+        // cell (0,0) is covered by live: its 128 tile tris + the wall go; cell (1,0) has no live floor: its 128 stay
+        assert_eq!((m.live, m.host, m.tiles_kept, m.tiles_dropped), (2, 1, 128, 129), "{m:?}");
+        assert_eq!(out.len(), 2 + 1 + 128);
+        assert!(m.fallback.contains(&(1, 0)) && !m.fallback.contains(&(0, 0)));
+        // a failed piece reaching cell (0, 0): its tiles stay whole
+        let (_, m) = merge(&live, &[[10.0, 10.0, 20.0, 20.0]], &h, [64.0, 32.0], 80.0);
+        assert_eq!((m.tiles_kept, m.untrusted), (257, 2), "{m:?}");
+        assert!(m.fallback.contains(&(0, 0)));
+        // a hole in live floor: the tile quads over it stay, the rest of the cell goes
+        let holed: Vec<Tri3> = [quad(0.0, 0.0, 32.0, 64.0, 1.0), quad(40.0, 0.0, 64.0, 64.0, 1.0)].concat();
+        let (_, m) = merge(&holed, &[], &h, [64.0, 32.0], 80.0);
+        assert_eq!(m.tiles_kept, 128 + 16, "{m:?}"); // cell (1, 0) + the 8 quads (16 tris) over x 32..40
+    }
+
+    #[test]
+    fn host_signature_ignores_tiles_outside_fallback_cells() {
+        let a = host(&quad(0.0, 0.0, 8.0, 8.0, 1.0), &quad(100.0, 0.0, 108.0, 8.0, 2.0));
+        let moved_tile = host(&quad(0.0, 0.0, 8.0, 8.0, 1.5), &quad(100.0, 0.0, 108.0, 8.0, 2.0));
+        let moved_rail = host(&quad(0.0, 0.0, 8.0, 8.0, 1.0), &quad(100.0, 0.0, 108.0, 8.0, 2.5));
+        assert_eq!(host_sig(&a, &[]), host_sig(&moved_tile, &[])); // tile change where live covers: no rebuild
+        assert_ne!(host_sig(&a, &[(0, 0)]), host_sig(&moved_tile, &[(0, 0)])); // in a fallback cell: rebuild
+        assert_ne!(host_sig(&a, &[]), host_sig(&moved_rail, &[])); // any non-tile change: rebuild
+        let mut reordered = a.clone();
+        reordered.tris.reverse();
+        reordered.tile.reverse();
+        assert_eq!(host_sig(&a, &[(0, 0)]), host_sig(&reordered, &[(0, 0)]));
+    }
+
+    #[test]
+    fn change_detection_sees_new_gone_and_replaced_pieces_near_the_skater_only() {
+        let p = |slot, root, x: f32| Piece { slot, root, lo: [x, 0.0], hi: [x + 50.0, 50.0] };
+        let built = vec![p(1, 0x1000, 0.0), p(2, 0x2000, 500.0)];
+        assert!(!changed_near(&built, &[p(1, 0x1000, 0.0)], [10.0, 10.0], NEAR)); // far piece gone: not near
+        assert!(changed_near(&built, &[], [10.0, 10.0], NEAR)); // near piece gone
+        assert!(changed_near(&built, &[p(1, 0x9000, 0.0)], [10.0, 10.0], NEAR)); // slot holds a new root
+        assert!(changed_near(&built, &[p(1, 0x1000, 0.0), p(3, 0x3000, 20.0)], [10.0, 10.0], NEAR)); // new piece
+        assert!(vanished(&[p(1, 0x1000, 0.0)], &[], [10.0, 10.0]));
+        assert!(!vanished(&[p(2, 0x2000, 500.0)], &[], [10.0, 10.0]));
     }
 
     #[test]

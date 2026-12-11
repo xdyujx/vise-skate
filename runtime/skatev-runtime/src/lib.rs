@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
 #![allow(non_snake_case)]
@@ -1311,15 +1311,14 @@ pub unsafe extern "C" fn sv_set_host_world(
 
 fn host_world(src: &[SvHostTri], center: SvVec3, generation: u32) -> world::HostWorld {
     let arr = |v: SvVec3| [v.x, v.y, v.z];
-    world::HostWorld {
-        center: Vec3::new(center.x, center.y, center.z),
-        generation,
-        tris: src
-            .iter()
-            .map(|t| svwc::Tri { v: [arr(t.a), arr(t.b), arr(t.c)], material: (t.material & 0xFF) as u8 })
-            .filter(|t| t.v.iter().flatten().all(|f| f.is_finite()))
-            .collect(),
-    }
+    let (tris, tile): (Vec<svwc::Tri>, Vec<bool>) = src
+        .iter()
+        .map(|t| (svwc::Tri { v: [arr(t.a), arr(t.b), arr(t.c)], material: (t.material & 0xFF) as u8 }, t.material & 0x8000_0000 != 0))
+        .filter(|(t, _)| t.v.iter().flatten().all(|f| f.is_finite()))
+        .unzip();
+    // material bit 31: a world-cache tile triangle (the plugin sets it only with live_static_bounds=on)
+    let tile = if tile.iter().any(|&b| b) { tile } else { Vec::new() };
+    world::HostWorld { center: Vec3::new(center.x, center.y, center.z), generation, tris, tile }
 }
 
 /// GTA handle of the vehicle being skitched, 0 when none (ABI 8 optional
