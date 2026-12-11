@@ -22,7 +22,7 @@ inline void set(bool v) { g_on.store(v, std::memory_order_relaxed); }
 namespace diagcoll {
 enum Body : int { kBody = 0, kPed = 1, kDeck = 2 };
 enum Skate : int { kOff = 0, kCars = 1, kOn = 2 };  // g_skate[kBody] only; the others are 0 / 1
-inline std::atomic<int> g_skate[3] = {kCars, 0, 1};
+inline std::atomic<int> g_skate[3] = {kCars, 0, 0};  // 0.12.1 (user): board deck off while skating
 inline std::atomic<int> g_walk[3] = {1, 0, 1};
 // 2026-12-10 (user): a third value for falling (Y): WipeoutGround 300 (bails, air bails) and BipedAir 501 (off the
 // board in the air); defaults = the walking ones (what falling used before)
