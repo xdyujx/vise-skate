@@ -118,6 +118,7 @@ struct Cfg {
     bool ped_box_too = false;     // dyn_ped_box_too: also send the solid box (2026-12-09: parts alone do not stop the skater)
     // 2026-12-09 keep cars: cars within keep_radius are claimed as mission entities, released past 2x keep_radius
     bool keep_cars = true;      // dyn_keep_cars
+    bool log_verbose = false;   // log_verbose (2026-12-10 review S10): the "1 s" blocks
     bool keep_peds = true;      // dyn_keep_peds (2026-12-09: NPCs vanished too)
     float keep_radius = 15.0f;  // dyn_keep_cars_radius (m)
     // 2026-12-09 dynobj: stable prop identity + knock-over (notes/2026-12-09-dynamic-objects.md)
@@ -1333,6 +1334,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.skitch = ini_num(ini, "dyn_skitch", 1) != 0;
     c.vanish_near = std::clamp(static_cast<float>(ini_num(ini, "dyn_vanish_near", 10)), 1.0f, 100.0f);
     c.keep_cars = ini_num(ini, "dyn_keep_cars", 1) != 0;
+    c.log_verbose = ini_num(ini, "log_verbose", 0) != 0;
     c.keep_peds = ini_num(ini, "dyn_keep_peds", 1) != 0;
     c.ped_box_too = ini_num(ini, "dyn_ped_box_too", 0) != 0;
     c.keep_radius = std::clamp(static_cast<float>(ini_num(ini, "dyn_keep_cars_radius", 15)), 3.0f, 60.0f);
@@ -1702,6 +1704,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         s.next_log = now + 1000;
         const Sec& c = s.sec;
         const double tk = c.ticks ? c.ticks : 1;
+        if (s.cfg.log_verbose) {
         DLOGI("1 s: %u list reads (game listed %u vehicles, %u peds%s), %zu tracked | sent %u times, avg %.1f bodies "
               "(%.1f vehicles, %.1f peds), max %u; accepted %u, rejected %u (last %u -> %u) | skipped: %u in vehicles, "
               "%u dead, %u bad | hit records %u, impulses %u, vanished %u, dropped %u | %u fast list reads, %u newly "
@@ -1717,7 +1720,6 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
                   s.cfg.keep_radius, g_keep.claimed, g_keep.claim_failed, g_keep.released, g_keep.foreign,
                   held_now(), static_cast<unsigned long long>(g_keep.total_claimed),
                   static_cast<unsigned long long>(g_keep.total_released));
-            g_keep.claimed = g_keep.claim_failed = g_keep.released = g_keep.foreign = g_keep.held = 0;
         }
         if (ebounds::cfg().on)  // 2026-12-09 entity bounds
             DLOGI("1 s exact: avg %.1f bodies with exact templates (%.0f triangles), %.1f props (object scan listed %u), "
@@ -1747,6 +1749,8 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
                   c.ped_body_sum / tk, c.ped_col_sum / tk, c.ped_box_sum / tk, c.parts_sum / tk, c.parts_calls,
                   c.parts_rejected, s.parts_last_sent, s.parts_last_ret, c.bone_rejects[1], c.bone_rejects[2],
                   c.bone_rejects[3], c.bone_rejects[4], c.no_bones, c.bones_us_sum / tk, c.bones_us_max);
+        }
+        g_keep.claimed = g_keep.claim_failed = g_keep.released = g_keep.foreign = g_keep.held = 0;
         s.total_hits += c.hit_records;
         s.total_impulses += c.impulses;
         s.sec = {};

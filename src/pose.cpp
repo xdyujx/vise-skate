@@ -129,6 +129,7 @@ struct State {
     std::vector<uint8_t> rok;
     bool diag_start_pending = true;
     bool diag_start_on = false;  // 2026-12-09 lifecycle: ini pose_diag_start (default 0: ~11 ms per start)
+    bool log_verbose = false;    // ini log_verbose
     ULONGLONG next_diag = 0;
     // 0.7.2 (2026-12-08, PORT.md section 20): pose_mode=output|after_writer, the clothes diag (category per slot,
     // armed at each ride's first publish), injection counters for the ride
@@ -1608,6 +1609,11 @@ void stats_tick() {
     g_s.next_stats = now + 1000;
     if (!active && !g_s.publishing) return;
     g_s.publishing = active;
+    if (!g_s.log_verbose) {
+        g_s.prev = s;
+        g_s.published_prev = g_s.published;
+        return;
+    }
     PLOG("pose hook: last 1 s: writer calls %llu, player matches %llu, applied %llu, buffer moves %llu, stale %llu, "
          "no frame %llu, layout mismatch %llu, busy %llu; frames published %u",
          s.calls - g_s.prev.calls, s.matches - g_s.prev.matches, s.applied - g_s.prev.applied,
@@ -2032,6 +2038,7 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
     g_s.rolls_on = ini_int("pose_rolls", 1) != 0;
     g_s.diag_secs = std::clamp(ini_int("pose_diag_seconds", 0), 0, 600);
     g_s.diag_start_on = ini_int("pose_diag_start", 0) != 0;  // 2026-12-09 lifecycle
+    g_s.log_verbose = ini_int("log_verbose", 0) != 0;        // 2026-12-10 review S10: "pose hook: last 1 s" lines
     g_s.scale_skeleton = ini_int("pose_scale_skeleton", 1) != 0;
     g_s.twist_max_deg = static_cast<float>(std::clamp(ini_int("pose_twist_max_deg", 120), 0, 180));
     g_s.prewarm = ini_int("pose_prewarm", 1) != 0;  // 2026-12-09 transition

@@ -404,6 +404,8 @@ void logf(vise_log_level_t lvl, const char* fmt, ...) {
 }
 #define RLOGI(...) logf(VISE_LOG_INFO, __VA_ARGS__)
 #define RLOGW(...) logf(VISE_LOG_WARN, __VA_ARGS__)
+bool g_log_verbose = false;  // 2026-12-10 review S10: ini log_verbose; per-event rail lines only when on
+#define RLOGV(...) (g_log_verbose ? logf(VISE_LOG_INFO, __VA_ARGS__) : void())
 
 std::wstring wide(const char* s) {
     std::wstring w;
@@ -730,7 +732,7 @@ void verify_step(Rail& r, const vise::NativeHandle& ped) {
             s.set_dirty = true;
             s.push_pending = true;
         }
-        RLOGI("verify %s [%s] (%.2f, %.2f, %.2f)->(%.2f, %.2f, %.2f) %.2f m w %.2f: GTA collision on the top line at "
+        RLOGV("verify %s [%s] (%.2f, %.2f, %.2f)->(%.2f, %.2f, %.2f) %.2f m w %.2f: GTA collision on the top line at "
               "%d/%d centre samples within %.0f cm -> %s (mean dz %+.3f m); open (drop > 0.10 m) left %d/3, right %d/3 "
               "-> %s%s%s",
               r.src.c_str(), kind_name(r.kind), r.ax, r.ay, r.az, r.bx, r.by, r.bz, r.len, w, r.vhits, r.vsamples,
@@ -2192,7 +2194,7 @@ bool map_update(float px, float py) {
         m.rails += added;
         m.skipped_kind += skipped;
         changed = changed || added > 0;
-        RLOGI("map rails: cell %d_%d loaded: %u rails, %.0f m (tubes %u, props %u; geom %u, name %u, both %u; %u off by "
+        RLOGV("map rails: cell %d_%d loaded: %u rails, %.0f m (tubes %u, props %u; geom %u, name %u, both %u; %u off by "
               "ini, %u on a park / custom rail) read in %.0f us on the worker (%zu bytes); %u map rails now",
               d.cx, d.cy, added, total, n_kind[1], n_kind[2], n_src[1], n_src[2], n_src[3], skipped, dup, d.us, d.bytes,
               m.rails);
@@ -2240,7 +2242,7 @@ bool map_update(float px, float py) {
         const size_t gone = before - s.rails.size();
         m.rails -= static_cast<uint32_t>(std::min<size_t>(gone, m.rails));
         m.unloads += static_cast<uint32_t>(drop.size());
-        RLOGI("map rails: %zu cells unloaded (beyond %.0f m), %zu rails dropped; %u map rails now", drop.size(),
+        RLOGV("map rails: %zu cells unloaded (beyond %.0f m), %zu rails dropped; %u map rails now", drop.size(),
               R + kMapCell, gone, m.rails);
         changed = true;
     }
@@ -2315,9 +2317,9 @@ void map_approach_filter(std::vector<uint8_t>& in) {
             ++evals;
             if (r.approach == 1 && m.ap_examples < 12) {
                 ++m.ap_examples;
-                RLOGI("map rails approach: example dropped %s at (%.1f, %.1f, %.1f): %s", r.src.c_str(), r.ax, r.ay, r.az,
+                RLOGV("map rails approach: example dropped %s at (%.1f, %.1f, %.1f): %s", r.src.c_str(), r.ax, r.ay, r.az,
                       std::isfinite(r.approach_h) ? "lowest walkable surface found is too far below" : "no walkable surface below");
-                if (std::isfinite(r.approach_h)) RLOGI("map rails approach:   (%.1f m below; rails_map_max_height %.1f)", r.approach_h, s.cfg.map_max_h);
+                if (std::isfinite(r.approach_h)) RLOGV("map rails approach:   (%.1f m below; rails_map_max_height %.1f)", r.approach_h, s.cfg.map_max_h);
             }
         }
         if (r.approach == 1) {
@@ -2334,7 +2336,7 @@ void map_approach_filter(std::vector<uint8_t>& in) {
     m.ap_evals += evals;
     m.ap_us += static_cast<double>(b.QuadPart - a.QuadPart) * 1e6 / static_cast<double>(f.QuadPart);
     if (kept != m.ap_kept || dropped != m.ap_dropped || unknown != m.ap_unknown) {
-        RLOGI("map rails approach (rails_map_approach=1): in range %u kept (a walkable surface <= %.1f m below), %u dropped "
+        RLOGV("map rails approach (rails_map_approach=1): in range %u kept (a walkable surface <= %.1f m below), %u dropped "
               "(facade / high sill / roof edge: nothing walkable within %.1f m below), %u unknown (no world cache tile "
               "there yet: kept); %llu rails checked so far, %.0f us total",
               kept, s.cfg.map_max_h, dropped, s.cfg.map_max_h, unknown, static_cast<unsigned long long>(m.ap_evals), m.ap_us);
@@ -2360,7 +2362,7 @@ void map_cap(float px, float py, std::vector<uint8_t>& in) {
     for (size_t k = static_cast<size_t>(cap); k < d.size(); ++k) in[d[k].second] = 0;
     const uint32_t capped = static_cast<uint32_t>(d.size()) - static_cast<uint32_t>(cap);
     if (capped != M().capped)
-        RLOGI("map rails: %zu in range, the nearest %d kept (rails_prebake_max), %u left out", d.size(), cap, capped);
+        RLOGV("map rails: %zu in range, the nearest %d kept (rails_prebake_max), %u left out", d.size(), cap, capped);
     M().capped = capped;
 }
 // ---- end 2026-12-09 map rails ----
@@ -2386,6 +2388,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.flags = static_cast<int32_t>(ini_num(ini, "rails_flags", 1));
     c.options = static_cast<int32_t>(ini_num(ini, "rails_options", 4));
     c.runtime_verbose = ini_num(ini, "rails_runtime_verbose", 0) != 0;
+    g_log_verbose = ini_num(ini, "log_verbose", 0) != 0;
     c.wall_margin = std::clamp(static_cast<float>(ini_num(ini, "rails_wall_margin", 0.15)), 0.0f, 1.0f);
     c.post_depth = std::clamp(static_cast<float>(ini_num(ini, "rails_post_depth", 1.2)), 0.0f, 5.0f);
     c.align_tol = std::clamp(static_cast<float>(ini_num(ini, "rails_align_tol", 0.05)), 0.01f, 0.30f);
@@ -2644,7 +2647,7 @@ bool tick(const vise::NativeHandle& ped, bool active, HMODULE rt_mod, void* rt) 
         s.set_dirty = false;
         const uint32_t before = s.emitted;
         rebuild();
-        if (s.emitted != before) RLOGI("emitted set: %u rails (%zu triangles, %zu clearance volumes)", s.emitted,
+        if (s.emitted != before) RLOGV("emitted set: %u rails (%zu triangles, %zu clearance volumes)", s.emitted,
                                        s.tris.size(), s.vols.size());
         s.push_pending = true;
     }
@@ -3183,7 +3186,7 @@ void set_entity_rails(const std::vector<EntityRail>& in) {
     }
     if (added || dropped) {
         s.set_dirty = true;
-        RLOGI("entity rails: %zu added, %zu dropped (%zu requested)", added, dropped, in.size());
+        RLOGV("entity rails: %zu added, %zu dropped (%zu requested)", added, dropped, in.size());
     }
 }
 // end 2026-12-09 entity bounds
