@@ -18,9 +18,9 @@
 // 0.8.0-exp (2026-12-08, PORT.md section 21): FPS work. Pose path first (the user's A/B: Pose off = full FPS): no
 // VirtualQuery in the pose hook (cached ranges), no shared atomic per writer call of other peds, resolve cached
 // (engine calls once a second), no per-tick allocation, QPC timing of the hook and the pose tick; anim output injection
-// per channel with refusal categories; sibling skeletons (clothes / hair / hat posed from the player's anim output) get
-// the posed records. "Skate: debug" rows: Perf profile (one line per second), A/B switches (legend window, wall rays,
-// fine probes, rails, cars/peds, runtime verbose log, pose hook pass-through, pose publish, siblings), push throttle
+// per channel with refusal categories (the sibling skeleton plans were deleted 2026-12-10, review S9). "Skate: debug"
+// rows: Perf profile (one line per second), A/B switches (legend window, wall rays,
+// fine probes, rails, cars/peds, runtime verbose log, pose hook pass-through, pose publish), push throttle
 // (hash + push_min_ms), the legend window exists only while shown, bake area cache (world_bake.cpp), collision debug
 // view, board in hand (board.cpp).
 //
@@ -82,7 +82,7 @@
 #include "cloth.hpp"          // 0.8.8 (2026-12-09): clothes / hat diag, prop hide (PORT.md section 29)
 #include "secmo.hpp"          // 2026-12-09 anim-review: secondary-motion placement experiments + stage diag
 #include "ainj.hpp"           // 2026-12-09 anim-inject: placement vs the anim batch (diag, hook / matrix placement)
-#include "garments.hpp"       // 2026-12-09 garments: linked skeletons, palette hook, full-bone diag
+#include "garments.hpp"       // 2026-12-09 garments: cloth job feed, garm_diag
 #include "bonewatch.hpp"      // 2026-12-09 bone watch: hardware watchpoints on a garment bone (debug row)
 #include "skate_ui.hpp"       // 0.5.0: marker hint, Back+LB list menu, skate park teleport
 #include "hud_overlay.hpp"    // 0.7.0: d-pad legend window
@@ -3651,7 +3651,6 @@ void VISE_CALL on_ped_parts_toggle(void*, int32_t on) { dynamic::set_ped_parts(o
 void VISE_CALL on_rt_verbose_toggle(void*, int32_t on) { g_rt_verbose.store(on != 0); }
 void VISE_CALL on_pose_pass_toggle(void*, int32_t on) { skel::hook_set_passthrough(on != 0); }
 void VISE_CALL on_pose_publish_toggle(void*, int32_t on) { pose::set_publish(on != 0); }
-void VISE_CALL on_pose_sib_toggle(void*, int32_t on) { skel::sib_set_enabled(on != 0); }
 void VISE_CALL on_view_toggle(void*, int32_t on) { g_view_on.store(on != 0); }
 void VISE_CALL on_bake_toggle(void*, int32_t on) { bake::set_enabled(on != 0); }
 void VISE_CALL on_wcache_toggle(void*, int32_t on) { wcache::set_enabled(on != 0); }  // 2026-12-09 worldcache
@@ -4422,7 +4421,7 @@ void perf_log_second(bool riding) {
     std::snprintf(b, sizeof(b),
                   "pose hook: writer calls %llu/s (player %llu, busy skips %llu), %s; player calls timed %llu: ours "
                   "%.1f us avg (pre %.1f + post %.1f), max %.0f us, original writer %.1f us avg; other peds' writer "
-                  "%.1f us avg (sampled %llu); sibling passes %.0f us/s; VirtualQuery in the hook %llu",
+                  "%.1f us avg (sampled %llu); VirtualQuery in the hook %llu",
                   static_cast<unsigned long long>(hp.calls - prev_calls),
                   static_cast<unsigned long long>(hp.matches - prev_matches),
                   static_cast<unsigned long long>(hp.busy - prev_busy),
@@ -4430,7 +4429,7 @@ void perf_log_second(bool riding) {
                   static_cast<unsigned long long>(hp.timed), hp.timed ? (hp.pre_us + hp.post_us) / hp.timed : 0.0,
                   hp.timed ? hp.pre_us / hp.timed : 0.0, hp.timed ? hp.post_us / hp.timed : 0.0, hp.max_ours_us,
                   hp.timed ? hp.orig_us / hp.timed : 0.0, hp.other_n ? hp.other_us / hp.other_n : 0.0,
-                  static_cast<unsigned long long>(hp.other_n), hp.sib_us, static_cast<unsigned long long>(hp.vq_calls));
+                  static_cast<unsigned long long>(hp.other_n), static_cast<unsigned long long>(hp.vq_calls));
     extra[1] = b;
     prev_calls = hp.calls, prev_matches = hp.matches, prev_busy = hp.busy;
     hud_overlay::WindowStats ws;
@@ -4454,7 +4453,7 @@ void perf_log_second(bool riding) {
     prev_push = g_push;
     std::snprintf(b, sizeof(b),
                   "switches: walls rays %s, fine probes %s, rails %s, cars/peds %s, runtime verbose %s, pose %s, hook "
-                  "pass-through %s, siblings via ini/toggle, baked cells %s, collision view %s",
+                  "pass-through %s, baked cells %s, collision view %s",
                   walls::rays() ? "on" : "PAUSED", g_fine_probes.load() ? "on" : "PAUSED", rails::enabled() ? "on" : "OFF",
                   dynamic::enabled() ? "on" : "OFF", g_rt_verbose.load() ? "ON" : "off", pose::enabled() ? "on" : "OFF",
                   hp.pass ? "ON" : "off", bake::enabled() ? "on" : "off", g_view_on.load() ? "ON" : "off");
@@ -4677,32 +4676,11 @@ void try_attach_menu() {
     tog(dbg, "A/B: Matrix placement (no per-tick teleport)", "On: the ped is moved by writing its matrix each tick; "
         "the teleport natives run only every ainj_native_ms (ini ainj_matrix_place; off while secmo_place_mode is set). "
         "Log: [skate] ainj:.", ainj::matrix_place_on(), &ainj::menu_matrix_place_toggle);
-    // 2026-12-09 garments (PORT.md section 46)
-    tog(dbg, "A/B: Garments: write linked skeletons", "On: every other skeleton of the player's entity (same entity "
-        "matrix; found by the writer / render-palette hooks and a scan) gets the full skating pose at its writer call "
-        "and right before its skinning palette (ini garm_link_apply). Log: [skate] garm:.", garments::link_apply_on(),
-        &garments::menu_link_apply_toggle);
-    tog(dbg, "A/B: Garments: linked also from the player's pass", "On: linked skeletons are also written right after "
-        "the player's own writer call (ini garm_link_post).", garments::link_post_on(), &garments::menu_link_post_toggle);
-    tog(dbg, "A/B: Garments: re-apply before skinning", "On: right before the player's skinning palette is built, our "
-        "pose is copied back into the skeleton (the last CPU write before render; ini garm_pal_reapply).",
-        garments::pal_reapply_on(), &garments::menu_pal_reapply_toggle);
+    // 2026-12-09 garments (PORT.md section 46); 2026-12-10 review S9: the linked / palette / frag / capture / render
+    // copy rows deleted
     tog(dbg, "A/B: Garments: bind-relative (ovr_rel)", "Off: garments / hat / props keep the game's transform relative "
         "to their nearest posed bone. On: held at bind relative to it (ini ovr_rel=1; face and MH_ helpers keep the "
         "game's, ini ovr_bind_keep).", garments::ovr_bind_on(), &garments::menu_ovr_bind_toggle);
-    tog(dbg, "Garments: re-apply after the game's fragment sync", "On: right after the game re-poses the skeleton "
-        "from its fragment instance (shirt, hat, head go back to GTA's pose there), our full pose is copied back "
-        "(ini garm_frag_reapply). Off: only measured. Log: [skate] garm: frag sync.", garments::frag_reapply_on(),
-        &garments::menu_frag_reapply_toggle);
-    tog(dbg, "A/B: Clothes fix: pose into the game's frame copy", "On: our pose is written into the anim frame right "
-        "before the game copies it into its frame dictionary (job 0x0435EC20), so whatever reads that copy (clothes / "
-        "hat / hair suspects) sees the board pose. Off: the game's copy. Log: [skate] garm: capture (ini garm_cap_inject).",
-        garments::cap_inject_on(), &garments::menu_cap_inject_toggle);
-    // 2026-12-09 garments2 (notes/2026-12-09-garments.md section 7)
-    tog(dbg, "Clothes fix: render copy", "On: the player's render copy of the skeleton (0x035B6940: a stack clone "
-        "posed from GTA's anim frame, used for the draws when the render-player gate is set) gets our full pose right "
-        "after the game's writer (ini garm_clone). Log: [skate] garm: render copy.", garments::clone_fix_on(),
-        &garments::menu_clone_toggle);
     tog(dbg, "A/B: Bone watch (hardware, 5 s)", "On while skating: hardware watchpoints log which game code writes / reads "
         "a shirt bone, the head and the pose buffer pointer for bonewatch_seconds (crouch meanwhile), then [skate] "
         "bonewatch: lines. Switch off and on again for another run.", false, &bonewatch::menu_toggle);
@@ -4711,8 +4689,6 @@ void try_attach_menu() {
         "Log: [skate] bonewatch:.", false, &bonewatch::menu_toggle_frame);
     tog(dbg, "A/B: Pose publish to the hook", "Off: the pose is still computed each tick but not handed to the hook.",
         true, &on_pose_publish_toggle);
-    tog(dbg, "A/B: Pose other skeletons (experimental)", "Other skeletons posed from the player's anim output get the "
-        "skating pose (ini pose_siblings; off by default: gated, see PORT.md 21).", false, &on_pose_sib_toggle);
     tog(dbg, "A/B: Legend window", "Off: no legend window at all (not created; no hint box either).", true,
         &on_legend_window_toggle);
     tog(dbg, "A/B: Wall rays", "Off: no new wall rays (the cached walls stay).", true, &on_walls_rays_toggle);
@@ -5214,7 +5190,7 @@ void tick_body() {
         cloth::tick(pp, pin.skating);  // 0.8.8: diag + prop hide (PORT.md section 29)
         secmo::tick(pp, pin.skating);  // 2026-12-09 anim-review: per-stage diag (read-only, ini secmo_diag)
         ainj::tick(pin.skating);       // 2026-12-09 anim-inject: per-second anim-batch / placement diag
-        garments::tick(pin.skating);   // 2026-12-09 garments: linked skeletons, palette hook, [skate] garm: diag
+        garments::tick(pin.skating);   // 2026-12-09 garments: cloth job feed, [skate] garm: diag
     bonewatch::tick(pin.skating);  // 2026-12-09 bone watch (debug row only)
         lean_note(pin.skating, lp1 - lp0, perf::now() - lp1);  // 2026-12-09 lean: one cost line every 5 s
     }
@@ -5500,7 +5476,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         trick_hud::bind(nullptr, nullptr);  // before sv_destroy; the overlay thread (its painter) is joined
         trick_hud::shutdown();
         skel::watch_shutdown();  // never leave debug registers set
-        garments::shutdown();    // 2026-12-09 garments: restore the palette builder entry bytes
+        garments::shutdown();    // 2026-12-09 garments: restore the cloth job entry bytes
     bonewatch::shutdown();   // 2026-12-09 bone watch: worker joined (registers cleared), handler removed
         pose::shutdown();        // restore the pose writer's entry bytes
         if (p->hold.held) LOGW("unload with the player held: natives can't run here, the hold stays until a reload");

@@ -36,9 +36,6 @@ struct Hit {
     std::atomic<uint32_t> tid{0};
     std::atomic<uint64_t> value{0};  // the 8 watched bytes right after the access
     std::atomic<uint64_t> caller[4];  // return addresses (unwound) at the first hit
-    // bone A only (DR0 / DR1): the record's z and rotation (not watched) vs our post-pass snapshot at the access
-    std::atomic<uint32_t> cmp{0}, ours{0};
-    std::atomic<uint64_t> sum_um{0}, max_um{0}, sum_age_us{0};
     std::atomic<uint64_t> regs[4];  // rcx, rdx, rdi, rsi at the first hit (a copy's source / destination)
 };
 
@@ -57,36 +54,9 @@ std::atomic<uint32_t> g_reads{0};  // DR1 hits without DR0 (reads of bone A)
 // re-targeted to the new buffer (same offsets) by the trapping thread at once and by the worker on every thread
 std::atomic<uintptr_t> g_S{0}, g_buf{0}, g_off0{0}, g_off2{0};
 std::atomic<uint32_t> g_gen{0}, g_stale{0};
-std::atomic<int> g_slot_a{-1};
 std::atomic<int> g_mode{0};  // 0: skeleton S records; 1: the anim output frame's tracks (the frame moves with src)
-LARGE_INTEGER g_qpf;
 
-// bone A's object record (watch address - 0x10): quaternion at +0 and z at +0x18 are outside the watched 8 bytes
-void compare_ours(Hit& e) {
-    const uintptr_t a = g_addr[0].load(std::memory_order_relaxed);
-    const uintptr_t buf = g_buf.load(std::memory_order_relaxed);
-    if (!a || !buf) return;
-    float sq[4], st[3];
-    uint64_t sqpc = 0;
-    if (!skel::full_snap_object(buf, g_slot_a.load(std::memory_order_relaxed), sq, st, sqpc)) return;
-    float q[4], z = 0;
-    std::memcpy(q, reinterpret_cast<const void*>(a - 0x10), 16);
-    std::memcpy(&z, reinterpret_cast<const void*>(a + 0x08), 4);
-    const float dz = std::fabs(z - st[2]);
-    const float dot = std::fabs(q[0] * sq[0] + q[1] * sq[1] + q[2] * sq[2] + q[3] * sq[3]);
-    if (!std::isfinite(dz) || !std::isfinite(dot)) return;
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    const uint64_t age_us = g_qpf.QuadPart ? static_cast<uint64_t>(now.QuadPart - sqpc) * 1000000ull / g_qpf.QuadPart : 0;
-    const uint64_t um = static_cast<uint64_t>(dz * 1e6f);
-    e.cmp.fetch_add(1, std::memory_order_relaxed);
-    if (dz < 0.001f && dot > 0.9999f) e.ours.fetch_add(1, std::memory_order_relaxed);
-    e.sum_um.fetch_add(um, std::memory_order_relaxed);
-    e.sum_age_us.fetch_add(age_us, std::memory_order_relaxed);
-    uint64_t m = e.max_um.load(std::memory_order_relaxed);
-    while (um > m && !e.max_um.compare_exchange_weak(m, um)) {
-    }
-}
+// 2026-12-10 review S9: the "vs our pass" compare (it read the garm_frag / garm_clone snapshot) deleted
 struct Move {
     std::atomic<uint64_t> qpc{0}, from{0}, to{0}, rip{0};
 };
@@ -146,7 +116,6 @@ void record(int dr, uint64_t rip, const CONTEXT* ctx) {
                 e.regs[2].store(ctx->Rdi, std::memory_order_relaxed), e.regs[3].store(ctx->Rsi, std::memory_order_relaxed);
                 unwind_callers(ctx, e.caller);
             }
-            if (dr <= 1 && g_mode.load(std::memory_order_relaxed) == 0) compare_ours(e);
             e.tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
             // the value only for the WRITE-only registers: reading a read/write-watched address here trips the
             // breakpoint again inside this handler, recursively (2026-12-09: frame mode's DR2 is read/write: two
@@ -322,13 +291,11 @@ void run_worker(uintptr_t a0, uintptr_t a2, uintptr_t a3, uintptr_t buf, uint32_
             h.rip.store(0), h.count.store(0), h.tid.store(0), h.value.store(0);
             for (auto& x : h.caller) x.store(0);
             for (auto& x : h.regs) x.store(0);
-            h.cmp.store(0), h.ours.store(0), h.sum_um.store(0), h.max_um.store(0), h.sum_age_us.store(0);
         }
         g_tab[i].total.store(0), g_tab[i].dropped.store(0);
     }
     g_reads.store(0), g_stale.store(0), g_nmoves.store(0), g_gen.store(0);
     g_S.store(a3), g_buf.store(buf), g_off0.store(a0 - buf), g_off2.store(a2 - buf);
-    QueryPerformanceFrequency(&g_qpf);
     std::vector<DWORD> tids = thread_ids();
     s.threads = static_cast<uint32_t>(tids.size());
     uint32_t ok = 0, busy = 0, fail = 0;
@@ -405,8 +372,6 @@ void log_table(int dr, const char* what) {
         uint32_t count, tid;
         uint64_t value;
         uint64_t caller[4];
-        uint32_t cmp, ours;
-        uint64_t sum_um, max_um, sum_age_us;
         uint64_t regs[4];
     };
     std::vector<Row> rows;
@@ -414,7 +379,6 @@ void log_table(int dr, const char* what) {
         const uint64_t r = h.rip.load();
         if (r) rows.push_back({r, h.count.load(), h.tid.load(), h.value.load(),
                                {h.caller[0].load(), h.caller[1].load(), h.caller[2].load(), h.caller[3].load()},
-                               h.cmp.load(), h.ours.load(), h.sum_um.load(), h.max_um.load(), h.sum_age_us.load(),
                                {h.regs[0].load(), h.regs[1].load(), h.regs[2].load(), h.regs[3].load()}});
     }
     std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.count > y.count; });
@@ -437,13 +401,6 @@ void log_table(int dr, const char* what) {
              static_cast<unsigned long long>(rows[i].regs[0]), static_cast<unsigned long long>(rows[i].regs[1]),
              static_cast<unsigned long long>(rows[i].regs[2]), static_cast<unsigned long long>(rows[i].regs[3]),
              reinterpret_cast<void*>(g_addr[dr].load()));
-        if (rows[i].cmp)
-            logf(VISE_LOG_INFO, "      vs our pass: %u of %u accesses saw OUR pose (z < 1 mm, rotation same); z off by mean %.1f cm, "
-                 "max %.1f cm; our pass %.2f ms earlier on average", rows[i].ours, rows[i].cmp,
-                 double(rows[i].sum_um) / rows[i].cmp * 1e-4, double(rows[i].max_um) * 1e-4,
-                 double(rows[i].sum_age_us) / rows[i].cmp * 1e-3);
-        else if (dr <= 1 && g_mode.load() == 0)
-            logf(VISE_LOG_INFO, "      vs our pass: not compared (no snapshot for this buffer: garm_frag_hook off, or not skating)");
     }
 }
 
@@ -576,7 +533,6 @@ void tick(bool skating) {
         return;
     }
     s.S = p.skel, s.s_buf_before = p.buf, s.slot_a = sa, s.slot_h = sh;
-    g_slot_a.store(sa);
     logf(VISE_LOG_INFO, "arming for %u s: %s object translation %p (%u B, slot %d), SKEL_Head %p, S+0 %p (buffer %p); "
          "crouch on the board now", s.seconds, s.bone.c_str(), reinterpret_cast<void*>(a0), s.len_a, sa,
          reinterpret_cast<void*>(a2), reinterpret_cast<void*>(a3), reinterpret_cast<void*>(p.buf));

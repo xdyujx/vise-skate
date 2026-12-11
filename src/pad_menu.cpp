@@ -68,12 +68,7 @@ enum class Kind : uint8_t {
     dbg_wcache,
     dbg_bw_skel,
     dbg_bw_frame,
-    dbg_cap_inject,
-    dbg_frag_reapply,
     dbg_ovr_rel,
-    dbg_clone,         // 2026-12-09 garments2: render copy fix
-    dbg_probe_part,    // A/B probe: cycle the lifted kit part
-    dbg_probe_target,  // A/B probe: S / render copy
     // 2026-12-09 cardstyle2: Debug > Card position (the card anchors; hud_overlay pos_*)
     pos_open,
     pos_mode,          // edit the wheel slot / the skate card anchor
@@ -471,44 +466,11 @@ Host activate(const Item& it, bool view_on) {
             flash("Bone watch (%s): runs while skating", frame ? "frame" : "skeleton");
             return Host::none;
         }
-        case Kind::dbg_cap_inject: {
-            const bool on = !garments::cap_inject_on();
-            garments::menu_cap_inject_toggle(nullptr, on ? 1 : 0);
-            logf(VISE_LOG_INFO, "Debug: Clothes fix (garm_cap_inject) -> %s", on ? "on" : "off");
-            flash("Clothes fix %s", on ? "on" : "off");
-            return Host::none;
-        }
-        case Kind::dbg_frag_reapply: {
-            const bool on = !garments::frag_reapply_on();
-            garments::menu_frag_reapply_toggle(nullptr, on ? 1 : 0);
-            logf(VISE_LOG_INFO, "Debug: garments frag re-apply -> %s", on ? "on" : "off");
-            flash("Frag re-apply %s", on ? "on" : "off");
-            return Host::none;
-        }
         case Kind::dbg_ovr_rel: {
             const bool on = !garments::ovr_bind_on();
             garments::menu_ovr_bind_toggle(nullptr, on ? 1 : 0);
             logf(VISE_LOG_INFO, "Debug: garments bind-relative (ovr_rel) -> %s", on ? "on" : "off");
             flash("ovr_rel %s", on ? "on" : "off");
-            return Host::none;
-        }
-        case Kind::dbg_clone: {
-            const bool on = !garments::clone_fix_on();
-            garments::menu_clone_toggle(nullptr, on ? 1 : 0);
-            logf(VISE_LOG_INFO, "Debug: clothes fix render copy (garm_clone) -> %s", on ? "on" : "off");
-            flash("Render copy fix %s", on ? "on" : "off");
-            return Host::none;
-        }
-        case Kind::dbg_probe_part: {
-            const int pp = garments::probe_cycle();
-            if (pp < 0) flash("Probe off");
-            else if (pp == 99) flash("Probe: all bones lifted");
-            else flash("Probe: part %d lifted", pp);
-            return Host::none;
-        }
-        case Kind::dbg_probe_target: {
-            garments::probe_target_toggle();
-            flash("Probe target: %s", garments::probe_target_copy() ? "render copy" : "S");
             return Host::none;
         }
         case Kind::pos_open:

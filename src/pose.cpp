@@ -1562,7 +1562,7 @@ void clothes_diag_log() {
         }
         if (d.sib_overflow) PLOG("pose: clothes diag: ... and %u more calls from further skeletons", d.sib_overflow);
     }
-    // 0.8.0: index table per channel, the injection's categories so far, the sibling plans
+    // 0.8.0: index table per channel, the injection's categories so far
     for (int ch = 0; ch < 2; ++ch) {
         std::string c;
         for (int k = 0; k < skel::kInjCats; ++k) {
@@ -1588,18 +1588,6 @@ void clothes_diag_log() {
         PLOG("pose: clothes diag: injection so far (channels): %s; bones written %llu, one channel %llu, refused %llu",
              c.empty() ? "none" : c.c_str(), static_cast<unsigned long long>(st.inj_bones),
              static_cast<unsigned long long>(st.inj_partial), static_cast<unsigned long long>(st.inj_refused));
-        skel::SibInfo si[32];
-        const uint32_t n = skel::sib_list(si, 32);
-        uint32_t posed = 0;
-        for (uint32_t k = 0; k < n; ++k) posed += (si[k].mapped_local + si[k].mapped_object) ? 1u : 0u;
-        PLOG("pose: clothes diag: other skeletons covered: %u plans, %u with mapped bones (sibling bones written so "
-             "far %llu)",
-             n, posed, static_cast<unsigned long long>(st.sib_bones));
-        for (uint32_t k = 0; k < n; ++k)
-            PLOG("pose: clothes diag:   sibling %p: %u bones / %u slots: copy local %u, copy object %u, follow %u, "
-                 "posed %llu times",
-                 reinterpret_cast<void*>(si[k].skel), si[k].total, si[k].slots, si[k].mapped_local,
-                 si[k].mapped_object, si[k].follow, static_cast<unsigned long long>(si[k].applied));
     }
 }
 
@@ -1650,14 +1638,6 @@ void stats_tick() {
              static_cast<unsigned long long>(s.post_done - g_s.prev.post_done),
              static_cast<unsigned long long>(s.post_skipped - g_s.prev.post_skipped),
              static_cast<unsigned long long>(s.reanchored - g_s.prev.reanchored));
-    if (active && s.sib_plans)
-        PLOG("pose hook: last 1 s: sibling skeletons: %llu plans, %llu calls posed, %llu bones written, %llu skipped, "
-             "%llu torn snapshots",
-             static_cast<unsigned long long>(s.sib_plans),
-             static_cast<unsigned long long>(s.sib_calls - g_s.prev.sib_calls),
-             static_cast<unsigned long long>(s.sib_bones - g_s.prev.sib_bones),
-             static_cast<unsigned long long>(s.sib_skipped - g_s.prev.sib_skipped),
-             static_cast<unsigned long long>(s.sib_torn - g_s.prev.sib_torn));
     g_s.prev = s;
     g_s.published_prev = g_s.published;
 }
@@ -2064,13 +2044,12 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
         if (m != "output" && m != "after_writer")
             PWARN("pose: ini pose_mode=%s unknown (output | after_writer): using output", m.c_str());
         skel::hook_set_output_mode(g_s.output_mode);
-        // 0.8.0 (PORT.md section 21): injection per channel, bit-15 reading, sibling skeletons
+        // 0.8.0 (PORT.md section 21): injection per channel, bit-15 reading
         // 0.8.0b (animation-pipeline.md section 2): bit 15 = no track in this frame (the offset points at a shared
         // sentinel): never written; all-ones lanes in a bone's own private track = "not set this frame": written
+        // (2026-12-10 review S9: the pose_siblings sibling plans deleted)
         const bool over_bind = ini_int("pose_inject_over_bind", 1) != 0;
         skel::inj_config(1, over_bind);
-        const bool sibs = ini_int("pose_siblings", 0) != 0;
-        skel::sib_set_enabled(sibs);
         g_s.reanchor = ini_int("pose_reanchor", 1) != 0;
         g_s.reanchor_pre = ini_prefixes("pose_reanchor_prefixes", "GM_");
         {  // 0.8.8: pose_reanchor_anchor=limb|torso, pose_reanchor_source=game|bind
@@ -2084,9 +2063,9 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
             if (sn != "game" && sn != "bind") PWARN("pose: ini pose_reanchor_source=%s unknown (game | bind): game", sn.c_str());
         }
         PLOG("pose: injection per channel (bit-15 offsets never written, shared tracks refused), pose_inject_over_bind "
-             "%d; pose_siblings %d (default 0: the 0.7.2 'siblings' were other entities); pose_reanchor %d (%s: object "
+             "%d; pose_reanchor %d (%s: object "
              "= Skate anchor x inverse(game anchor) x game object; pose_reanchor_anchor %s, pose_reanchor_source %s)",
-             over_bind ? 1 : 0, sibs ? 1 : 0, g_s.reanchor ? 1 : 0, join(g_s.reanchor_pre).c_str(),
+             over_bind ? 1 : 0, g_s.reanchor ? 1 : 0, join(g_s.reanchor_pre).c_str(),
              g_s.reanchor_limb ? "limb (nearest Skate-posed ancestor; GM_U* skip leg bones up to SKEL_Pelvis)"
                                : "torso (0.8.0b: nearest SKEL_Pelvis / SKEL_Spine*, across limbs)",
              g_s.reanchor_bind ? "bind" : "game (frame locals)");

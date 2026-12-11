@@ -1191,7 +1191,6 @@ void watch_shutdown() {
 // the detour; the trampoline replays the 8 bytes and jumps back to entry+8. Neither range holds a gs:[0x58] load, a
 // RIP-relative operand or an absolute pointer, so larp's rewrites cannot touch them (checked by the signature).
 
-void cap_learn(uintptr_t src) noexcept;  // 2026-12-09 capture hook (defined below, used by pre_writer)
 void sim_note_writer() noexcept;    // 2026-12-09 cloth job hook (defined below, used by pre_writer)
 
 namespace {
@@ -1249,7 +1248,6 @@ struct Hook {
     alignas(64) std::atomic<uint64_t> l_sum{0}, l_max{0}, l_n{0};  // 2026-12-09 lean: ours per player call (QPC)
     alignas(64) std::atomic<uint64_t> t_other{0}, n_other{0}, other_seq{0};
     alignas(64) std::atomic<uint64_t> vq_calls{0};
-    alignas(64) std::atomic<uint64_t> t_sib{0};  // sibling plans applied (all their calls)
     std::atomic<uint64_t> post_done{0}, post_skipped{0}, reanchored{0};  // 0.8.0b post pass entries, re-anchored bones  // VirtualQuery walks done inside the hook (range cache misses)
 } g_h;
 #pragma warning(pop)
@@ -1594,474 +1592,8 @@ int hook_filter(EXCEPTION_POINTERS* ep) noexcept {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-// ---- 0.8.0 (2026-12-08, PORT.md section 21): sibling skeletons (clothes / hair / hat) ----
-// The 0.7.2 clothes diag: nothing rewrites the player's S after us, but ~27 other skeletons (799/799, 560/70, 313/63,
-// 125/125, 106/106, ...) are posed by the same job from the player's anim output and never read S, and the anim output
-// injection only reaches part of the bones. So each of those skeletons gets the player's posed records copied in after
-// its own writer call (plan made on the tick, see skeleton.hpp sib_tick).
-struct SibEntry {
-    int16_t slot, parent_slot, pslot;
-    uint8_t mode;  // 0 follow, 1 copy the player's local, 2 copy the player's object record
-};
-struct SibPlan {
-    uintptr_t S = 0, part0 = 0;
-    uint32_t slots = 0, total = 0;
-    uint32_t n_local = 0, n_object = 0, n_follow = 0;
-    std::vector<SibEntry> e;
-    std::atomic<uint64_t> seen_ms{0}, applied{0};
-    // 2026-12-09 garments: a skeleton linked to the player's entity (same entity matrix pointer S+8) found by the
-    // writer hook, the render palette hook or the tick's scan; applied under g_link_apply (not g_sib_on)
-    bool linked = false;
-    std::atomic<uint64_t> by_writer{0}, by_palette{0}, by_post{0};
-};
-constexpr int kMaxSibs = 32, kMaxCands = 32;
-std::atomic<SibPlan*> g_sib[kMaxSibs];
-std::atomic<uint64_t> g_sib_mask{0};  // bit sib_bit(S) set = a plan may exist for S
-std::atomic<uintptr_t> g_cand[kMaxCands];
-// 0.8.0b (2026-12-08, animation-pipeline.md section 4 / to-do 1): OFF by default. The 0.7.2 "siblings" were other
-// entities whose per-update frame reused the player's freed frame address (1-2 hits vs 26 player calls); garments are
-// parts of the player's own S. A candidate becomes a plan only if it was posed from the player's frame on >= 80 % of the
-// player's writer calls over a 2 s window (at least 20 calls); the rest are logged as rejected.
-std::atomic<bool> g_sib_on{false};
-std::atomic<uint32_t> g_cand_hits[32];
-std::vector<SibPlan*> g_sib_old;  // dropped plans: freed only after the hook is gone (tick / shutdown)
-std::atomic<uint64_t> g_sib_calls{0}, g_sib_bones{0}, g_sib_skipped{0}, g_sib_torn{0};
-inline uint64_t sib_bit(uintptr_t S) { return 1ull << (((S >> 4) ^ (S >> 12)) & 63); }
-
-// ---- 2026-12-09 garments (notes/2026-12-09-garments.md, PORT.md section 46) ----
-// Other skeleton objects of the PLAYER's entity: any skeleton S' != S whose entity matrix pointer (S'+8) is the
-// player's (S+8). The 0.7.2 / 0.8.0 sibling search matched only "posed from the player's anim output frame" and found
-// other entities; a per-drawable / per-component skeleton of the player (frame-consumer component skeletons
-// comp+0x60 posed by 0x048B4960 -> 0x04DA4C60 -> 0x04DA4D50 -> 0x04DA5670 -> 0x04DA5740 with the batch's final frame,
-// the fragment cache's second skeleton cache+0x110 skinned into the render set +0x1D8 by 0x00079D80, or anything else
-// that keeps its own pose buffer) would carry the same entity matrix pointer. Sources: kLinkWriter (a writer call),
-// kLinkPalette (the render palette builder 0x04E332B0 was asked for it), kLinkScan (the tick found it in memory reachable
-// from the ped), kLinkShared (only shares a skeleton-data part pointer with the player: logged, never planned).
-enum : uint32_t { kLinkWriter = 1, kLinkPalette = 2, kLinkScan = 4, kLinkShared = 8 };
-constexpr int kMaxLinks = 16;
-std::atomic<bool> g_link_on{false};      // detection (writer + palette hooks) and the tick's plans
-std::atomic<bool> g_link_apply{false};   // write our pose into linked skeletons
-std::atomic<bool> g_link_post{false};    // ... also from the player's own post-writer pass (not only at their writer
-                                         // call / right before their palette build)
-std::atomic<uintptr_t> g_pl_ent{0};      // player's S+8 (entity matrix pointer), published by the tick
-std::atomic<uintptr_t> g_pl_part[kMaxParts];
-std::atomic<uint32_t> g_pl_nparts{0};
-struct LinkCand {
-    std::atomic<uintptr_t> S{0};
-    std::atomic<uint32_t> src{0};
-    std::atomic<uint64_t> writer{0}, palette{0}, shared{0};
-    std::atomic<uintptr_t> ret{0};  // last caller (image RVA)
-};
-LinkCand g_link[kMaxLinks];
-std::atomic<uint64_t> g_link_overflow{0};
-
-LinkCand* link_slot(uintptr_t S) noexcept {
-    for (auto& c : g_link)
-        if (c.S.load(std::memory_order_relaxed) == S) return &c;
-    for (auto& c : g_link) {
-        uintptr_t z = 0;
-        if (c.S.compare_exchange_strong(z, S, std::memory_order_relaxed)) return &c;
-    }
-    g_link_overflow.fetch_add(1, std::memory_order_relaxed);
-    return nullptr;
-}
-
-// hook side (writer / palette), for a skeleton that is not the player's: same entity matrix, or a shared data part
-// (a pure read of S'+0x08 / S'+0x18: the caller is about to read them itself)
-uint32_t link_classify(uintptr_t S) noexcept {
-    __try {
-        const uintptr_t ent = g_pl_ent.load(std::memory_order_relaxed);
-        if (!ent || !S) return 0;
-        uintptr_t e = 0, p0 = 0;
-        std::memcpy(&e, reinterpret_cast<const void*>(S + 0x08), 8);
-        if (e == ent) return 1;
-        std::memcpy(&p0, reinterpret_cast<const void*>(S + 0x18), 8);
-        const uint32_t n = g_pl_nparts.load(std::memory_order_relaxed);
-        for (uint32_t i = 1; i < n && i < kMaxParts; ++i)  // part 0 (the body) is shared by every ped of the model
-            if (p0 && p0 == g_pl_part[i].load(std::memory_order_relaxed)) return 2;
-        return 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
-}
-void link_note(uintptr_t S, uint32_t src, uintptr_t ret) noexcept {
-    LinkCand* c = link_slot(S);
-    if (!c) return;
-    c->src.fetch_or(src, std::memory_order_relaxed);
-    if (src & kLinkWriter) c->writer.fetch_add(1, std::memory_order_relaxed);
-    if (src & kLinkPalette) c->palette.fetch_add(1, std::memory_order_relaxed);
-    if (src & kLinkShared) c->shared.fetch_add(1, std::memory_order_relaxed);
-    c->ret.store(ret, std::memory_order_relaxed);
-}
-
-// player's records after our apply: two buffers, each with a sequence (odd while written) and a per-slot generation
-struct Snap {
-    std::atomic<uint32_t> seq{0};
-    uint32_t gen = 0;
-    uint64_t made_ms = 0;
-    uint32_t sgen[kMaxBones] = {};
-    Rec L[kMaxBones], O[kMaxBones];
-};
-Snap g_snap[2];
-std::atomic<int> g_snap_latest{-1};
-uint32_t g_snap_gen = 0;
-
-// 2026-12-09 frag sync (bone watch run 2): the fragment-instance skeleton sync 0x04E2B9F0 (via the one-bone composer
-// 0x04DA4E20) rewrites S's object records with the GAME's pose on another thread (~14 Hz), after our post-writer
-// pass: shirt (GM_U01_C_Spine3_CF) and head both. Our fix: a full copy of every local + object record of S right after
-// our pass (all K slots), written back into S right after each 0x04E2B9F0 call for the player's fragment instance.
-struct FullSnap {
-    std::atomic<uint32_t> seq{0};
-    uintptr_t S = 0, buf = 0;
-    uint32_t slots = 0;
-    uint64_t made_ms = 0, qpc = 0;
-    Rec L[kMaxBones], O[kMaxBones];
-    Rec R{};  // garments2: the root record (parent of the free roots; the render copy's recompose uses it)
-};
-FullSnap g_fs[2];
-std::atomic<int> g_fs_latest{-1};
-std::atomic<bool> g_frag_on{false};  // ini garm_frag_hook (the hook installs at the first ride)
-
-void full_snap_take(uintptr_t S) {
-    uintptr_t buf = 0;
-    uint32_t slots = 0;
-    std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-    std::memcpy(&slots, reinterpret_cast<const void*>(S + 0x1D8), 4);
-    if (buf < 0x10000 || !slots || slots > kMaxBones) return;
-    const int w = g_fs_latest.load(std::memory_order_relaxed) == 0 ? 1 : 0;
-    FullSnap& sn = g_fs[w];
-    sn.seq.fetch_add(1, std::memory_order_acq_rel);  // odd: being written
-    std::memcpy(sn.L, reinterpret_cast<const void*>(buf), size_t(slots) * sizeof(Rec));
-    std::memcpy(sn.O, reinterpret_cast<const void*>(buf + (uintptr_t(slots) + 1) * 0x30), size_t(slots) * sizeof(Rec));
-    std::memcpy(&sn.R, reinterpret_cast<const void*>(buf + uintptr_t(slots) * 0x30), sizeof(Rec));
-    sn.S = S, sn.buf = buf, sn.slots = slots;
-    sn.made_ms = GetTickCount64();
-    LARGE_INTEGER q;
-    QueryPerformanceCounter(&q);
-    sn.qpc = static_cast<uint64_t>(q.QuadPart);
-    sn.seq.fetch_add(1, std::memory_order_release);  // even: complete
-    g_fs_latest.store(w, std::memory_order_release);
-}
-
-// ---- 2026-12-09 garments2: the player's render copy (set B, 0x035B6940) and the per-part A/B probe ----
-// (skeleton.hpp "garments2" and notes/2026-12-09-garments.md section 7). The copy is a stack skeleton made by 0x040A8FF0
-// from S: same entity matrix pointer (+8), same parts (+0x18...), same counts; its pose buffer is on the stack too. It
-// is posed by the writer (through our detour) from the game's frame, then 0x04DA4DB0 recomposes its objects from its
-// locals, then 0x003B1680 palettes it. We copy our full post-pass snapshot (locals + objects) in right after the
-// writer: the recompose then gives our objects again (locals consistent, root identity in both).
-std::atomic<bool> g_clone_on{false};
-#pragma warning(push)
-#pragma warning(disable : 4324)  // cache-line padding is the point (alignas below)
-struct CloneState {
-    std::atomic<bool> off{false};
-    alignas(64) std::atomic<uint64_t> matched{0}, stack{0}, heap{0}, applied{0}, stale{0}, layout{0};
-    std::atomic<uint64_t> before_um{0}, after_um{0};
-    std::atomic<int> before_slot{-1};
-    std::atomic<uint64_t> chain_ms{0};
-    uintptr_t chain[6] = {};
-    std::atomic<uint32_t> nchain{0};
-    char fault[200] = {};
-} g_cl;
-#pragma warning(pop)
-
-// probe: slot -> part map built by the tick for one S (published by storing S last)
-struct ProbeMap {
-    std::atomic<uintptr_t> S{0};
-    uint32_t slots = 0;
-    uint8_t part[kMaxBones] = {};  // 0xFF = no bone in this slot
-    uint8_t root[kMaxBones] = {};  // 1 = the bone's parent is in another part (or none)
-};
-ProbeMap g_pm;
-std::atomic<int> g_probe_part{-1}, g_probe_target{0};
-std::atomic<float> g_probe_cm{30.0f};
-std::atomic<uint64_t> g_probe_s{0}, g_probe_copy{0};
-std::atomic<uint32_t> g_probe_slots{0};
-
-// records of one pose buffer (loc / obj: K records each); the map must be the player's S (same record layout in the
-// copy). Hook threads, under SEH of the caller.
-void probe_apply(Rec* loc, Rec* obj, uint32_t slots, bool copy) noexcept {
-    const int part = g_probe_part.load(std::memory_order_relaxed);
-    if (part < 0 || g_probe_target.load(std::memory_order_relaxed) != (copy ? 1 : 0)) return;
-    if (!g_pm.S.load(std::memory_order_acquire) || g_pm.slots != slots) return;
-    const float dz = g_probe_cm.load(std::memory_order_relaxed) * 0.01f;
-    uint32_t n = 0;
-    for (uint32_t sl = 0; sl < slots && sl < kMaxBones; ++sl) {
-        const uint8_t pp = g_pm.part[sl];
-        if (pp == 0xFF || (part != 99 && pp != part)) continue;
-        if (!copy) obj[sl].t[2] += dz;               // what the palette reads (model space, z up)
-        if (g_pm.root[sl]) loc[sl].t[2] += dz;       // what a recompose from locals reads (parent space)
-        ++n;
-    }
-    g_probe_slots.store(n, std::memory_order_relaxed);
-    (copy ? g_probe_copy : g_probe_s).fetch_add(1, std::memory_order_relaxed);
-}
-
-// S after our pass (post_writer / frag re-apply), probe target 0
-void probe_apply_S(uintptr_t S) noexcept {
-    if (g_probe_part.load(std::memory_order_relaxed) < 0 || g_probe_target.load(std::memory_order_relaxed) != 0) return;
-    if (g_pm.S.load(std::memory_order_acquire) != S) return;
-    uintptr_t buf = 0;
-    uint32_t slots = 0;
-    std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-    std::memcpy(&slots, reinterpret_cast<const void*>(S + 0x1D8), 4);
-    if (buf < 0x10000 || slots != g_pm.slots) return;
-    probe_apply(reinterpret_cast<Rec*>(buf), reinterpret_cast<Rec*>(buf + (uintptr_t(slots) + 1) * 0x30), slots, false);
-}
-
-int clone_filter(EXCEPTION_POINTERS* ep) noexcept {
-    const uintptr_t at = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
-    const bool img = g_base && at >= g_base && at < g_base + kImageSize;
-    std::snprintf(g_cl.fault, sizeof(g_cl.fault), "exception 0x%08lX at %s+0x%llX (access %llX)",
-                  ep->ExceptionRecord->ExceptionCode, img ? "image" : "abs",
-                  static_cast<unsigned long long>(img ? at - g_base : at),
-                  ep->ExceptionRecord->NumberParameters >= 2
-                      ? static_cast<unsigned long long>(ep->ExceptionRecord->ExceptionInformation[1])
-                      : 0ull);
-    return EXCEPTION_EXECUTE_HANDLER;
-}
-
-// writer detour, a call for a skeleton that is not the player's S: a copy of the player? Two guarded 8-byte reads
-// (the writer is about to read the same header itself).
-bool clone_match(uintptr_t S) noexcept {
-    if (!S || !g_clone_on.load(std::memory_order_relaxed) || g_cl.off.load(std::memory_order_relaxed)) return false;
-    const uintptr_t ent = g_pl_ent.load(std::memory_order_relaxed);
-    const uintptr_t p0 = g_pl_part[0].load(std::memory_order_relaxed);
-    if (!ent || !p0) return false;
-    __try {
-        uintptr_t e = 0, q0 = 0;
-        std::memcpy(&e, reinterpret_cast<const void*>(S + 0x08), 8);
-        if (e != ent) return false;
-        std::memcpy(&q0, reinterpret_cast<const void*>(S + 0x18), 8);
-        return q0 == p0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-// after the game's writer posed the copy: our snapshot in (all K locals + objects), measured before and read back after
-void clone_after(uintptr_t S) noexcept {
-    g_cl.matched.fetch_add(1, std::memory_order_relaxed);
-    // which caller (once a second; RtlCaptureStackBackTrace walks the game's unwind data)
-    const uint64_t now = GetTickCount64();
-    uint64_t last = g_cl.chain_ms.load(std::memory_order_relaxed);
-    if (now - last >= 1000 && g_cl.chain_ms.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
-        void* fr[8] = {};
-        const USHORT n = RtlCaptureStackBackTrace(1, 7, fr, nullptr);
-        uint32_t k = 0;
-        for (USHORT i = 0; i < n && k < 6; ++i) {
-            uintptr_t a = reinterpret_cast<uintptr_t>(fr[i]);
-            if (g_base && a >= g_base && a < g_base + kImageSize) a -= g_base;
-            g_cl.chain[k++] = a;
-        }
-        g_cl.nchain.store(k, std::memory_order_relaxed);
-    }
-    __try {
-        const NT_TIB* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-        const uintptr_t lo = reinterpret_cast<uintptr_t>(tib->StackLimit), hi = reinterpret_cast<uintptr_t>(tib->StackBase);
-        const bool on_stack = S >= lo && S < hi;
-        (on_stack ? g_cl.stack : g_cl.heap).fetch_add(1, std::memory_order_relaxed);
-        uintptr_t buf = 0;
-        uint32_t total = 0, slots = 0;
-        std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-        std::memcpy(&total, reinterpret_cast<const void*>(S + 0x1D4), 4);
-        std::memcpy(&slots, reinterpret_cast<const void*>(S + 0x1D8), 4);
-        const int w = g_fs_latest.load(std::memory_order_acquire);
-        if (w < 0) {
-            g_cl.stale.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        FullSnap& sn = g_fs[w];
-        const uint32_t seq = sn.seq.load(std::memory_order_acquire);
-        uint32_t ptotal = 0;
-        std::memcpy(&ptotal, reinterpret_cast<const void*>(sn.S + 0x1D4), 4);
-        if (buf < 0x10000 || !slots || slots != sn.slots || total != ptotal) {
-            g_cl.layout.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        if ((seq & 1) || GetTickCount64() - sn.made_ms > 200) {
-            g_cl.stale.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        Rec* loc = reinterpret_cast<Rec*>(buf);
-        Rec* obj = reinterpret_cast<Rec*>(buf + (uintptr_t(slots) + 1) * 0x30);
-        float worst = 0;
-        int worst_sl = -1;
-        for (uint32_t sl = 0; sl < slots; ++sl) {
-            const float dx = obj[sl].t[0] - sn.O[sl].t[0], dy = obj[sl].t[1] - sn.O[sl].t[1], dz = obj[sl].t[2] - sn.O[sl].t[2];
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > worst) worst = d2, worst_sl = static_cast<int>(sl);
-        }
-        std::memcpy(loc, sn.L, size_t(slots) * sizeof(Rec));
-        std::memcpy(reinterpret_cast<void*>(buf + uintptr_t(slots) * 0x30), &sn.R, sizeof(Rec));  // root as in S
-        std::memcpy(obj, sn.O, size_t(slots) * sizeof(Rec));
-        if (sn.seq.load(std::memory_order_acquire) != seq) {  // torn: the snapshot was rewritten meanwhile
-            g_cl.stale.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        float after = 0;
-        for (uint32_t sl = 0; sl < slots; ++sl) {  // readback
-            const float dx = obj[sl].t[0] - sn.O[sl].t[0], dy = obj[sl].t[1] - sn.O[sl].t[1], dz = obj[sl].t[2] - sn.O[sl].t[2];
-            after = std::max(after, dx * dx + dy * dy + dz * dz);
-        }
-        worst = std::sqrt(worst);
-        after = std::sqrt(after);
-        if (std::isfinite(worst) && static_cast<uint64_t>(worst * 1e6f) > g_cl.before_um.load(std::memory_order_relaxed)) {
-            atomic_max(g_cl.before_um, static_cast<uint64_t>(worst * 1e6f));
-            g_cl.before_slot.store(worst_sl, std::memory_order_relaxed);
-        }
-        if (std::isfinite(after)) atomic_max(g_cl.after_um, static_cast<uint64_t>(after * 1e6f));
-        probe_apply(loc, obj, slots, true);
-        g_cl.applied.fetch_add(1, std::memory_order_relaxed);
-    } __except (clone_filter(GetExceptionInformation())) {
-        g_cl.off.store(true);
-    }
-}
-
-// post_writer, under `reading`, after apply_frame(S, f) succeeded: copy the records our frame touched
-void snap_take(uintptr_t S, const PoseFrame& f) {
-    uintptr_t buf = 0;
-    std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-    const int w = g_snap_latest.load(std::memory_order_relaxed) == 0 ? 1 : 0;
-    Snap& sn = g_snap[w];
-    sn.seq.fetch_add(1, std::memory_order_acq_rel);  // odd: being written
-    const uint32_t gen = ++g_snap_gen;
-    const Rec* loc = reinterpret_cast<const Rec*>(buf);
-    const Rec* obj = reinterpret_cast<const Rec*>(buf + (uintptr_t(f.slots) + 1) * 0x30);
-    for (uint32_t i = 0; i < f.n; ++i) {
-        const int sl = f.e[i].slot;
-        if (sl < 0 || static_cast<uint32_t>(sl) >= f.slots) continue;
-        sn.L[sl] = loc[sl];
-        sn.O[sl] = obj[sl];
-        sn.sgen[sl] = gen;
-    }
-    sn.gen = gen;
-    sn.made_ms = GetTickCount64();
-    sn.seq.fetch_add(1, std::memory_order_release);  // even: complete
-    g_snap_latest.store(w, std::memory_order_release);
-}
-
-// hook, non-player call whose anim output is the player's: remember S for the tick (no plan yet)
-void sib_note(uintptr_t S) noexcept {
-    for (int i = 0; i < kMaxCands; ++i)
-        if (g_cand[i].load(std::memory_order_relaxed) == S) {
-            g_cand_hits[i].fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-    for (int i = 0; i < kMaxCands; ++i) {
-        uintptr_t z = 0;
-        if (g_cand[i].compare_exchange_strong(z, S, std::memory_order_relaxed)) {
-            g_cand_hits[i].store(1, std::memory_order_relaxed);
-            return;
-        }
-    }
-}
-
-// hook, after the original writer of sibling S: our records into S
-void sib_apply_seh(uintptr_t S, SibPlan& pl) noexcept {
-    __try {
-        uintptr_t buf = 0, part0 = 0, ent = 0;
-        uint32_t total = 0, slots = 0;
-        std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-        std::memcpy(&ent, reinterpret_cast<const void*>(S + 0x08), 8);
-        std::memcpy(&part0, reinterpret_cast<const void*>(S + 0x18), 8);
-        std::memcpy(&total, reinterpret_cast<const void*>(S + 0x1D4), 4);
-        std::memcpy(&slots, reinterpret_cast<const void*>(S + 0x1D8), 4);
-        // 2026-12-09 garments: a linked plan is written only while S still belongs to the player's entity (a freed /
-        // reused skeleton fails this); its "seen" time is kept by the hooks' sightings and the tick's check, not here
-        if (pl.linked) {
-            if (ent != g_pl_ent.load(std::memory_order_relaxed)) {
-                g_sib_skipped.fetch_add(1, std::memory_order_relaxed);
-                return;
-            }
-        } else {
-            pl.seen_ms.store(GetTickCount64(), std::memory_order_relaxed);
-        }
-        if (pl.e.empty()) return;
-        const int w = g_snap_latest.load(std::memory_order_acquire);
-        if (slots != pl.slots || total != pl.total || part0 != pl.part0 || buf < 0x10000 || w < 0) {
-            g_sib_skipped.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        const Snap& sn = g_snap[w];
-        const uint32_t seq = sn.seq.load(std::memory_order_acquire);
-        if ((seq & 1) || GetTickCount64() - sn.made_ms > kStaleMs) {
-            g_sib_skipped.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        const uint32_t gen = sn.gen;
-        Rec* loc = reinterpret_cast<Rec*>(buf);
-        Rec* root = reinterpret_cast<Rec*>(buf + uintptr_t(slots) * 0x30);
-        Rec* obj = reinterpret_cast<Rec*>(buf + (uintptr_t(slots) + 1) * 0x30);
-        uint64_t wrote = 0;
-        for (const SibEntry& e : pl.e) {
-            const Rec& P = e.parent_slot < 0 ? *root : obj[e.parent_slot];
-            Rec& L = loc[e.slot];
-            Rec& O = obj[e.slot];
-            const bool have = e.mode != 0 && sn.sgen[e.pslot] == gen;
-            if (have && e.mode == 1) {
-                Rec l = L;
-                std::memcpy(l.q, sn.L[e.pslot].q, 16);
-                for (int k = 0; k < 3; ++k) l.t[k] = sn.L[e.pslot].t[k];
-                L = l;
-                compose(P, l, O);
-                ++wrote;
-            } else if (have && e.mode == 2) {
-                const Rec& so = sn.O[e.pslot];
-                float pc[4] = {-P.q[0], -P.q[1], -P.q[2], P.q[3]};
-                Rec o = O, l = L;
-                std::memcpy(o.q, so.q, 16);
-                for (int k = 0; k < 3; ++k) o.t[k] = so.t[k];
-                q_mul(pc, o.q, l.q);
-                q_norm(l.q);
-                const float d[3] = {o.t[0] - P.t[0], o.t[1] - P.t[1], o.t[2] - P.t[2]};
-                float r[3];
-                q_rot(pc, d, r);
-                for (int k = 0; k < 3; ++k) l.t[k] = P.s[k] != 0.0f ? r[k] / P.s[k] : r[k];
-                L = l;
-                O = o;
-                ++wrote;
-            } else {
-                const Rec l = L;
-                compose(P, l, O);
-            }
-        }
-        if (sn.seq.load(std::memory_order_acquire) != seq) g_sib_torn.fetch_add(1, std::memory_order_relaxed);
-        g_sib_calls.fetch_add(1, std::memory_order_relaxed);
-        g_sib_bones.fetch_add(wrote, std::memory_order_relaxed);
-        pl.applied.fetch_add(1, std::memory_order_relaxed);
-    } __except (hook_filter(GetExceptionInformation())) {
-        if (pl.linked) g_link_apply.store(false);  // 2026-12-09 garments: only the linked writes go off
-        else g_h.off.store(true);
-    }
-}
-
-inline SibPlan* plan_for(uintptr_t S) noexcept {
-    for (auto& a : g_sib) {
-        SibPlan* pl = a.load(std::memory_order_acquire);
-        if (pl && pl->S == S) return pl;
-    }
-    return nullptr;
-}
-inline bool plan_allowed(const SibPlan& pl) noexcept {
-    return pl.linked ? g_link_apply.load(std::memory_order_relaxed) : g_sib_on.load(std::memory_order_relaxed);
-}
-inline void sib_after(uintptr_t S) noexcept {
-    if (SibPlan* pl = plan_for(S); pl && plan_allowed(*pl)) {
-        if (pl->linked) pl->by_writer.fetch_add(1, std::memory_order_relaxed);
-        sib_apply_seh(S, *pl);
-    }
-}
-// 2026-12-09 garments: the player's post-writer pass also writes every linked skeleton (for buffers that are not
-// posed by the writer, or are posed before the player's writer call in the frame)
-inline void link_post_apply() noexcept {
-    if (!g_link_apply.load(std::memory_order_relaxed) || !g_link_post.load(std::memory_order_relaxed)) return;
-    for (auto& a : g_sib) {
-        SibPlan* pl = a.load(std::memory_order_acquire);
-        if (!pl || !pl->linked || pl->e.empty()) continue;
-        pl->by_post.fetch_add(1, std::memory_order_relaxed);
-        sib_apply_seh(pl->S, *pl);
-    }
-}
+// 2026-12-10 review S9: the parked garment experiments (pose_siblings sibling plans, garm_link linked skeletons,
+// garm_clone render copy, garm_frag sync re-apply, garm_probe A/B lift) deleted; the cloth job feed (garm_sim_*) stays.
 
 void take_front() {
     if (g_h.latest.load(std::memory_order_acquire) & 4)
@@ -2344,7 +1876,6 @@ void pre_writer(uintptr_t S, uintptr_t src, uintptr_t idx, uintptr_t ret) noexce
         g_h.player_src.store(src, std::memory_order_relaxed);
         g_h.player_idx.store(idx, std::memory_order_relaxed);
         sim_note_writer();  // 2026-12-09 simulated layers: when the player's writer last ran (order vs the cloth job)
-        cap_learn(src);  // 2026-12-09 capture hook: the player's director, from the capture record with this frame
         if (g_h.reading.exchange(1, std::memory_order_acquire)) {
             g_h.busy.fetch_add(1, std::memory_order_relaxed);
             return;
@@ -2392,14 +1923,7 @@ void post_writer(uintptr_t S) noexcept {
         } else if (apply_frame(S, f, g_inj_valid && g_inj_made == f.made_ms && g_h.output.load() ? g_inj_full : nullptr)) {
             g_h.applied.fetch_add(1, std::memory_order_relaxed);
             reanchor_apply(S);  // 0.8.0b
-            if (g_sib_on.load(std::memory_order_relaxed) || g_link_on.load(std::memory_order_relaxed)) {
-                snap_take(S, f);    // 0.8.0: for the sibling skeletons (2026-12-09: and the linked ones)
-                link_post_apply();  // 2026-12-09 garments
-            }
-            if (g_frag_on.load(std::memory_order_relaxed) || g_clone_on.load(std::memory_order_relaxed))
-                full_snap_take(S);  // 2026-12-09 frag sync; garments2: the render copy's source
             diag_snapshot(S);
-            probe_apply_S(S);  // garments2 A/B probe (target S), after every snapshot of our pass
         }
         g_h.reading.store(0, std::memory_order_release);
     } __except (hook_filter(GetExceptionInformation())) {
@@ -2455,22 +1979,14 @@ void __fastcall writer_detour(uintptr_t S, void* src, void* idx) {
     // caller's return address as an image RVA (absolute when outside the image)
     uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
     if (g_base && ret >= g_base && ret < g_base + kImageSize) ret -= g_base;
-    // 0.8.0: the ~6000 other writer calls a second cost a thread-local count (flushed every 64), one compare against
-    // the player's S, one against the player's anim output (sibling detection) and one mask test (sibling plans); no
-    // shared atomic RMW per call (0.7.2 did a fetch_add on a shared counter for every call of every ped).
+    // 0.8.0: the ~6000 other writer calls a second cost a thread-local count (flushed every 64) and one compare against
+    // the player's S; no shared atomic RMW per call (0.7.2 did a fetch_add on a shared counter for every call of every
+    // ped). 2026-12-10 review S9: the sibling / linked / render-copy experiments on this path deleted.
     static thread_local uint32_t tl_calls = 0;
     if ((++tl_calls & 63) == 0) g_h.calls.fetch_add(64, std::memory_order_relaxed);
     if (!S || S != g_h.skel.load(std::memory_order_relaxed)) {
-        if (g_d.sib_on.load(std::memory_order_relaxed))
+        if (g_d.sib_on.load(std::memory_order_relaxed))  // the once-per-ride clothes diag
             note_sibling(S, reinterpret_cast<uintptr_t>(src), reinterpret_cast<uintptr_t>(idx), ret);
-        const bool sib = S && (g_sib_mask.load(std::memory_order_relaxed) & sib_bit(S)) != 0;
-        if (!sib && S && reinterpret_cast<uintptr_t>(src) == g_h.player_src.load(std::memory_order_relaxed) &&
-            g_sib_on.load(std::memory_order_relaxed))
-            sib_note(S);
-        if (g_link_on.load(std::memory_order_relaxed)) {  // 2026-12-09 garments: a skeleton of the player's entity?
-            if (const uint32_t lc = link_classify(S)) link_note(S, lc == 1 ? kLinkWriter : kLinkShared, ret);
-        }
-        const bool copy = clone_match(S);  // garments2: the player's render copy (0x035B6940)?
         if ((tl_calls & 255) == 1) {  // every 256th call of a thread is timed: the per-writer baseline
             const uint64_t a = qpc_now();
             g_h.tramp(S, src, idx);
@@ -2478,13 +1994,6 @@ void __fastcall writer_detour(uintptr_t S, void* src, void* idx) {
             g_h.n_other.fetch_add(1, std::memory_order_relaxed);
         } else {
             g_h.tramp(S, src, idx);
-        }
-        if (copy) clone_after(S);
-        if (sib && !g_h.off.load(std::memory_order_relaxed) &&
-            (g_sib_on.load(std::memory_order_relaxed) || g_link_apply.load(std::memory_order_relaxed))) {
-            const uint64_t a = qpc_now();
-            sib_after(S);
-            g_h.t_sib.fetch_add(qpc_now() - a, std::memory_order_relaxed);
         }
         return;
     }
@@ -2514,150 +2023,7 @@ void __fastcall writer_detour(uintptr_t S, void* src, void* idx) {
     g_h.l_n.fetch_add(1, std::memory_order_relaxed);
 }
 
-// ---- 2026-12-09 garments: the render palette builder 0x04E332B0 (pass-through detour + linked-skeleton write) ----
-// [ghidra] 0x00079D80 (called per render entity by 0x01648F60, 0x04EEABD0, 0x04F13A50, 0x053E2300) builds an entity's
-// skinning matrix set: S = entity->vt[0xA8]() (or the fragment cache's second skeleton cache+0x110 for the set at
-// render object +0x1D8), then 0x04E332B0(S, out, ...) -> 0x04E333F0 reads S's CURRENT pose buffer (object records;
-// bones past part 0 relative to a reference bone S+0x198 with their part's inverse binds; bones flagged in the bitset
-// after the parent table collapse to their nearest unflagged ancestor) into 3x4 matrices. This is the last CPU read of
-// a skeleton before skinning. The detour only counts / compares, and (link apply) writes our pose into a LINKED
-// skeleton right before its palette is built. Args: rcx S, rdx out, r8d, r9 remap, then u16, u8, u8 on the stack.
-using PalFn = void(__fastcall*)(uintptr_t, void*, uint32_t, void*, uint32_t, uint32_t, uint32_t);
-constexpr uintptr_t kPalRva = 0x04E332B0;
-// 41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 58 | 0F B7 AC 24 C0 00 00 00 (movzx ebp, word [rsp+0xC0]) |
-// 44 89 C7 | 44 8B 81 D4 01 00 00 (mov r8d, [rcx+0x1D4]) | 44 0F B6 A4 24 C8 00 00 00: no RIP operand, no gs:[0x58]
-constexpr uint8_t kPalSig[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83,
-                               0xEC, 0x58, 0x0F, 0xB7, 0xAC, 0x24, 0xC0, 0x00, 0x00, 0x00, 0x44, 0x89, 0xC7, 0x44,
-                               0x8B, 0x81, 0xD4, 0x01, 0x00, 0x00, 0x44, 0x0F, 0xB6, 0xA4, 0x24, 0xC8, 0x00, 0x00, 0x00};
-constexpr int kMaxWatch = 8;
-#pragma warning(push)
-#pragma warning(disable : 4324)  // cache-line padding is the point (alignas below)
-struct PalHook {
-    bool installed = false;
-    uintptr_t target = 0;
-    uint8_t* stub = nullptr;
-    uint64_t orig8 = 0;
-    PalFn tramp = nullptr;
-    std::atomic<bool> off{false};
-    alignas(64) std::atomic<uint64_t> calls{0};
-    alignas(64) std::atomic<uint64_t> player{0}, linked{0}, shared{0}, applied{0}, checked{0}, held{0};
-    std::atomic<uint64_t> max_um{0};  // largest watched-bone distance S vs our snapshot at a player palette build (um)
-    std::atomic<int16_t> watch[kMaxWatch];
-    std::atomic<uint32_t> nwatch{0};
-    std::atomic<int> check_lock{0};
-    char fault[200] = {};
-} g_pal;
-#pragma warning(pop)
-
-int pal_filter(EXCEPTION_POINTERS* ep) noexcept {
-    const uintptr_t at = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
-    std::snprintf(g_pal.fault, sizeof(g_pal.fault), "exception 0x%08lX at %s+0x%llX", ep->ExceptionRecord->ExceptionCode,
-                  g_base && at >= g_base && at < g_base + kImageSize ? "image" : "abs",
-                  static_cast<unsigned long long>(g_base && at >= g_base && at < g_base + kImageSize ? at - g_base : at));
-    return EXCEPTION_EXECUTE_HANDLER;
-}
-
-// player's palette build: do S's watched records hold our latest post-writer snapshot?
-void pal_check_player(uintptr_t S) noexcept {
-    if (g_pal.check_lock.exchange(1, std::memory_order_acquire)) return;
-    __try {
-        const int w = g_snap_latest.load(std::memory_order_acquire);
-        uintptr_t buf = 0;
-        uint32_t slots = 0;
-        std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-        std::memcpy(&slots, reinterpret_cast<const void*>(S + 0x1D8), 4);
-        const uint32_t nw = std::min<uint32_t>(g_pal.nwatch.load(std::memory_order_relaxed), kMaxWatch);
-        if (w >= 0 && buf >= 0x10000 && nw) {
-            const Snap& sn = g_snap[w];
-            const uint32_t seq = sn.seq.load(std::memory_order_acquire);
-            if (!(seq & 1)) {
-                const Rec* obj = reinterpret_cast<const Rec*>(buf + (uintptr_t(slots) + 1) * 0x30);
-                float worst = 0;
-                bool any = false;
-                for (uint32_t k = 0; k < nw; ++k) {
-                    const int sl = g_pal.watch[k].load(std::memory_order_relaxed);
-                    if (sl < 0 || static_cast<uint32_t>(sl) >= slots || sn.sgen[sl] != sn.gen) continue;
-                    const float dx = obj[sl].t[0] - sn.O[sl].t[0], dy = obj[sl].t[1] - sn.O[sl].t[1],
-                                dz = obj[sl].t[2] - sn.O[sl].t[2];
-                    worst = std::max(worst, std::sqrt(dx * dx + dy * dy + dz * dz));
-                    any = true;
-                }
-                if (any && sn.seq.load(std::memory_order_acquire) == seq && std::isfinite(worst)) {
-                    g_pal.checked.fetch_add(1, std::memory_order_relaxed);
-                    if (worst < 0.001f) g_pal.held.fetch_add(1, std::memory_order_relaxed);
-                    atomic_max(g_pal.max_um, static_cast<uint64_t>(worst * 1e6f));
-                }
-            }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
-    g_pal.check_lock.store(0, std::memory_order_release);
-}
-
-// 2026-12-09 garments (ini garm_pal_reapply, default 0): right before the player's palette is built, copy our latest
-// post-writer snapshot (locals + objects of every record our frame wrote) back into S: the last CPU write that lands
-// before skinning, in case anything between the writer and the render reads (IK / physics / fragment sync) rewrote S.
-std::atomic<bool> g_pal_reapply{false};
-std::atomic<uint64_t> g_pal_reapplied{0};
-void pal_reapply_player(uintptr_t S) noexcept {
-    if (g_pal.check_lock.exchange(1, std::memory_order_acquire)) return;
-    __try {
-        const int w = g_snap_latest.load(std::memory_order_acquire);
-        uintptr_t buf = 0;
-        uint32_t slots = 0;
-        std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-        std::memcpy(&slots, reinterpret_cast<const void*>(S + 0x1D8), 4);
-        if (w >= 0 && buf >= 0x10000 && slots && slots <= kMaxBones) {
-            const Snap& sn = g_snap[w];
-            const uint32_t seq = sn.seq.load(std::memory_order_acquire);
-            if (!(seq & 1) && GetTickCount64() - sn.made_ms <= kStaleMs) {
-                Rec* loc = reinterpret_cast<Rec*>(buf);
-                Rec* obj = reinterpret_cast<Rec*>(buf + (uintptr_t(slots) + 1) * 0x30);
-                for (uint32_t sl = 0; sl < slots; ++sl) {
-                    if (sn.sgen[sl] != sn.gen) continue;
-                    loc[sl] = sn.L[sl];
-                    obj[sl] = sn.O[sl];
-                }
-                g_pal_reapplied.fetch_add(1, std::memory_order_relaxed);
-            }
-        }
-    } __except (pal_filter(GetExceptionInformation())) {
-        g_pal_reapply.store(false);
-    }
-    g_pal.check_lock.store(0, std::memory_order_release);
-}
-
-void pal_linked_apply(uintptr_t S) noexcept {
-    SibPlan* pl = plan_for(S);
-    if (!pl || !pl->linked || !g_link_apply.load(std::memory_order_relaxed)) return;
-    pl->by_palette.fetch_add(1, std::memory_order_relaxed);
-    sib_apply_seh(S, *pl);
-    g_pal.applied.fetch_add(1, std::memory_order_relaxed);
-}
-
-void __fastcall pal_detour(uintptr_t S, void* out, uint32_t a3, void* remap, uint32_t a5, uint32_t a6, uint32_t a7) {
-    static thread_local uint32_t tl = 0;
-    if ((++tl & 63) == 0) g_pal.calls.fetch_add(64, std::memory_order_relaxed);
-    if (S && !g_pal.off.load(std::memory_order_relaxed) && g_link_on.load(std::memory_order_relaxed)) {
-        if (S == g_h.skel.load(std::memory_order_relaxed)) {
-            g_pal.player.fetch_add(1, std::memory_order_relaxed);
-            pal_check_player(S);  // before the re-apply: did S still hold our pose at render time?
-            if (g_pal_reapply.load(std::memory_order_relaxed)) pal_reapply_player(S);
-        } else if (const uint32_t lc = link_classify(S)) {
-            uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
-            if (g_base && ret >= g_base && ret < g_base + kImageSize) ret -= g_base;
-            link_note(S, lc == 1 ? kLinkPalette : kLinkShared, ret);
-            if (lc == 1) {
-                g_pal.linked.fetch_add(1, std::memory_order_relaxed);
-                pal_linked_apply(S);
-            } else {
-                g_pal.shared.fetch_add(1, std::memory_order_relaxed);
-            }
-        }
-    }
-    g_pal.tramp(S, out, a3, remap, a5, a6, a7);
-}
-
+// 2026-12-10 review S9: the render palette builder hook (0x04E332B0: garm_pal_hook / garm_pal_reapply) deleted
 uint8_t* alloc_near(uintptr_t target) {
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
@@ -2862,18 +2228,12 @@ void hook_stats(HookStats& s) {
     s.post_skipped = g_h.post_skipped.load();
     s.reanchored = g_h.reanchored.load();
     for (int k = 0; k < kInjCats; ++k) s.inj_cat[k] = g_h.inj_cat[k].load();
-    for (auto& a : g_sib)
-        if (a.load()) ++s.sib_plans;
-    s.sib_calls = g_sib_calls.load();
-    s.sib_bones = g_sib_bones.load();
-    s.sib_skipped = g_sib_skipped.load();
-    s.sib_torn = g_sib_torn.load();
     s.inj_failed = g_h.inj_failed.load();
     s.inj_why = g_h.inj_why;
 }
 
 
-// ---- 0.8.0 injection categories / sibling plans (tick side) ----
+// ---- 0.8.0 injection categories (tick side) ----
 const char* inj_cat_name(int c) {
     static const char* const n[kInjCats] = {"written",           "misaligned / out of range", "shared (plain track)",
                                             "shared (bit-15 only)", "own offset bit 15",      "rot/trans overlap",
@@ -2887,8 +2247,6 @@ void inj_config(int bit15_mode, bool over_bind) {
     g_over_bind.store(over_bind);
     g_h.tab_idx = 0;  // re-check the table with the new mode (hook side re-reads on the next call)
 }
-
-void sib_set_enabled(bool on) { g_sib_on.store(on); }
 
 void reanchor_set(ReanchorPlan* plan) {
     static std::vector<ReanchorPlan*> old;  // the hook may still read a replaced plan: kept until unload
@@ -2905,212 +2263,6 @@ uint32_t inj_codes(const PoseFrame& f, InjCode* out, uint32_t max) {
         const uint8_t c = g_chan[e.bone];
         if (c == 0) continue;
         out[n++] = InjCode{e.bone, static_cast<uint8_t>(c & 15), static_cast<uint8_t>(c >> 4)};
-    }
-    return n;
-}
-
-namespace {
-// player's bones by id16 (shared by the sibling and the linked plans; re-read when S changes)
-uintptr_t g_pb_skel = 0;
-uint32_t g_pb_total = 0;
-std::vector<Bone> g_pb;
-std::vector<int> g_by16;
-bool player_bones(const Pose& player, std::vector<std::string>& log) {
-    if (g_pb_skel == player.skel && g_pb_total == player.total && !g_pb.empty()) return true;
-    std::string why;
-    g_pb.clear();
-    if (!read_bones(player, g_pb, why)) {
-        log.emplace_back("plans: player's bones unreadable: " + why);
-        g_pb_skel = 0;
-        return false;
-    }
-    g_pb_skel = player.skel;
-    g_pb_total = player.total;
-    g_by16.assign(65536, -1);
-    for (const Bone& b : g_pb)
-        if (b.slot >= 0 && b.id16) g_by16[b.id16] = b.index;
-    return true;
-}
-void sib_rebuild_mask() {
-    uint64_t m = 0;
-    for (auto& a : g_sib)
-        if (SibPlan* pl = a.load()) m |= sib_bit(pl->S);
-    g_sib_mask.store(m);
-}
-}  // namespace
-
-void make_plan(const Pose& player, uintptr_t S, bool linked, std::vector<std::string>& log);
-
-void sib_tick(const Pose& player, std::vector<std::string>& log) {
-    const uint64_t now = GetTickCount64();
-    // drop plans not posed for 3 s (clothes changed / despawned)
-    bool changed = false;
-    for (auto& a : g_sib) {
-        SibPlan* pl = a.load();
-        if (!pl) continue;
-        const uint64_t seen = pl->seen_ms.load();
-        if (seen && now - seen > 3000) {
-            a.store(nullptr);
-            g_sib_old.push_back(pl);  // the hook may still hold it: never freed while the plugin is loaded
-            changed = true;
-            char b[160];
-            std::snprintf(b, sizeof(b), "sibling %p dropped (not posed for 3 s; applied %llu times)",
-                          reinterpret_cast<void*>(pl->S), static_cast<unsigned long long>(pl->applied.load()));
-            log.emplace_back(b);
-        }
-    }
-    if (changed) sib_rebuild_mask();
-    if (!g_sib_on.load() || !player.skel) return;
-    if (!player_bones(player, log)) return;
-    // 0.8.0b: candidates are judged over a 2 s window against the player's writer calls
-    static uint64_t win_start = 0, win_matches = 0;
-    static uint32_t reject_logs = 0;
-    if (!win_start) {
-        win_start = now;
-        win_matches = g_h.matches.load();
-        return;
-    }
-    if (now - win_start < 2000) return;
-    const uint64_t mt = g_h.matches.load(), pcalls = mt - win_matches;
-    win_start = now;
-    win_matches = mt;
-    uintptr_t S = 0;
-    for (int i = 0; i < kMaxCands; ++i) {
-        const uintptr_t c = g_cand[i].exchange(0);
-        const uint32_t hits = g_cand_hits[i].exchange(0);
-        if (!c || c == player.skel) continue;
-        if (pcalls >= 20 && hits * 5ull >= pcalls * 4ull && !S) {
-            S = c;
-            continue;
-        }
-        if (reject_logs < 20) {
-            ++reject_logs;
-            char rb[160];
-            std::snprintf(rb, sizeof(rb), "sibling candidate %p rejected: posed from the player's frame on %u of %llu "
-                          "player calls (needs >= 80 %%)", reinterpret_cast<void*>(c), hits,
-                          static_cast<unsigned long long>(pcalls));
-            log.emplace_back(rb);
-        }
-    }
-    if (!S) return;
-    make_plan(player, S, false, log);
-}
-
-// 2026-12-09 garments: plan for skeleton S (bones mapped to the player's by id16), registered for the hooks.
-void make_plan(const Pose& player, uintptr_t S, bool linked, std::vector<std::string>& log) {
-    const uint64_t now = GetTickCount64();
-    const std::vector<Bone>& pb = g_pb;
-    const std::vector<int>& by16 = g_by16;
-    for (auto& a : g_sib)
-        if (SibPlan* pl = a.load(); pl && pl->S == S) return;
-    int free_slot = -1;
-    for (int i = 0; i < kMaxSibs; ++i)
-        if (!g_sib[i].load()) {
-            free_slot = i;
-            break;
-        }
-    if (free_slot < 0) return;
-    Pose q{};
-    q.base = player.base;
-    q.skel = S;
-    std::string why;
-    std::vector<Bone> sb;
-    auto* pl = new SibPlan();
-    pl->S = S;
-    pl->linked = linked;
-    pl->seen_ms.store(now);
-    char b[320];
-    if (!parse_skel(q, why) || !read_bones(q, sb, why)) {
-        std::snprintf(b, sizeof(b), "%s %p: not usable (%s): kept as an empty plan", linked ? "linked" : "sibling",
-                      reinterpret_cast<void*>(S), why.c_str());
-        log.emplace_back(b);
-    } else {
-        pl->part0 = q.part[0];
-        pl->slots = q.slots;
-        pl->total = q.total;
-        // roots agree (same model space) -> object copies allowed for bones whose parents differ
-        Rec pr{}, sr{};
-        const bool roots = read_rec(player.root_at(), pr) && read_rec(q.root_at(), sr) &&
-                           std::fabs(pr.q[0] - sr.q[0]) + std::fabs(pr.q[1] - sr.q[1]) + std::fabs(pr.q[2] - sr.q[2]) +
-                                   std::fabs(pr.q[3] - sr.q[3]) < 1e-3f &&
-                           std::fabs(pr.t[0] - sr.t[0]) + std::fabs(pr.t[1] - sr.t[1]) + std::fabs(pr.t[2] - sr.t[2]) <
-                               0.01f;
-        const int nb = static_cast<int>(sb.size());
-        std::vector<int> map(nb, -1), depth(nb, 0), pslot_of(nb, -1);
-        uint32_t by_id = 0;
-        for (int i = 0; i < nb; ++i) {
-            const Bone& x = sb[i];
-            if (x.slot < 0 || !x.id16) continue;
-            const int m = by16[x.id16];
-            if (m >= 0 && m < static_cast<int>(pb.size())) map[i] = m, ++by_id;
-        }
-        auto anim_parent_slot = [&](int i) {
-            int p = sb[i].parent;
-            for (int guard = 0; p >= 0 && p < nb && guard < 64; ++guard) {
-                if (sb[p].slot >= 0) return static_cast<int>(sb[p].slot);
-                p = sb[p].parent;
-            }
-            return -1;
-        };
-        for (int i = 0; i < nb; ++i) {
-            int d = 0;
-            for (int p = sb[i].parent; p >= 0 && p < nb && d < 256; p = sb[p].parent) ++d;
-            depth[i] = d;
-        }
-        std::vector<int> order(nb);
-        for (int i = 0; i < nb; ++i) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](int a, int c) { return depth[a] < depth[c]; });
-        std::vector<uint8_t> in(nb, 0);
-        for (int i : order) {
-            const Bone& x = sb[i];
-            if (x.slot < 0 || static_cast<uint32_t>(x.slot) >= q.slots) continue;
-            SibEntry e{x.slot, static_cast<int16_t>(anim_parent_slot(i)), -1, 0};
-            const int m = map[i];
-            bool include = false;
-            if (m >= 0 && pb[m].slot >= 0) {
-                const int sp = x.parent, pp = pb[m].parent;
-                const bool consistent = (sp < 0 && pp < 0) || (sp >= 0 && sp < nb && map[sp] == pp);
-                if (consistent) e.mode = 1, ++pl->n_local, include = true;
-                else if (roots) e.mode = 2, ++pl->n_object, include = true;
-                e.pslot = pb[m].slot;
-            }
-            if (!include && x.parent >= 0 && x.parent < nb && in[x.parent]) {
-                e.mode = 0;
-                e.pslot = -1;
-                ++pl->n_follow;
-                include = true;
-            }
-            if (!include) continue;
-            if (e.mode == 0) e.pslot = 0;
-            in[i] = 1;
-            pl->e.push_back(e);
-        }
-        if (pl->n_local + pl->n_object == 0) pl->e.clear();
-        std::snprintf(b, sizeof(b),
-                      "%s %p: %u bones / %u slots, %u mapped by id16: copy local %u, copy object %u, follow %u "
-                      "(roots %s)%s",
-                      linked ? "linked" : "sibling", reinterpret_cast<void*>(S), q.total, q.slots, by_id, pl->n_local,
-                      pl->n_object, pl->n_follow, roots ? "agree" : "differ: no object copies",
-                      pl->e.empty() ? ": nothing to pose" : "");
-        log.emplace_back(b);
-    }
-    g_sib[free_slot].store(pl);
-    g_sib_mask.fetch_or(sib_bit(S));
-}
-
-uint32_t sib_list(SibInfo* out, uint32_t max) {
-    uint32_t n = 0;
-    for (auto& a : g_sib) {
-        SibPlan* pl = a.load();
-        if (!pl || n >= max) continue;
-        SibInfo& o = out[n++];
-        o.skel = pl->S;
-        o.total = pl->total;
-        o.slots = pl->slots;
-        o.mapped_local = pl->n_local;
-        o.mapped_object = pl->n_object;
-        o.follow = pl->n_follow;
-        o.applied = pl->applied.load();
     }
     return n;
 }
@@ -3132,7 +2284,6 @@ void hook_perf(HookPerf& p) {
     p.other_n = g_h.n_other.exchange(0);
     p.other_us = static_cast<double>(g_h.t_other.exchange(0)) * us;
     p.vq_calls = g_h.vq_calls.exchange(0);
-    p.sib_us = static_cast<double>(g_h.t_sib.exchange(0)) * us;
     p.busy = g_h.busy.load();
     p.pass = g_h.pass.load();
     p.output = g_h.output.load();
@@ -3187,345 +2338,6 @@ bool hook_diag_take(HookDiag& out) {
 }
 
 
-// ---- 2026-12-09 garments: public side ----
-namespace {
-std::vector<uintptr_t> g_link_tried;  // tick only
-}  // namespace
-
-void link_config(const LinkConfig& c) {
-    g_link_on.store(c.on);
-    g_link_apply.store(c.on && c.apply);
-    g_link_post.store(c.on && c.apply && c.post);
-}
-LinkConfig link_config_now() {
-    return LinkConfig{g_link_on.load(), g_link_apply.load(), g_link_post.load()};
-}
-
-void link_set_player(const Pose& p) {
-    g_pl_ent.store(p.ent);
-    const uint32_t n = std::min<uint32_t>(p.parts, kMaxParts);
-    for (uint32_t i = 0; i < kMaxParts; ++i) g_pl_part[i].store(i < n ? p.part[i] : 0);
-    g_pl_nparts.store(n);
-}
-
-void link_watch(const int16_t* slots, uint32_t n) {
-    n = std::min<uint32_t>(n, kMaxWatch);
-    for (uint32_t i = 0; i < n; ++i) g_pal.watch[i].store(slots[i]);
-    g_pal.nwatch.store(n);
-}
-
-void link_note_scan(uintptr_t S) { link_note(S, kLinkScan, 0); }
-
-void pal_set_reapply(bool on) { g_pal_reapply.store(on); }
-bool pal_reapply_on() { return g_pal_reapply.load(); }
-uint64_t pal_reapplied() { return g_pal_reapplied.load(); }
-
-bool pose_of(uintptr_t S, Pose& p, std::string& why) {
-    p = Pose{};
-    p.base = g_base;
-    p.skel = S;
-    if (!S) return why = "null", false;
-    return parse_skel(p, why);
-}
-
-bool snap_object(int slot, Rec& out) {
-    const int w = g_snap_latest.load(std::memory_order_acquire);
-    if (w < 0 || slot < 0 || static_cast<uint32_t>(slot) >= kMaxBones) return false;
-    const Snap& sn = g_snap[w];
-    for (int tries = 0; tries < 3; ++tries) {
-        const uint32_t seq = sn.seq.load(std::memory_order_acquire);
-        if (seq & 1) continue;
-        if (sn.sgen[slot] != sn.gen) return false;
-        out = sn.O[slot];
-        if (sn.seq.load(std::memory_order_acquire) == seq) return true;
-    }
-    return false;
-}
-
-bool skeleton_of_entity(uintptr_t S, uintptr_t ent, uint32_t* total, uint32_t* slots) {
-    if (!S || !ent) return false;
-    uint8_t h[0x1E0];
-    if (!read_bytes(S, h, sizeof(h))) return false;
-    uintptr_t buf = 0, e = 0;
-    int32_t parts = 0;
-    uint32_t t = 0, k = 0, p0 = 0;
-    std::memcpy(&buf, h, 8);
-    std::memcpy(&e, h + 8, 8);
-    std::memcpy(&parts, h + 0x14, 4);
-    std::memcpy(&p0, h + 0x1D0, 4);
-    std::memcpy(&t, h + 0x1D4, 4);
-    std::memcpy(&k, h + 0x1D8, 4);
-    if (e != ent || parts < 1 || parts > static_cast<int32_t>(kMaxParts) || !t || t > kMaxBones || !k || k > t || !p0 ||
-        p0 > t || buf < 0x10000)
-        return false;
-    if (total) *total = t;
-    if (slots) *slots = k;
-    return true;
-}
-
-uint32_t link_candidates(LinkCandInfo* out, uint32_t max) {
-    uint32_t n = 0;
-    for (auto& c : g_link) {
-        const uintptr_t S = c.S.load();
-        if (!S || n >= max) continue;
-        LinkCandInfo& o = out[n++];
-        o.skel = S;
-        o.src = c.src.load();
-        o.writer = c.writer.load();
-        o.palette = c.palette.load();
-        o.shared = c.shared.load();
-        o.ret = c.ret.load();
-    }
-    return n;
-}
-
-void link_tick(const Pose& player, std::vector<std::string>& log) {
-    if (!g_link_on.load() || !player.skel) return;
-    if (!player_bones(player, log)) return;
-    const uint64_t now = GetTickCount64();
-    // keep linked plans alive while their skeleton still belongs to the player's entity (the 3 s drop in sib_tick
-    // removes the others)
-    for (auto& a : g_sib) {
-        SibPlan* pl = a.load();
-        if (!pl || !pl->linked) continue;
-        uint32_t t = 0, k = 0;
-        if (skeleton_of_entity(pl->S, player.ent, &t, &k) && t == pl->total && k == pl->slots) pl->seen_ms.store(now);
-    }
-    for (auto& c : g_link) {
-        const uintptr_t S = c.S.load();
-        if (!S || S == player.skel) continue;
-        const uint32_t src = c.src.load();
-        if (!(src & (kLinkWriter | kLinkPalette | kLinkScan))) continue;  // shared-part only: logged, not planned
-        if (!skeleton_of_entity(S, player.ent, nullptr, nullptr)) continue;
-        // one plan attempt per skeleton per ride (an unusable one would otherwise be dropped and re-made every 3 s)
-        if (std::find(g_link_tried.begin(), g_link_tried.end(), S) != g_link_tried.end()) continue;
-        g_link_tried.push_back(S);
-        make_plan(player, S, true, log);
-    }
-}
-
-void link_forget() {  // ride end / new skeleton: the candidate list starts over (plans drop by themselves)
-    for (auto& c : g_link) {
-        c.S.store(0);
-        c.src.store(0);
-        c.writer.store(0);
-        c.palette.store(0);
-        c.shared.store(0);
-        c.ret.store(0);
-    }
-    g_link_overflow.store(0);
-    g_link_tried.clear();
-}
-
-uint32_t plan_list(PlanInfo* out, uint32_t max) {
-    uint32_t n = 0;
-    for (auto& a : g_sib) {
-        SibPlan* pl = a.load();
-        if (!pl || n >= max) continue;
-        PlanInfo& o = out[n++];
-        o.skel = pl->S;
-        o.linked = pl->linked;
-        o.total = pl->total;
-        o.slots = pl->slots;
-        o.mapped_local = pl->n_local;
-        o.mapped_object = pl->n_object;
-        o.follow = pl->n_follow;
-        o.applied = pl->applied.load();
-        o.by_writer = pl->by_writer.load();
-        o.by_palette = pl->by_palette.load();
-        o.by_post = pl->by_post.load();
-    }
-    return n;
-}
-
-bool pal_hook_install(std::string& msg) {
-    if (g_pal.installed) return msg = "already installed", true;
-    std::string why;
-    if (!ready(why)) return msg = why, false;
-    const uintptr_t t = g_base + kPalRva;
-    if (!same_bytes(t, kPalSig, sizeof(kPalSig)))
-        return msg = "signature mismatch at the palette builder 0x04E332B0 (other build, or patched)", false;
-    if (t & 7) return msg = "palette builder entry not 8-aligned", false;
-    uint8_t* stub = g_pal.stub ? g_pal.stub : alloc_near(t);
-    if (!stub) return msg = "no free page within 2 GB of the image for the palette stub", false;
-    g_pal.stub = stub;
-    put_abs_jmp(stub, reinterpret_cast<uintptr_t>(&pal_detour));
-    std::memcpy(stub + 0x20, kPalSig, 8);  // 41 57 41 56 41 55 41 54: four 2-byte pushes, instruction aligned
-    put_abs_jmp(stub + 0x28, t + 8);
-    FlushInstructionCache(GetCurrentProcess(), stub, 0x40);
-    g_pal.tramp = reinterpret_cast<PalFn>(stub + 0x20);
-    std::memcpy(&g_pal.orig8, kPalSig, 8);
-    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(stub)) - static_cast<int64_t>(t + 5);
-    if (rel < INT32_MIN || rel > INT32_MAX) return msg = "palette stub out of rel32 range", false;
-    uint8_t patch[8] = {0xE9, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC};
-    const int32_t r32 = static_cast<int32_t>(rel);
-    std::memcpy(patch + 1, &r32, 4);
-    uint64_t v = 0;
-    std::memcpy(&v, patch, 8);
-    g_pal.target = t;
-    if (!store8(t, v)) return msg = "palette patch write failed", false;
-    uint8_t now[8] = {};
-    read_bytes(t, now, 8);
-    g_pal.installed = std::memcmp(now, patch, 8) == 0;
-    char b[200];
-    std::snprintf(b, sizeof(b), "palette builder detour at image+0x%08llX (stub %p)%s",
-                  static_cast<unsigned long long>(kPalRva), static_cast<void*>(stub),
-                  g_pal.installed ? "" : " READBACK MISMATCH");
-    msg = b;
-    return g_pal.installed;
-}
-
-void pal_hook_uninstall() {
-    if (!g_pal.installed) return;
-    store8(g_pal.target, g_pal.orig8);
-    g_pal.installed = false;  // stub stays allocated (a render thread may be inside the trampoline)
-}
-
-bool pal_hook_installed() { return g_pal.installed; }
-
-// ---- 2026-12-09 frag sync hook (0x04E2B9F0) -------------------------------------------------------------------------
-// rcx = fragment instance (+0x170 = its cache; +0x100 / +0x1A0 read at entry), then rdx, r8, r9d and three stack args
-// (u8 [rsp+0x28], u8 [rsp+0x30], ptr [rsp+0x38] at entry; callers 0x04E2A370 / 0x013CF4E6 pass no vector args).
-// 55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 98 00 00 00 | 48 8D AC 24 80 00 00 00 | 4C 8B A9 70 01 00 00 |
-// 4D 85 ED | 0F 84 5C 04 00 00 | 49 8B 85 00 01 00 00 | 44 89 CE | 4D 89 C4 | 48 83 B8 A0 01 00 00 00: no RIP operand
-// (the jcc is relative to its own code), no gs:[0x58]. The first 9 bytes (five pushes) go to the trampoline.
-using FragFn = uint64_t(__fastcall*)(uintptr_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-constexpr uintptr_t kFragRva = 0x04E2B9F0;
-constexpr uint8_t kFragSig[] = {0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC,
-                                0x98, 0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0xA9,
-                                0x70, 0x01, 0x00, 0x00, 0x4D, 0x85, 0xED, 0x0F, 0x84, 0x5C, 0x04, 0x00, 0x00, 0x49, 0x8B,
-                                0x85, 0x00, 0x01, 0x00, 0x00, 0x44, 0x89, 0xCE, 0x4D, 0x89, 0xC4, 0x48, 0x83, 0xB8, 0xA0,
-                                0x01, 0x00, 0x00, 0x00};
-#pragma warning(push)
-#pragma warning(disable : 4324)
-struct FragHook {
-    bool installed = false;
-    uintptr_t target = 0;
-    uint8_t* stub = nullptr;
-    uint64_t orig8 = 0;
-    FragFn tramp = nullptr;
-    std::atomic<bool> off{false}, reapply{true};
-    std::atomic<uintptr_t> player_fi{0};
-    alignas(64) std::atomic<uint64_t> calls{0};
-    alignas(64) std::atomic<uint64_t> player{0}, restored{0}, stale{0}, changed{0}, max_um{0};
-    char fault[200] = {};
-} g_frag;
-#pragma warning(pop)
-
-int frag_filter(EXCEPTION_POINTERS* ep) noexcept {
-    const uintptr_t at = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
-    std::snprintf(g_frag.fault, sizeof(g_frag.fault), "exception 0x%08lX at %s+0x%llX", ep->ExceptionRecord->ExceptionCode,
-                  g_base && at >= g_base && at < g_base + kImageSize ? "image" : "abs",
-                  static_cast<unsigned long long>(g_base && at >= g_base && at < g_base + kImageSize ? at - g_base : at));
-    return EXCEPTION_EXECUTE_HANDLER;
-}
-
-// after the game's sync of the player's fragment instance: measure how far it moved S's objects from our pass, then
-// (reapply on) write the full snapshot back. Only for the snapshot's own skeleton and buffer (the buffer moves ~1 Hz).
-void frag_after_player() noexcept {
-    __try {
-        const int w = g_fs_latest.load(std::memory_order_acquire);
-        const uintptr_t S = g_h.skel.load(std::memory_order_relaxed);
-        if (w < 0 || !S) return;
-        FullSnap& sn = g_fs[w];
-        const uint32_t seq = sn.seq.load(std::memory_order_acquire);
-        uintptr_t buf = 0;
-        uint32_t slots = 0;
-        std::memcpy(&buf, reinterpret_cast<const void*>(S), 8);
-        std::memcpy(&slots, reinterpret_cast<const void*>(S + 0x1D8), 4);
-        if ((seq & 1) || sn.S != S || sn.buf != buf || sn.slots != slots || GetTickCount64() - sn.made_ms > 150) {
-            g_frag.stale.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        Rec* loc = reinterpret_cast<Rec*>(buf);
-        Rec* obj = reinterpret_cast<Rec*>(buf + (uintptr_t(slots) + 1) * 0x30);
-        float worst = 0;
-        for (uint32_t sl = 0; sl < slots; ++sl) {
-            const float dx = obj[sl].t[0] - sn.O[sl].t[0], dy = obj[sl].t[1] - sn.O[sl].t[1], dz = obj[sl].t[2] - sn.O[sl].t[2];
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > worst) worst = d2;
-        }
-        worst = std::sqrt(worst);
-        if (std::isfinite(worst)) {
-            if (worst > 0.001f) g_frag.changed.fetch_add(1, std::memory_order_relaxed);
-            atomic_max(g_frag.max_um, static_cast<uint64_t>(worst * 1e6f));
-        }
-        if (!g_frag.reapply.load(std::memory_order_relaxed)) return;
-        std::memcpy(loc, sn.L, size_t(slots) * sizeof(Rec));
-        std::memcpy(obj, sn.O, size_t(slots) * sizeof(Rec));
-        if (sn.seq.load(std::memory_order_acquire) != seq) {  // overwritten meanwhile: the next sync fixes it up
-            g_frag.stale.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        g_frag.restored.fetch_add(1, std::memory_order_relaxed);
-        probe_apply_S(S);  // garments2 A/B probe stays on S after our copy-back
-    } __except (frag_filter(GetExceptionInformation())) {
-        g_frag.off.store(true);
-    }
-}
-
-uint64_t __fastcall frag_detour(uintptr_t fi, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7,
-                                uint64_t a8) {
-    const uint64_t r = g_frag.tramp(fi, a2, a3, a4, a5, a6, a7, a8);
-    static thread_local uint32_t tl = 0;
-    if ((++tl & 63) == 0) g_frag.calls.fetch_add(64, std::memory_order_relaxed);
-    if (fi && fi == g_frag.player_fi.load(std::memory_order_relaxed) && !g_frag.off.load(std::memory_order_relaxed) &&
-        g_frag_on.load(std::memory_order_relaxed)) {
-        g_frag.player.fetch_add(1, std::memory_order_relaxed);
-        frag_after_player();
-    }
-    return r;
-}
-
-bool frag_hook_install(std::string& msg) {
-    if (g_frag.installed) return msg = "already installed", true;
-    std::string why;
-    if (!ready(why)) return msg = why, false;
-    const uintptr_t t = g_base + kFragRva;
-    if (!same_bytes(t, kFragSig, sizeof(kFragSig)))
-        return msg = "signature mismatch at the fragment sync 0x04E2B9F0 (other build, or patched)", false;
-    if (t & 7) return msg = "fragment sync entry not 8-aligned", false;
-    uint8_t* stub = g_frag.stub ? g_frag.stub : alloc_near(t);
-    if (!stub) return msg = "no free page within 2 GB of the image for the fragment sync stub", false;
-    g_frag.stub = stub;
-    put_abs_jmp(stub, reinterpret_cast<uintptr_t>(&frag_detour));
-    std::memcpy(stub + 0x20, kFragSig, 9);  // push rbp, r15, r14, r13, r12
-    put_abs_jmp(stub + 0x29, t + 9);
-    FlushInstructionCache(GetCurrentProcess(), stub, 0x40);
-    g_frag.tramp = reinterpret_cast<FragFn>(stub + 0x20);
-    std::memcpy(&g_frag.orig8, kFragSig, 8);
-    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(stub)) - static_cast<int64_t>(t + 5);
-    if (rel < INT32_MIN || rel > INT32_MAX) return msg = "fragment sync stub out of rel32 range", false;
-    uint8_t patch[8] = {0xE9, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC};  // byte 8 (0x54) stays: the trampoline returns past it
-    const int32_t r32 = static_cast<int32_t>(rel);
-    std::memcpy(patch + 1, &r32, 4);
-    uint64_t v = 0;
-    std::memcpy(&v, patch, 8);
-    g_frag.target = t;
-    if (!store8(t, v)) return msg = "fragment sync patch write failed", false;
-    uint8_t now[8] = {};
-    read_bytes(t, now, 8);
-    g_frag.installed = std::memcmp(now, patch, 8) == 0;
-    char b[200];
-    std::snprintf(b, sizeof(b), "fragment sync detour at image+0x%08llX (stub %p)%s",
-                  static_cast<unsigned long long>(kFragRva), static_cast<void*>(stub),
-                  g_frag.installed ? "" : " READBACK MISMATCH");
-    msg = b;
-    return g_frag.installed;
-}
-
-void frag_hook_uninstall() {
-    if (!g_frag.installed) return;
-    store8(g_frag.target, g_frag.orig8);
-    g_frag.installed = false;  // stub stays allocated (a thread may be inside the trampoline)
-}
-
-void frag_config(bool on, bool reapply) {
-    g_frag_on.store(on);
-    g_frag.reapply.store(reapply);
-}
-bool frag_reapply_on() { return g_frag.reapply.load(); }
-
 bool frame_track(int bone, uintptr_t& rot, uintptr_t& trans, uintptr_t& src) noexcept {
     src = g_h.player_src.load(std::memory_order_relaxed);
     const uintptr_t idx = g_h.player_idx.load(std::memory_order_relaxed);
@@ -3541,202 +2353,7 @@ bool frame_track(int bone, uintptr_t& rot, uintptr_t& trans, uintptr_t& src) noe
     }
 }
 
-bool full_snap_object(uintptr_t buf, int slot, float q[4], float t[3], uint64_t& qpc) noexcept {
-    const int w = g_fs_latest.load(std::memory_order_acquire);
-    if (w < 0 || slot < 0) return false;
-    const FullSnap& sn = g_fs[w];
-    const uint32_t seq = sn.seq.load(std::memory_order_acquire);
-    if ((seq & 1) || sn.buf != buf || static_cast<uint32_t>(slot) >= sn.slots) return false;
-    std::memcpy(q, sn.O[slot].q, 16);
-    std::memcpy(t, sn.O[slot].t, 12);
-    qpc = sn.qpc;
-    return sn.seq.load(std::memory_order_acquire) == seq;
-}
-void frag_set_player(uintptr_t fi) { g_frag.player_fi.store(fi); }
-
-// ---- 2026-12-09 frame-dictionary capture hook (job body 0x0435EC20) --------------------------------------------------
-// [ghidra] emitted by 0x048AA5A0 from the anim finalize 0x048AA100 (dir+0xD3 bits 0 and 2) BEFORE the pose job; the
-// job record (rcx) holds +0x28 the frame (slot index relocated to a pointer, as the pose job's +0x28 = the writer's
-// src), +0x30 the anim director (builder+0x20), +0x38 the target component, +0x40 a u32, +0x48 the timing block. The
-// body copies the frame into the frame dictionary (0x052B2460, key 0x27919167): a copy made before our pre-writer
-// injection, the prime suspect for clothes / hat / hair that keep GTA's pose (notes/2026-12-09-garments.md result 8).
-// The hook injects the player's pose into that frame before the copy. The player's director is learned in pre_writer:
-// a capture record whose frame equals the player's writer src. Entry: 41 57 41 56 41 54 56 57 53 (6 pushes, 9 bytes,
-// to the trampoline) 48 83 EC 78 ... no RIP operand and no gs:[0x58] in the 43 signature bytes.
-using CapFn = uint64_t(__fastcall*)(uintptr_t);
-constexpr uintptr_t kCapRva = 0x0435EC20;
-constexpr uint8_t kCapSig[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x78, 0xC5, 0xF8,
-                               0x29, 0x74, 0x24, 0x60, 0x48, 0x8B, 0x41, 0x48, 0xC5, 0xFA, 0x10, 0x71, 0x40, 0x48, 0x8B,
-                               0x59, 0x28, 0x48, 0x8B, 0x71, 0x30, 0x48, 0x8B, 0x79, 0x38, 0x45, 0x31, 0xFF};
-constexpr uint32_t kCapRing = 256;
-#pragma warning(push)
-#pragma warning(disable : 4324)
-struct CapHook {
-    bool installed = false;
-    uintptr_t target = 0;
-    uint8_t* stub = nullptr;
-    uint64_t orig8 = 0;
-    CapFn tramp = nullptr;
-    std::atomic<bool> on{false}, inject{true}, off{false};
-    std::atomic<uintptr_t> player_dir{0}, cand_dir{0};
-    std::atomic<uint32_t> cand_run{0};
-    std::atomic<uint64_t> ring_f[kCapRing] = {}, ring_d[kCapRing] = {};
-    alignas(64) std::atomic<uint32_t> ring_n{0};
-    alignas(64) std::atomic<uint64_t> calls{0}, player{0}, injected{0}, busy{0}, stale{0}, learned{0}, unmatched{0},
-        dir_changes{0};
-    char fault[200] = {};
-} g_cap;
-#pragma warning(pop)
-
-int cap_filter(EXCEPTION_POINTERS* ep) noexcept {
-    const uintptr_t at = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
-    const bool img = g_base && at >= g_base && at < g_base + kImageSize;
-    std::snprintf(g_cap.fault, sizeof(g_cap.fault), "exception 0x%08lX at %s+0x%llX", ep->ExceptionRecord->ExceptionCode,
-                  img ? "image" : "abs", static_cast<unsigned long long>(img ? at - g_base : at));
-    return EXCEPTION_EXECUTE_HANDLER;
-}
-
-// our pose into the capture's frame (the same per-channel rules as the pre-writer injection)
-void cap_inject(uintptr_t F) noexcept {
-    if (g_h.reading.exchange(1, std::memory_order_acquire)) {
-        g_cap.busy.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    __try {
-        const uintptr_t S = g_h.skel.load(std::memory_order_relaxed);
-        const uintptr_t idx = g_h.player_idx.load(std::memory_order_relaxed);
-        take_front();
-        const PoseFrame& f = g_h.frames[g_h.front];
-        if (!S || !idx || f.skel != S || f.n == 0 || GetTickCount64() - f.made_ms > kStaleMs) {
-            g_cap.stale.fetch_add(1, std::memory_order_relaxed);
-        } else {
-            inject(S, F, idx, f);
-            g_cap.injected.fetch_add(1, std::memory_order_relaxed);
-        }
-        g_h.reading.store(0, std::memory_order_release);
-    } __except (cap_filter(GetExceptionInformation())) {
-        g_cap.off.store(true);
-        g_h.reading.store(0);
-    }
-}
-
-uint64_t __fastcall cap_detour(uintptr_t rec) {
-    if (g_cap.on.load(std::memory_order_relaxed) && !g_cap.off.load(std::memory_order_relaxed)) {
-        uintptr_t F = 0, dir = 0;
-        __try {
-            std::memcpy(&F, reinterpret_cast<const void*>(rec + 0x28), 8);
-            std::memcpy(&dir, reinterpret_cast<const void*>(rec + 0x30), 8);
-        } __except (cap_filter(GetExceptionInformation())) {
-            g_cap.off.store(true);
-            F = dir = 0;
-        }
-        g_cap.calls.fetch_add(1, std::memory_order_relaxed);
-        if (F && dir) {
-            const uint32_t k = g_cap.ring_n.fetch_add(1, std::memory_order_relaxed) % kCapRing;
-            g_cap.ring_d[k].store(dir, std::memory_order_relaxed);
-            g_cap.ring_f[k].store(F, std::memory_order_release);
-            if (dir == g_cap.player_dir.load(std::memory_order_relaxed)) {
-                g_cap.player.fetch_add(1, std::memory_order_relaxed);
-                if (g_cap.inject.load(std::memory_order_relaxed) && (F & 15) == 0) cap_inject(F);
-            }
-        }
-    }
-    return g_cap.tramp(rec);
-}
-
-// pre_writer, player only: which capture record had the player's frame -> the player's director
-void cap_learn(uintptr_t src) noexcept {
-    if (!g_cap.installed || !g_cap.on.load(std::memory_order_relaxed) || !src) return;
-    const uint32_t n = g_cap.ring_n.load(std::memory_order_relaxed);
-    const uint32_t m = n < kCapRing ? n : kCapRing;
-    for (uint32_t i = 0; i < m; ++i) {
-        const uint32_t k = (n - 1 - i) % kCapRing;
-        if (g_cap.ring_f[k].load(std::memory_order_acquire) != src) continue;
-        const uintptr_t dir = g_cap.ring_d[k].load(std::memory_order_relaxed);
-        if (!dir) continue;
-        // 2026-12-09 crash fix: frames are reused scratch, so one address match can be another ped's old capture
-        // (12:14 crash: 14 director changes in 15 matches, our pose written into other peds' frames). A director is
-        // trusted only after kCapStable consecutive matches; any other match drops it.
-        constexpr uint32_t kCapStable = 8;
-        if (g_cap.cand_dir.exchange(dir, std::memory_order_relaxed) == dir) {
-            if (g_cap.cand_run.fetch_add(1, std::memory_order_relaxed) + 1 >= kCapStable &&
-                g_cap.player_dir.exchange(dir, std::memory_order_relaxed) != dir)
-                g_cap.dir_changes.fetch_add(1);
-        } else {
-            g_cap.cand_run.store(1, std::memory_order_relaxed);
-            if (g_cap.player_dir.exchange(0, std::memory_order_relaxed) != 0) g_cap.dir_changes.fetch_add(1);
-        }
-        g_cap.learned.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    g_cap.unmatched.fetch_add(1, std::memory_order_relaxed);
-    g_cap.cand_run.store(0, std::memory_order_relaxed);
-    g_cap.player_dir.store(0, std::memory_order_relaxed);
-}
-
-bool cap_hook_install(std::string& msg) {
-    if (g_cap.installed) return msg = "already installed", true;
-    std::string why;
-    if (!ready(why)) return msg = why, false;
-    const uintptr_t t = g_base + kCapRva;
-    if (!same_bytes(t, kCapSig, sizeof(kCapSig)))
-        return msg = "signature mismatch at the capture job 0x0435EC20 (other build, or patched)", false;
-    if (t & 7) return msg = "capture job entry not 8-aligned", false;
-    uint8_t* stub = g_cap.stub ? g_cap.stub : alloc_near(t);
-    if (!stub) return msg = "no free page within 2 GB of the image for the capture stub", false;
-    g_cap.stub = stub;
-    put_abs_jmp(stub, reinterpret_cast<uintptr_t>(&cap_detour));
-    std::memcpy(stub + 0x20, kCapSig, 9);  // push r15, r14, r12, rsi, rdi, rbx
-    put_abs_jmp(stub + 0x29, t + 9);
-    FlushInstructionCache(GetCurrentProcess(), stub, 0x40);
-    g_cap.tramp = reinterpret_cast<CapFn>(stub + 0x20);
-    std::memcpy(&g_cap.orig8, kCapSig, 8);
-    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(stub)) - static_cast<int64_t>(t + 5);
-    if (rel < INT32_MIN || rel > INT32_MAX) return msg = "capture stub out of rel32 range", false;
-    uint8_t patch[8] = {0xE9, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC};  // byte 8 (0x53) stays: the trampoline returns past it
-    const int32_t r32 = static_cast<int32_t>(rel);
-    std::memcpy(patch + 1, &r32, 4);
-    uint64_t v = 0;
-    std::memcpy(&v, patch, 8);
-    g_cap.target = t;
-    if (!store8(t, v)) return msg = "capture job patch write failed", false;
-    uint8_t now[8] = {};
-    read_bytes(t, now, 8);
-    g_cap.installed = std::memcmp(now, patch, 8) == 0;
-    char b[200];
-    std::snprintf(b, sizeof(b), "frame-dictionary capture detour at image+0x%08llX (stub %p)%s",
-                  static_cast<unsigned long long>(kCapRva), static_cast<void*>(stub),
-                  g_cap.installed ? "" : " READBACK MISMATCH");
-    msg = b;
-    return g_cap.installed;
-}
-
-void cap_hook_uninstall() {
-    if (!g_cap.installed) return;
-    store8(g_cap.target, g_cap.orig8);
-    g_cap.installed = false;  // stub stays allocated (a worker may be inside the trampoline)
-}
-
-void cap_config(bool on, bool inject_on) {
-    g_cap.on.store(on);
-    g_cap.inject.store(inject_on);
-}
-
-void cap_stats(CapStats& o) {
-    o.installed = g_cap.installed;
-    o.off = g_cap.off.load();
-    o.player_dir = g_cap.player_dir.load();
-    o.calls = g_cap.calls.exchange(0);
-    o.player = g_cap.player.exchange(0);
-    o.injected = g_cap.injected.exchange(0);
-    o.busy = g_cap.busy.exchange(0);
-    o.stale = g_cap.stale.exchange(0);
-    o.learned = g_cap.learned.exchange(0);
-    o.unmatched = g_cap.unmatched.exchange(0);
-    o.dir_changes = g_cap.dir_changes.exchange(0);
-    o.fault = g_cap.fault[0] ? g_cap.fault : nullptr;
-}
-
+// 2026-12-10 review S9: the frame-dictionary capture hook (0x0435EC20; its inject crashed) deleted
 // ---- 2026-12-09 simulated layers: the secondary-motion / CPU cloth job (job body 0x048B0590) ------------------------
 // [ghidra] notes/2026-12-09-garments.md section 8. Added by the secmo component's vtable slot +0x40 (0x048B64A0, vtable
 // image+0x6678BB8) through 0x04F833B0 into the player's anim batch chain; the record (rcx) holds +0x28 the anim frame
@@ -3749,7 +2366,7 @@ void cap_stats(CapStats& o) {
 // but not the hair / simulated fabric (result 10). Player match: the director's skeleton component (byte index
 // [image+0xAB7F600] into dir+0x98's map, the pose job's +0x30 = *(component+0x60)) must hold the player's S: no frame
 // address is used to identify anyone. Entry: 41 57 41 56 41 55 41 54 (4 pushes, 8 bytes, to the trampoline); the 75
-// signature bytes have rel32 calls only (no RIP data operand, no gs:[0x58]). Returns 1 always (freeze returns 1).
+// signature bytes have rel32 calls only (no RIP data operand, no gs:[0x58]). Returns 1 always.
 using SimFn = uint64_t(__fastcall*)(uintptr_t);
 constexpr uintptr_t kSimRva = 0x048B0590;
 constexpr uintptr_t kSkelCompIdxRva = 0x0AB7F600;  // u8: the skeleton component's type index (movzx at 0x048AA641)
@@ -3758,7 +2375,6 @@ constexpr uint8_t kSimSig[] = {
     0x6B, 0xD9, 0x00, 0x48, 0x29, 0xC4, 0xC5, 0xF8, 0x29, 0xB4, 0x24, 0x20, 0x84, 0x00, 0x00, 0x48, 0x8B, 0x71, 0x38,
     0x48, 0x8B, 0x51, 0x28, 0x4C, 0x8B, 0x41, 0x30, 0x48, 0x8D, 0x7C, 0x24, 0x50, 0x49, 0x89, 0xCE, 0x48, 0x89, 0xF9,
     0x49, 0x89, 0xF1, 0xE8, 0xEF, 0x29, 0x75, 0x00, 0x48, 0x83, 0xBF, 0x88, 0x00, 0x00, 0x00, 0x00, 0x75, 0x22};
-constexpr uint32_t kSimSaved = 32;
 #pragma warning(push)
 #pragma warning(disable : 4324)
 struct SimHook {
@@ -3767,15 +2383,11 @@ struct SimHook {
     uint8_t* stub = nullptr;
     uint64_t orig8 = 0;
     SimFn tramp = nullptr;
-    std::atomic<bool> on{false}, feed{true}, freeze{false}, weight0{false}, off{false};
+    std::atomic<bool> on{false}, feed{true}, off{false};
     std::atomic<uintptr_t> player_dir{0};
     std::atomic<int64_t> writer_qpc{0};
-    // weight0: original item+0x1B8 bytes, restored when weight0 goes off (only the job thread writes these)
-    std::atomic<uintptr_t> saved_at[kSimSaved] = {};
-    uint8_t saved_v[kSimSaved] = {};
-    alignas(64) std::atomic<uint64_t> calls{0}, player{0}, injected{0}, stale{0}, busy{0}, frozen{0}, same_src{0},
-        zeroed{0}, zero_read{0}, restored{0}, items{0}, after_writer{0}, before_writer{0}, faults{0}, skipped{0}, bad{0},
-        inj_src{0}, sk_layout{0}, sk_lag{0}, sk_table{0}, clipped{0};
+    alignas(64) std::atomic<uint64_t> calls{0}, player{0}, injected{0}, stale{0}, busy{0}, same_src{0}, faults{0},
+        skipped{0}, bad{0}, inj_src{0}, sk_layout{0}, sk_lag{0}, sk_table{0}, clipped{0};
     std::atomic<uintptr_t> layout_a{0};
     std::atomic<uint64_t> frame_bytes{0}, tab_bytes{0};
     alignas(64) std::atomic<uint64_t> b_jobs{0};  // player jobs on another layout (B): left to GTA, see sim_inject
@@ -3844,59 +2456,7 @@ uintptr_t sim_dir_skel(uintptr_t dir) noexcept {
     return sim_ptr(S) ? S : 0;
 }
 
-// weight0 (fallback): the items' secondary-motion weight byte (item+0x1B8, uploaded as byte/255 by 0x02B9C1C0 into
-// the secmo record's per-sub weight) to 0 for the player's items with a particle container; originals kept for undo.
-// owner = the job's +0x40 (the secmo object; items at owner+0x98 = {?, count +4, ptr +8}, 0x1D0 each; 0x04DAA200).
-void sim_weights(uintptr_t owner, bool zero) noexcept {
-    uintptr_t ptr = 0;
-    int32_t n = 0;
-    std::memcpy(&n, reinterpret_cast<const void*>(owner + 0x98 + 4), 4);
-    std::memcpy(&ptr, reinterpret_cast<const void*>(owner + 0x98 + 8), 8);
-    if (n <= 0) return;
-    if (n > 64) {
-        sim_bad("item count", static_cast<uintptr_t>(static_cast<uint32_t>(n)));
-        return;
-    }
-    if (!sim_ptr(ptr)) {
-        sim_bad("item array", ptr);
-        return;
-    }
-    g_sim.items.store(static_cast<uint64_t>(n), std::memory_order_relaxed);
-    for (int32_t i = 0; i < n; ++i) {
-        const uintptr_t it = ptr + static_cast<uintptr_t>(i) * 0x1D0;
-        uintptr_t p = 0;
-        std::memcpy(&p, reinterpret_cast<const void*>(it + 0x80), 8);
-        if (!sim_ptr(p)) continue;
-        uint8_t* w = reinterpret_cast<uint8_t*>(it + 0x1B8);
-        uint32_t slot = kSimSaved;
-        for (uint32_t j = 0; j < kSimSaved; ++j)
-            if (g_sim.saved_at[j].load(std::memory_order_relaxed) == it + 0x1B8) {
-                slot = j;
-                break;
-            }
-        if (zero) {
-            if (slot == kSimSaved && *w != 0) {
-                for (uint32_t j = 0; j < kSimSaved; ++j)
-                    if (!g_sim.saved_at[j].load(std::memory_order_relaxed)) {
-                        g_sim.saved_v[j] = *w;
-                        g_sim.saved_at[j].store(it + 0x1B8, std::memory_order_relaxed);
-                        slot = j;
-                        break;
-                    }
-            }
-            if (*w != 0) {
-                *w = 0;
-                g_sim.zeroed.fetch_add(1, std::memory_order_relaxed);
-            }
-            if (*reinterpret_cast<volatile uint8_t*>(w) == 0) g_sim.zero_read.fetch_add(1, std::memory_order_relaxed);
-        } else if (slot != kSimSaved) {
-            if (*w == 0) *w = g_sim.saved_v[slot];
-            g_sim.saved_at[slot].store(0, std::memory_order_relaxed);
-            g_sim.restored.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-}
-
+// (2026-12-10 review S9: the garm_sim_freeze / garm_sim_weight0 A/B paths deleted)
 // feed: our pose into the frame the cloth job reads.
 // 2026-12-09 result 13: frames live in the batch scratch right before the job records (0x048AA100), one frame =
 // [layout+0x34] bytes (0x055D4450 stride; job+0x30 = the frame layout), so every write is bounds-checked against it.
@@ -3980,12 +2540,11 @@ void sim_inject(uintptr_t F, uintptr_t fd, uintptr_t dir, bool is_src, int64_t l
 }
 
 // the job record's fields, guarded; false = a fault
-bool sim_read_rec(uintptr_t rec, uintptr_t& F, uintptr_t& fd, uintptr_t& dir, uintptr_t& owner, uintptr_t& Sd) noexcept {
+bool sim_read_rec(uintptr_t rec, uintptr_t& F, uintptr_t& fd, uintptr_t& dir, uintptr_t& Sd) noexcept {
     __try {
         std::memcpy(&F, reinterpret_cast<const void*>(rec + 0x28), 8);
         std::memcpy(&fd, reinterpret_cast<const void*>(rec + 0x30), 8);
         std::memcpy(&dir, reinterpret_cast<const void*>(rec + 0x38), 8);
-        std::memcpy(&owner, reinterpret_cast<const void*>(rec + 0x40), 8);
         if (sim_ptr(dir)) Sd = sim_dir_skel(dir);
         else if (dir) sim_bad("job+0x38 (director)", dir);
     } __except (sim_filter(GetExceptionInformation())) {
@@ -3995,21 +2554,10 @@ bool sim_read_rec(uintptr_t rec, uintptr_t& F, uintptr_t& fd, uintptr_t& dir, ui
     return true;
 }
 
-bool sim_try_weights(uintptr_t owner, bool zero) noexcept {
-    __try {
-        sim_weights(owner, zero);
-    } __except (sim_filter(GetExceptionInformation())) {
-        sim_fault();
-        return false;
-    }
-    return true;
-}
-
 // the player's part of the detour; false = a fault (this job is skipped by the hook; the game's job still runs)
-bool sim_player(uintptr_t rec, bool& freeze_now) noexcept {
-    freeze_now = false;
-    uintptr_t F = 0, fd = 0, dir = 0, owner = 0, Sd = 0;
-    if (!sim_read_rec(rec, F, fd, dir, owner, Sd)) return false;
+bool sim_player(uintptr_t rec) noexcept {
+    uintptr_t F = 0, fd = 0, dir = 0, Sd = 0;
+    if (!sim_read_rec(rec, F, fd, dir, Sd)) return false;
     const uintptr_t S = g_h.skel.load(std::memory_order_relaxed);
     if (!Sd || !S || Sd != S) return true;
     tl_sim_path = 3;
@@ -4026,15 +2574,6 @@ bool sim_player(uintptr_t rec, bool& freeze_now) noexcept {
     }
     const bool is_src = F && F == g_h.player_src.load(std::memory_order_relaxed);
     if (is_src) g_sim.same_src.fetch_add(1, std::memory_order_relaxed);
-    if (sim_ptr(owner)) {
-        if (!sim_try_weights(owner, g_sim.weight0.load(std::memory_order_relaxed))) return false;
-    } else {
-        sim_bad("job+0x40 (secmo owner)", owner);
-    }
-    if (g_sim.freeze.load(std::memory_order_relaxed)) {
-        freeze_now = true;
-        return true;
-    }
     if (g_sim.feed.load(std::memory_order_relaxed)) {
         if (sim_ptr(F, 16)) {
             LARGE_INTEGER fq;
@@ -4049,7 +2588,6 @@ bool sim_player(uintptr_t rec, bool& freeze_now) noexcept {
 uint64_t __fastcall sim_detour(uintptr_t rec) {
     if (g_sim.on.load(std::memory_order_relaxed) && !g_sim.off.load(std::memory_order_relaxed)) {
         g_sim.calls.fetch_add(1, std::memory_order_relaxed);
-        bool freeze_now = false;
         const uint64_t q0 = qpc_now();
         tl_sim_path = 0;
         struct Timer {  // lean: our part of the job (player match, feed), every call, per path (result 17)
@@ -4071,11 +2609,8 @@ uint64_t __fastcall sim_detour(uintptr_t rec) {
         } timer{q0};
         if (!sim_ptr(rec)) {
             sim_bad("job record", rec);
-        } else if (!sim_player(rec, freeze_now)) {
+        } else if (!sim_player(rec)) {
             g_sim.skipped.fetch_add(1, std::memory_order_relaxed);
-        } else if (freeze_now) {
-            g_sim.frozen.fetch_add(1, std::memory_order_relaxed);
-            return 1;  // A/B: no cloth step for the player this frame (the job's body always returns 1)
         }
     }
     return g_sim.tramp(rec);
@@ -4123,22 +2658,6 @@ void sim_note_writer() noexcept {
     g_sim.writer_qpc.store(q.QuadPart, std::memory_order_relaxed);
 }
 
-// weight0 undo from the tick (ride end): the saved weight bytes back where they still read 0; SEH (the items may be gone)
-uint32_t sim_restore() noexcept {
-    uint32_t n = 0;
-    for (uint32_t j = 0; j < kSimSaved; ++j) {
-        const uintptr_t at = g_sim.saved_at[j].exchange(0, std::memory_order_relaxed);
-        if (!at) continue;
-        __try {
-            uint8_t* w = reinterpret_cast<uint8_t*>(at);
-            if (*w == 0) *w = g_sim.saved_v[j];
-            ++n;
-        } __except (sim_filter(GetExceptionInformation())) {
-        }
-    }
-    return n;
-}
-
 void lean_perf(LeanPerf& o) {
     LARGE_INTEGER fq;
     QueryPerformanceFrequency(&fq);
@@ -4163,11 +2682,9 @@ void sim_hook_uninstall() {
     g_sim.installed = false;  // stub stays allocated (a worker may be inside the trampoline)
 }
 
-void sim_config(bool on, bool feed, bool freeze, bool weight0) {
+void sim_config(bool on, bool feed) {
     g_sim.on.store(on);
     g_sim.feed.store(feed);
-    g_sim.freeze.store(freeze);
-    g_sim.weight0.store(weight0 && on);
 }
 
 void sim_stats(SimStats& o) {
@@ -4179,12 +2696,7 @@ void sim_stats(SimStats& o) {
     o.injected = g_sim.injected.exchange(0);
     o.stale = g_sim.stale.exchange(0);
     o.busy = g_sim.busy.exchange(0);
-    o.frozen = g_sim.frozen.exchange(0);
     o.same_src = g_sim.same_src.exchange(0);
-    o.zeroed = g_sim.zeroed.exchange(0);
-    o.zero_read = g_sim.zero_read.exchange(0);
-    o.restored = g_sim.restored.exchange(0);
-    o.items = g_sim.items.load();
     o.faults = g_sim.faults.load();
     o.inj_src = g_sim.inj_src.exchange(0);
     o.sk_layout = g_sim.sk_layout.exchange(0);
@@ -4205,139 +2717,6 @@ void sim_stats(SimStats& o) {
     o.dt_min_us = mn == INT64_MAX ? -1.0 : static_cast<double>(mn) * 1e6 / static_cast<double>(fq.QuadPart);
     o.dt_max_us = mx == INT64_MIN ? -1.0 : static_cast<double>(mx) * 1e6 / static_cast<double>(fq.QuadPart);
     o.fault = g_sim.fault[0] ? g_sim.fault : nullptr;
-}
-
-void frag_stats(FragStats& o) {
-    o.installed = g_frag.installed;
-    o.off = g_frag.off.load();
-    o.calls = g_frag.calls.load();
-    o.player = g_frag.player.exchange(0);
-    o.restored = g_frag.restored.exchange(0);
-    o.stale = g_frag.stale.exchange(0);
-    o.changed = g_frag.changed.exchange(0);
-    o.max_cm = static_cast<float>(g_frag.max_um.exchange(0)) * 1e-4f;
-    o.fault = g_frag.fault;
-}
-
-void pal_stats(PalStats& o) {
-    o.installed = g_pal.installed;
-    o.calls = g_pal.calls.load();
-    o.player = g_pal.player.exchange(0);
-    o.linked = g_pal.linked.exchange(0);
-    o.shared = g_pal.shared.exchange(0);
-    o.applied = g_pal.applied.exchange(0);
-    o.checked = g_pal.checked.exchange(0);
-    o.held = g_pal.held.exchange(0);
-    o.max_cm = static_cast<float>(g_pal.max_um.exchange(0)) * 1e-4f;
-    o.fault = g_pal.fault;
-}
-
-// 0x04E258F0 (the first call of the default skeleton getter 0x04E258A0): CPed -> fragment instance (ECS component
-// +0x18 for type 2/3 entities, else ped+0x38 when ped+0xB0 & 0x10). 56 48 83 EC 20 0F B6 41 30 48 89 CE 24 FE 3C 02
-// 75 1D 8B 8E 9C 00 00 00 (no RIP operand; the callee 0x04E25990 reads its tables RIP-relative).
-uintptr_t frag_inst(uintptr_t ped) {
-    static int ok = 0;
-    constexpr uintptr_t kRva = 0x04E258F0;
-    static const uint8_t sig[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x0F, 0xB6, 0x41, 0x30, 0x48, 0x89, 0xCE,
-                                  0x24, 0xFE, 0x3C, 0x02, 0x75, 0x1D, 0x8B, 0x8E, 0x9C, 0x00, 0x00, 0x00};
-    std::string why;
-    if (!ped || !ready(why)) return 0;
-    if (ok == 0) ok = same_bytes(g_base + kRva, sig, sizeof(sig)) ? 1 : -1;
-    if (ok < 0) return 0;
-    uintptr_t r = 0;
-    if (!call_getter(g_base + kRva, ped, &r)) {
-        ok = -1;
-        return 0;
-    }
-    return r;
-}
-
-// ---- 2026-12-09 garments2: public side (render copy fix, render-player gate, A/B probe) ----
-void clone_config(bool on) { g_clone_on.store(on); }
-bool clone_on() { return g_clone_on.load(); }
-
-void clone_stats(CloneStats& o) {
-    o.on = g_clone_on.load();
-    o.off = g_cl.off.load();
-    o.matched = g_cl.matched.exchange(0);
-    o.stack = g_cl.stack.exchange(0);
-    o.heap = g_cl.heap.exchange(0);
-    o.applied = g_cl.applied.exchange(0);
-    o.stale = g_cl.stale.exchange(0);
-    o.layout = g_cl.layout.exchange(0);
-    o.before_cm = static_cast<float>(g_cl.before_um.exchange(0)) * 1e-4f;
-    o.after_cm = static_cast<float>(g_cl.after_um.exchange(0)) * 1e-4f;
-    o.before_slot = g_cl.before_slot.exchange(-1);
-    o.nchain = std::min<uint32_t>(g_cl.nchain.load(), 6);
-    for (uint32_t i = 0; i < o.nchain; ++i) o.chain[i] = g_cl.chain[i];
-    o.fault = g_cl.fault[0] ? g_cl.fault : nullptr;
-}
-
-// [ghidra] 0x0527F5C0 gate(entity, a, b, c): cmp [rip -> image+0xA02DFD0], rcx; ...; lea rdx, [rip -> image+0x98C15A0];
-// returns byte [rdx + a + 2b + 8c + 4]. 0x035B3B30 calls gate(entity, 0, 0, 0) before the render copy 0x035B6940.
-bool render_gate(uintptr_t ped, RenderGate& g) {
-    g = RenderGate{};
-    std::string why;
-    if (!ready(why)) return false;
-    constexpr uintptr_t kGateRva = 0x0527F5C0, kPlayerRva = 0x0A02DFD0, kFlagsRva = 0x098C15A0;
-    uint8_t c[0x1A] = {};
-    if (!read_bytes(g_base + kGateRva, c, sizeof(c))) return false;
-    int32_t d1 = 0, d2 = 0;
-    std::memcpy(&d1, c + 3, 4);
-    std::memcpy(&d2, c + 0x16, 4);
-    g.code_ok = c[0] == 0x48 && c[1] == 0x39 && c[2] == 0x0D && kGateRva + 7 + static_cast<int64_t>(d1) == kPlayerRva &&
-                c[0x13] == 0x48 && c[0x14] == 0x8D && c[0x15] == 0x15 &&
-                kGateRva + 0x1A + static_cast<int64_t>(d2) == kFlagsRva;
-    if (!g.code_ok) return true;
-    uintptr_t rp = 0;
-    uint8_t fl = 0, p31 = 0;
-    g.read_ok = read_bytes(g_base + kPlayerRva, &rp, 8) && read_bytes(g_base + kFlagsRva + 4, &fl, 1) &&
-                (!ped || read_bytes(ped + 0x31, &p31, 1));
-    g.render_player = rp;
-    g.flag = fl;
-    g.ped31 = p31;
-    return true;
-}
-
-void probe_config(int part, int target, float cm) {
-    g_probe_part.store(part);
-    g_probe_target.store(target ? 1 : 0);
-    g_probe_cm.store(cm);
-}
-int probe_part() { return g_probe_part.load(); }
-int probe_target() { return g_probe_target.load(); }
-float probe_cm() { return g_probe_cm.load(); }
-
-// tick: slot -> part (global bone ranges by part) and part roots (parent in another part / none), for p.skel
-void probe_map(const Pose& p) {
-    if (!p.skel || !p.buf || !p.slots || p.slots > kMaxBones || p.total > kMaxBones) return;
-    if (g_pm.S.load() == p.skel && g_pm.slots == p.slots) return;
-    g_pm.S.store(0, std::memory_order_release);  // hooks stop using the map while it is rebuilt
-    std::vector<int16_t> slot(p.total), parent(p.total);
-    if (!read_bytes(p.slot_table(), slot.data(), size_t(p.total) * 2) ||
-        !read_bytes(p.parent_table(), parent.data(), size_t(p.total) * 2))
-        return;
-    std::vector<uint8_t> bpart(p.total, 0xFF);
-    uint32_t g = 0;
-    for (uint32_t i = 0; i < p.parts && i < kMaxParts; ++i)
-        for (uint32_t k = 0; k < p.part_bones[i] && g < p.total; ++k) bpart[g++] = static_cast<uint8_t>(i);
-    std::memset(g_pm.part, 0xFF, sizeof(g_pm.part));
-    std::memset(g_pm.root, 0, sizeof(g_pm.root));
-    for (uint32_t b = 0; b < p.total; ++b) {
-        const int sl = slot[b];
-        if (sl < 0 || static_cast<uint32_t>(sl) >= p.slots) continue;
-        g_pm.part[sl] = bpart[b];
-        const int par = parent[b];
-        g_pm.root[sl] = (par < 0 || static_cast<uint32_t>(par) >= p.total || bpart[par] != bpart[b]) ? 1 : 0;
-    }
-    g_pm.slots = p.slots;
-    g_pm.S.store(p.skel, std::memory_order_release);
-}
-
-void probe_stats(ProbeStats& o) {
-    o.s = g_probe_s.exchange(0);
-    o.copy = g_probe_copy.exchange(0);
-    o.slots = g_probe_slots.load();
 }
 
 }  // namespace skel
