@@ -28,7 +28,7 @@
 # Output: in a console, a step-by-step text UI (step headers, progress bars, a tick per step with its time, a summary).
 # Configuration: setup.config.ps1 (copy setup.config.example.ps1, or let the wizard write it), or environment
 # variables VISE_SKATE_<Name>.
-# Steps (each one logs what it does; see README.md "Setup"):
+# Steps (each one logs what it does; see docs/setup.md):
 #   1. deps: game dump (1.0.2.1 exe), vicerpf, Python 3.12+, CMake 3.24+, cargo, VISE SDK, runtime\ sources
 #      (tools\setup-checks.ps1, shared with the wizard)
 #   2. runtime: cargo build --release in runtime\ (SkateVRuntime.dll + xex_image.exe; Apache-2.0, vendored SK8V runtime +
