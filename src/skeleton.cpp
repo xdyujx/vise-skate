@@ -2327,80 +2327,6 @@ bool inject(uintptr_t S, uintptr_t src, uintptr_t idx, const PoseFrame& f, uint3
     return true;
 }
 
-// ---- 2026-12-09 anim-inject (skeleton.hpp AnimStamp / HookPlace, PORT.md section 45) ----
-// Both use a sequence lock: one writer (stamp: the hook under `reading`; place: the tick), readers retry-free (a torn
-// read is dropped: the stamp is read again next tick, the placement is skipped for this call).
-struct StampShared {
-    std::atomic<uint32_t> seq{0};
-    AnimStamp v;
-} g_stamp;
-struct PlaceShared {
-    std::atomic<uint32_t> seq{0};
-    HookPlace v;
-} g_place;
-RangeCache g_rc_ent;
-
-bool place_read(HookPlace& out) noexcept {
-    const uint32_t a = g_place.seq.load(std::memory_order_acquire);
-    if (a & 1u) return false;
-    std::memcpy(&out, &g_place.v, sizeof(out));
-    std::atomic_thread_fence(std::memory_order_acquire);
-    return g_place.seq.load(std::memory_order_relaxed) == a;
-}
-
-// pre_writer, under `reading`, before anything else touches the frame: stamp and (optional) hook placement
-void anim_place_stamp(uintptr_t S) {
-    uintptr_t ent = 0;
-    std::memcpy(&ent, reinterpret_cast<const void*>(S + 8), 8);
-    if (!range_ok(g_rc_ent, ent, 0x40, true)) return;
-    float m[16];
-    std::memcpy(m, reinterpret_cast<const void*>(ent), sizeof(m));
-    int16_t sec[2];
-    std::memcpy(sec, reinterpret_cast<const uint8_t*>(m) + 0x3C, 4);
-    const float before[3] = {m[12] + 32.0f * sec[0], m[13] + 32.0f * sec[1], m[14]};
-    float after[3] = {before[0], before[1], before[2]};
-    AnimStamp& st = g_stamp.v;
-    HookPlace hp;
-    bool wrote = false, skipped = false, idle = false;
-    float moved = 0;
-    const uint64_t tnow = qpc_now();
-    if (place_read(hp) && hp.on) {
-        if (hp.min_elapsed_qpc && tnow >= hp.pub_qpc && tnow - hp.pub_qpc < hp.min_elapsed_qpc) {
-            idle = true;
-        } else if (hp.ent != ent || !std::isfinite(before[0] + before[1] + before[2])) {
-            skipped = true;
-        } else {
-            float p[3];
-            for (int k = 0; k < 3; ++k) p[k] = hp.base[k] + hp.vel[k] * hp.lead_s;
-            const float dx = p[0] - before[0], dy = p[1] - before[1], dz = p[2] - before[2];
-            moved = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (!std::isfinite(moved) || moved > hp.max_m) {
-                skipped = true;
-            } else {
-                // translation lanes only; the sector words (+0x3C) and every w lane stay as the game wrote them
-                const float rem[3] = {p[0] - 32.0f * sec[0], p[1] - 32.0f * sec[1], p[2]};
-                std::memcpy(reinterpret_cast<void*>(ent + 0x30), rem, 12);
-                std::memcpy(after, p, sizeof(after));
-                wrote = true;
-            }
-        }
-    }
-    g_stamp.seq.fetch_add(1, std::memory_order_acq_rel);  // odd: being written
-    std::atomic_thread_fence(std::memory_order_release);
-    ++st.calls;
-    st.qpc = tnow;
-    std::memcpy(st.before, before, sizeof(before));
-    std::memcpy(st.after, after, sizeof(after));
-    if (wrote) {
-        ++st.hp_writes;
-        st.hp_move_sum += moved;
-        st.hp_move_max = std::max(st.hp_move_max, moved);
-    }
-    if (skipped) ++st.hp_skips;
-    if (idle) ++st.hp_idle;
-    g_stamp.seq.fetch_add(1, std::memory_order_release);
-}
-
 // Before the original writer, player's S only: the rewrite check's second half, the table check while a diag runs,
 // and (pose_mode=output) the injection into the anim output.
 void pre_writer(uintptr_t S, uintptr_t src, uintptr_t idx, uintptr_t ret) noexcept {
@@ -2419,7 +2345,6 @@ void pre_writer(uintptr_t S, uintptr_t src, uintptr_t idx, uintptr_t ret) noexce
             g_h.busy.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        anim_place_stamp(S);  // 2026-12-09 anim-inject: stamp + optional hook placement (before the frame is read)
         take_front();
         diag_compare(S);
         const bool out = g_h.output.load(std::memory_order_relaxed);
@@ -2858,21 +2783,6 @@ void hook_clear() {
 }
 
 // ---- 2026-12-09 anim-inject (skeleton.hpp) ----
-bool anim_stamp(AnimStamp& out) {
-    const uint32_t a = g_stamp.seq.load(std::memory_order_acquire);
-    if (a & 1u) return false;
-    std::memcpy(&out, &g_stamp.v, sizeof(out));
-    std::atomic_thread_fence(std::memory_order_acquire);
-    return g_stamp.seq.load(std::memory_order_relaxed) == a && out.calls != 0;
-}
-
-void hook_place_set(const HookPlace& hp) {
-    g_place.seq.fetch_add(1, std::memory_order_acq_rel);
-    std::atomic_thread_fence(std::memory_order_release);
-    std::memcpy(&g_place.v, &hp, sizeof(hp));
-    g_place.seq.fetch_add(1, std::memory_order_release);
-}
-
 bool read_entity_at(uintptr_t ent, Entity& e) {
     Pose p;
     p.ent = ent;
@@ -2911,20 +2821,6 @@ bool write_entity_at(uintptr_t ent, const float (*rows)[3], const float t_world[
         if (!store_guarded(reinterpret_cast<void*>(ent + uintptr_t(r) * 16), out + r * 4, 12))
             return why = "entity matrix write faulted", false;
     }
-    return true;
-}
-
-bool dof_coverage(DofCoverage& out) {
-    out = DofCoverage{};
-    const uint32_t total = g_h.tab_total;
-    if (!g_h.tab_ok || total == 0 || total > kMaxBones) return false;
-    out.bones = total;
-    for (uint32_t b = 0; b < total; ++b) {
-        const uint8_t c = g_chan[b];
-        ++out.rot[std::min<uint32_t>(c & 15u, kInjCats - 1)];
-        ++out.trans[std::min<uint32_t>(c >> 4, kInjCats - 1)];
-    }
-    out.ok = true;
     return true;
 }
 

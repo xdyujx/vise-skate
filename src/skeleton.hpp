@@ -286,49 +286,13 @@ struct SibInfo {
 uint32_t sib_list(SibInfo* out, uint32_t max);
 
 // ---- 2026-12-09 anim-inject (PORT.md section 45, notes/2026-12-09-anim-inject.md) ----
-// The player's anim batch (motion tree -> frame -> POSE job / our hook -> CONSUMER job: attachments 0x04EE3000,
-// fragment sync) runs on a job worker at its own time, and at times only every other game frame ([mem] 2026-12-09:
-// 12 player writer calls vs 25 published frames in a second). World-space outputs of that batch (attached props
-// such as a hat: 0x04EE3000 -> 0x00075A70 reads entity matrices at +0x50, sector-packed translation at +0x80
-// [ghidra]) use the entity matrix as it is at that moment, while the body is skinned with the matrix at render time.
-//
-// Anim stamp: at each player writer call (pre_writer, under `reading`) the hook records the call count, its QPC time
-// and the entity's world translation (S+8 = entity +0x50 matrix: rows at +0x00/+0x10/+0x20, translation remainder at
-// +0x30 and int16 sector x/y at +0x3C/+0x3E: world = rem + 32 * sector) before and after the optional hook placement.
-struct AnimStamp {
-    uint64_t calls = 0, qpc = 0;          // player writer calls seen by pre_writer (total), QPC of the last one
-    float before[3] = {}, after[3] = {};  // entity world translation at that call: as found / after hook placement
-    uint64_t hp_writes = 0, hp_skips = 0; // hook placements written / refused (move above max, pointer changed)
-    uint64_t hp_idle = 0;                 // hook placement on, but the call came early after the tick (not needed)
-    double hp_move_sum = 0;               // metres moved by the hook placements (sum)
-    float hp_move_max = 0;
-};
-bool anim_stamp(AnimStamp& out);  // tick; false = torn read or no call yet
-// Hook placement (ainj_hook_place): at each player writer call, before the original, the entity translation becomes
-// base + vel * lead_s (where the next script tick will put the ped), when that is within max_m of the current one
-// and the matrix pointer is `ent` (validated on the tick). Translation lanes only (w lanes / sector, rows untouched).
-struct HookPlace {
-    bool on = false;
-    uintptr_t ent = 0;
-    float base[3] = {}, vel[3] = {};
-    float lead_s = 0, max_m = 1.5f;
-    // adaptive lead: a call less than min_elapsed_qpc after pub_qpc (the tick that published this) belongs to the frame
-    // of that tick (the matrix already holds base): nothing is written. 0 = always write.
-    uint64_t pub_qpc = 0, min_elapsed_qpc = 0;
-};
-void hook_place_set(const HookPlace& hp);  // tick
-// Entity matrix by pointer (S+8). read: guarded. write (ainj_matrix_place): rows (nullptr = keep) xyz lanes and the
+// Entity matrix (S+8 = entity +0x50: rows at +0x00/+0x10/+0x20, translation remainder at +0x30 and int16 sector x/y
+// at +0x3C/+0x3E: world = rem + 32 * sector). The anim-stamp diag and hook placement were deleted 2026-12-10 (review
+// S4: 1 player anim batch per tick, world-true pose). By pointer (S+8). read: guarded. write (ainj_matrix_place): rows (nullptr = keep) xyz lanes and the
 // world translation as remainder against the CURRENT sector (refused if the remainder would exceed 96 m or the move
 // exceeds max_move_m); w lanes untouched; region + SEH guarded. Tick only.
 bool read_entity_at(uintptr_t ent, Entity& e);
 bool write_entity_at(uintptr_t ent, const float (*rows)[3], const float t_world[3], float max_move_m, std::string& why);
-// DOF coverage of the player's index table as the hook last checked it (all bones, not only the posed ones).
-struct DofCoverage {
-    uint32_t bones = 0;
-    uint32_t rot[kInjCats] = {}, trans[kInjCats] = {};  // bones per table code (kInjOk = private track)
-    bool ok = false;
-};
-bool dof_coverage(DofCoverage& out);
 
 
 // ---- 2026-12-09 garments (code/brain/world/skate/notes/2026-12-09-garments.md, PORT.md section 46). NOT run in game.

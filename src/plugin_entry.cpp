@@ -3048,7 +3048,7 @@ void skate_tick(const SvPad& pad, float dt) {
             }
         }
         const float hdg = wrap_pi(base + gun::face_aim(base, dt));
-        // 2026-12-09 anim-inject: diag + hook placement publish; ainj_matrix_place moves the ped by its matrix (then
+        // 2026-12-09 anim-inject: while aiming (and with ainj_matrix_place) ainj moves the ped by its matrix (then
         // no teleport natives this tick). 2026-12-09 anim-review: secmo_place_mode 1/2 place the ped (mode 0 = the two
         // calls below, as 0.9.1)
         const bool by_matrix =
@@ -4699,10 +4699,6 @@ void try_attach_menu() {
     tog(dbg, "A/B: Pose hook pass-through", "On: the pose hook only calls the game's writer (no pose, timing still "
         "logged). Compare FPS with Perf profile on.", false, &on_pose_pass_toggle);
     // 2026-12-09 anim-inject (PORT.md section 45)
-    tog(dbg, "A/B: Anim-time placement (hook)", "On: right before the game poses the player (anim batch), the pose "
-        "hook moves the ped to where the next tick puts it, so props / attachments placed in that batch (hat) are not "
-        "left behind while moving (ini ainj_hook_place). Log: [skate] ainj:.", ainj::hook_place_on(),
-        &ainj::menu_hook_place_toggle);
     tog(dbg, "A/B: Matrix placement (no per-tick teleport)", "On: the ped is moved by writing its matrix each tick; "
         "the teleport natives run only every ainj_native_ms (ini ainj_matrix_place; off while secmo_place_mode is set). "
         "Log: [skate] ainj:.", ainj::matrix_place_on(), &ainj::menu_matrix_place_toggle);
