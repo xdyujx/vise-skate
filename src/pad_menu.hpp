@@ -78,4 +78,8 @@ void legend(hud_overlay::LegendIn& li);
 
 void shutdown();
 
+// 2026-12-10 (user): Debug's first row, the wipeout mode (normal / forgiving / off); defined in plugin_entry.cpp.
+const char* wipeouts_name();
+void wipeouts_next();
+
 }  // namespace pad_menu

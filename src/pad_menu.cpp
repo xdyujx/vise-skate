@@ -43,7 +43,7 @@ constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // lis
 enum Page : int { kMarker = 0, kBoards, kTeleport, kRamps, kDebug, kPageCount };
 constexpr const char* kPageName[kPageCount] = {"Marker", "Boards", "Teleport", "Ramps", "Debug"};
 
-constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 18
+constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 19
 constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the selection)
 constexpr ULONGLONG kRepeatDelayMs = 400, kRepeatMs = 110, kFlashMs = 1800;
 
@@ -60,8 +60,9 @@ enum class Kind : uint8_t {
     ramp_cat,       // 2026-12-09 forge: next palette category in the model list
     forge_open,     // 2026-12-09 forge: open the park editor
     mark_review,
+    dbg_wipeouts,   // 2026-12-10 (user): wipeout mode cycle, Debug's first row
     dbg_view,
-    dbg_layer,      // 2026-12-09: arg = cview::Layer (rails, cars / peds; debuglegend: static / dynamic objects)
+    dbg_layer,     // 2026-12-09: arg = cview::Layer (rails, cars / peds; debuglegend: static / dynamic objects)
     dbg_world,      // 2026-12-09 debuglegend: world = the baked + auto-generated layers together
     dbg_hulk,       // 2026-12-09 nativebump: Hulk (cars flung, no bail from host bodies)
     dbg_dirs,       // 2026-12-10 (user): Show directions (GTA ped vs Skate headings, aim)
@@ -285,6 +286,7 @@ void build(List& l, int page, int level, bool view_on) {
             std::snprintf(l.hint, sizeof(l.hint), "A: show  X: skate  B: walk  Y: fall");
             // 2026-12-09 (user): only the views here; card position / bone watch / garment A/B rows removed
             // (their code and the VISE Menu pages stay)
+            add(l, Kind::dbg_wipeouts, 0, -1, "Fall mode: %s", wipeouts_name());  // 2026-12-10 (user): top row
             // 2026-12-10 (user): one collision row per body first: the swatch = its view layer (A), skate = X, walk = B
             for (int b : {diagcoll::kBody, diagcoll::kPed, diagcoll::kDeck})
                 if (Item* it = add(l, Kind::dbg_coll, b, cview::layer_on(coll_layer(b)) ? 1 : 0, "%s  skate: %s  walk: %s  fall: %s",
@@ -454,6 +456,10 @@ Host activate(const Item& it, bool view_on) {
             flash("Directions %s", on ? "on" : "off");
             return Host::none;
         }
+        case Kind::dbg_wipeouts:  // 2026-12-10 (user): plugin_entry sets the runtime's env mask and logs
+            wipeouts_next();
+            flash("Fall mode: %s", wipeouts_name());
+            return Host::none;
         case Kind::dbg_hulk: {  // 2026-12-09 nativebump: atomic + env var only; reactions' tick acts
             const bool on = !react::hulk_on();
             react::set_hulk(on);

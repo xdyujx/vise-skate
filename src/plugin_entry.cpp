@@ -5419,6 +5419,11 @@ void VISE_CALL on_tick(void*, double) {
 
 }  // namespace
 
+namespace pad_menu {  // 2026-12-10 (user): the LB card's Debug "Fall mode" row
+const char* wipeouts_name() { return kWipeNames[g_wipeouts.load()]; }
+void wipeouts_next() { on_wipeouts_next(nullptr); }
+}  // namespace pad_menu
+
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     try {
         vise::Host api(host);
