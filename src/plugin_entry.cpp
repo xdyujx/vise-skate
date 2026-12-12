@@ -1410,7 +1410,7 @@ bool g_aim_only = false;  // 2026-12-09 dynobj: the view is up only for the Revi
 // 2026-12-10 (user) wipeout modes: the runtime (Skate engine patch 0055) drops wipeout request reasons whose bit is
 // set in SKATEV_WIPEOUT_IGNORE (hex, read live). forgiving = the ini list (landing / balance reasons by default),
 // off = all 34 reasons (a fall the engine itself flags, 2480 bit 3, still happens).
-std::atomic<int> g_wipeouts{0};  // 0 normal, 1 forgiving, 2 off
+std::atomic<int> g_wipeouts{1};  // 0 normal, 1 forgiving (default since 2026-12-11), 2 off
 uint64_t g_wipe_forgiving = 0;
 constexpr const char* kWipeNames[3] = {"normal", "forgiving", "off"};
 void wipeouts_apply() {
@@ -5505,8 +5505,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
                 if (i >= 0 && i < 34) g_wipe_forgiving |= 1ull << i;
                 s = *end ? end + 1 : end;
             }
-            GetPrivateProfileStringW(L"skate", L"wipeouts", L"normal", buf, 256, p->ini_path.c_str());
-            g_wipeouts.store(_wcsicmp(buf, L"forgiving") == 0 ? 1 : _wcsicmp(buf, L"off") == 0 ? 2 : 0);
+            GetPrivateProfileStringW(L"skate", L"wipeouts", L"forgiving", buf, 256, p->ini_path.c_str());
+            g_wipeouts.store(_wcsicmp(buf, L"normal") == 0 ? 0 : _wcsicmp(buf, L"off") == 0 ? 2 : 1);
             wipeouts_apply();
         }
         cview::init(host, p->ini_path);                       // 0.8.5 (PORT.md section 27)

@@ -332,7 +332,7 @@ worth changing:
 
 | Key | Default | What it does |
 |---|---|---|
-| `wipeouts` | `normal` | Fall mode at start: `normal`, `forgiving` or `off` |
+| `wipeouts` | `forgiving` | Fall mode at start: `normal`, `forgiving` or `off` |
 | `wipeouts_forgiving` | `3,5,6,8,11,19` | Which fall reasons `forgiving` ignores |
 | `lifecycle` | `1` | `1`: start on foot with the board in hand (press Y). `0`: start on the board |
 | `camera_type` | `high` | Start camera: `high` or `low` |
