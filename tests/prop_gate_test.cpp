@@ -44,6 +44,15 @@ int main() {
     CHECK(!veg_refused("", 0, true));                                   // unnamed, flags not read yet: asked later
     CHECK(!veg_refused("prop_am_streetlight_08a", 0x2010, false));
     CHECK(!veg_refused("prop_am_busstop_04a", 0x2010, false));
+    // litter / small lights (names from the combined test first loads); street / traffic lights and signs stay
+    for (const char* n : {"prop_am_rub_litter_04a", "prop_am_rub_litter_medallion_02a", "prop_am_pathlight_02a",
+                          "prop_am_pathlight_08a", "prop_am_floorlight_01a", "prop_am_walllight_01a",
+                          "prop_am_navlight_02a"})
+        CHECK(propgate::small_refused(n));
+    for (const char* n : {"prop_am_streetlight_08a", "prop_am_trafficlight_01a", "prop_am_light_highway_sign_01b",
+                          "prop_am_busstop_04a", "prop_am_beach_safety_sign_01a", "prop_am_rub_sofa_01a",
+                          "prop_am_flightcase_01a", ""})
+        CHECK(!propgate::small_refused(n));
     std::printf(g_fail ? "prop_gate_test: %d FAILED\n" : "prop_gate_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

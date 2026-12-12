@@ -1269,7 +1269,7 @@ int extra_verdict(const ebounds::Obj& o, int& budget) {
     for (char& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     for (const std::string& part : bc.props_all_skip_names)
         if (!n.empty() && n.find(part) != std::string::npos) return 0;
-    if (propgate::veg_refused(n, 0, bc.props_all_trees)) return 0;  // by name, before any engine read
+    if (propgate::veg_refused(n, 0, bc.props_all_trees) || propgate::small_refused(n)) return 0;  // by name, before any engine read
     auto it = s.pa_flags.find(o.model);
     if (it == s.pa_flags.end()) {
         const uintptr_t fn = s.props_off ? 0 : resolve_fn();

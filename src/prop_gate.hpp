@@ -31,4 +31,21 @@ inline bool veg_refused(const std::string& name, uint32_t flags, bool trees) {
     return name.rfind("veg_", 0) == 0 || (flags & 0x80000u) != 0;
 }
 
+// 2026-12-11 (user): litter, grass and small / mounted lights never block. Lowercase name parts; footprints from
+// index.tsv (pathlights 0.15-0.28 m, floorlight 0.16, navlight 0.40, walllight 0.35 deep). Street / traffic lights,
+// light towers, work lights and big signs are not listed and stay solid. Extend here (or per user: bnd_props_all_skip).
+inline constexpr const char* kSmallRefused[] = {
+    "rub_litter", "rub_cardboard_flat", "rub_glass", "rub_polystyrene", "grass",  // litter, flat debris, grass
+    "pathlight", "floorlight", "walllight", "ceilinglight", "navlight", "exitlight",  // small / mounted lights
+    "light_pendant", "light_table", "light_floor", "light_sconce", "light_vanity", "light_under_cabinet",
+    "light_flush", "light_chandelier", "light_glass_candle", "light_track", "light_fan", "light_panel",
+    "light_utility",
+};
+
+inline bool small_refused(const std::string& name) {
+    for (const char* part : kSmallRefused)
+        if (name.find(part) != std::string::npos) return true;
+    return false;
+}
+
 }  // namespace propgate
