@@ -52,18 +52,22 @@ pub struct Shape {
     /// The bound it was read from and its root composite's child slots (non-null, total; 0, 0 not a composite).
     pub bound: u64,
     pub kids: (u16, u16),
+    /// Hash of the root composite's current child matrices (+0x78) when it was read (`slots`).
+    pub pose: u64,
 }
 
-/// A bound's root composite child slots: (non-null, total); (0, 0) when it is not a composite.
-fn slots(m: &impl Mem, bound: u64) -> Result<(u16, u16), String> {
+/// A bound's root composite child slots: (non-null, total, pose hash); (0, 0, 0) when it is not a composite.
+/// 2026-12-11 gate arms: the engine rewrites +0x78 in place when an arm moves (notes/2026-12-11-gate-arm-pose.md).
+fn slots(m: &impl Mem, bound: u64) -> Result<(u16, u16, u64), String> {
     let mut h = [0u8; 0x9C];
     if !m.read(bound, &mut h) {
         return Err(format!("bound {bound:#x} unreadable"));
     }
     let n = u16::from_le_bytes([h[0x9A], h[0x9B]]);
     let arr = u64::from_le_bytes(h[0x70..0x78].try_into().unwrap());
+    let mats = u64::from_le_bytes(h[0x78..0x80].try_into().unwrap());
     if h[0x10] != 6 || n == 0 || arr == 0 {
-        return Ok((0, 0));
+        return Ok((0, 0, 0));
     }
     if n > 4096 {
         return Err(format!("{n} children"));
@@ -72,7 +76,17 @@ fn slots(m: &impl Mem, bound: u64) -> Result<(u16, u16), String> {
     if !m.read(arr, &mut a) {
         return Err(format!("child array {arr:#x} unreadable"));
     }
-    Ok((a.chunks(8).filter(|c| c.iter().any(|&x| x != 0)).count() as u16, n))
+    let mut pose = 0;
+    if mats != 0 {
+        let mut t = vec![0u8; 0x40 * n as usize];
+        if !m.read(mats, &mut t) {
+            return Err(format!("child matrices {mats:#x} unreadable"));
+        }
+        // quantized (1 cm / 0.01 per axis component) so float noise at rest does not re-decode the shape
+        let q: Vec<i32> = t.chunks(4).map(|c| (f32::from_le_bytes(c.try_into().unwrap()) * 100.0).round() as i32).collect();
+        pose = { use std::hash::{Hash, Hasher}; let mut s = std::hash::DefaultHasher::new(); q.hash(&mut s); s.finish() };
+    }
+    Ok((a.chunks(8).filter(|c| c.iter().any(|&x| x != 0)).count() as u16, n, pose))
 }
 
 fn q(m: &impl Mem, a: u64) -> Result<u64, String> {
@@ -141,10 +155,10 @@ pub fn entity_shape(m: &impl Mem, image: u64, entity: u64, pos: [f32; 3]) -> Res
     }
     let mut h = [0u8; 0x11];
     let root_type = if m.read(bound, &mut h) { h[0x10] } else { 0xFF };
-    let kids = slots(m, bound)?;
+    let (k, n, pose) = slots(m, bound)?;
     let tris: Vec<Tri3> = tris.iter().map(|t| t.map(|v| v.map(|c| c as f32))).collect();
     let (lo, hi) = bbox(&tris);
-    Ok(Shape { tris, root_type, lo, hi, inst_vt: inst_vt - image, stats: st, bound, kids })
+    Ok(Shape { tris, root_type, lo, hi, inst_vt: inst_vt - image, stats: st, bound, kids: (k, n), pose })
 }
 
 /// Shadow verdict of one model.
@@ -193,10 +207,12 @@ struct Noted {
     shape: Option<Arc<Shape>>,
 }
 
-/// One object whose composite child count differs from its model's shape: (its bound, non-null children, key; 0 = read failed).
+/// One object whose composite child count or pose differs from its model's shape: (its bound, non-null children,
+/// pose hash, key; 0 = read failed).
 struct Inst {
     bound: u64,
     k: u16,
+    pose: u64,
     key: u32,
 }
 
@@ -267,7 +283,8 @@ pub fn take_fresh() -> Vec<(u32, Result<Arc<Shape>, String>)> {
 /// model whose memory shape is settled. A fragment whose piece broke off is expected to hold its own composite with
 /// that child's slot nulled (RAGE fragment cache [inferred]; the barrier arms' memory composite already carried the
 /// instance's own pose [log 2026-12-11]). When the object's non-null child count differs from the model shape's, its
-/// own shape is read (null children are skipped by the decode) and gets a key of its own.
+/// own shape is read (null children are skipped by the decode) and gets a key of its own. Same when its current child
+/// matrices (+0x78) differ from the model shape's: a drawbridge gate arm raised / lowered (notes/2026-12-11-gate-arm-pose.md).
 /// Returns (key, parts): key 0 = use the model's shape; parts = broken (model's non-null - this object's, 0 if more)
 /// | model's non-null << 16 | 0x8000_0000 when the object's bound is not the model shape's (probe).
 pub fn instance(model: u32, entity: u64, pos: [f32; 3]) -> (u32, u32) {
@@ -284,25 +301,26 @@ fn instance_in(g: &mut Glue, m: &impl Mem, img: u64, model: u32, entity: u64, po
         return (0, 0); // not a multi-part composite: nothing can break off
     }
     let Ok(bound) = q(m, entity + 0x38).and_then(|i| q(m, i + 8)).and_then(|a| q(m, a + 0x20)) else { return (0, 0) };
-    let Ok((k, n)) = slots(m, bound) else { return (0, 0) };
+    let Ok((k, n, pose)) = slots(m, bound) else { return (0, 0) };
     let parts = base.kids.0.saturating_sub(k) as u32 | (base.kids.0 as u32) << 16 | if bound != base.bound { 0x8000_0000 } else { 0 };
-    if k == base.kids.0 || n == 0 {
+    if (k == base.kids.0 && pose == base.pose) || n == 0 {
         g.insts.remove(&(entity, model));
         return (0, parts);
     }
-    if let Some(i) = g.insts.get(&(entity, model)).filter(|i| i.bound == bound && i.k == k) {
+    if let Some(i) = g.insts.get(&(entity, model)).filter(|i| i.bound == bound && i.k == k && i.pose == pose) {
         return (i.key, parts);
     }
-    let h = (entity ^ (entity >> 29) ^ (k as u64) << 48 ^ model as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    // one key per object: a re-read (arm moved, piece broke) replaces its triangles in place (dynamic install)
+    let h = (entity ^ (entity >> 29) ^ model as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let key = match entity_shape(m, img, entity, pos) {
         Ok(s) => {
             let key = ((h >> 32) as u32 | 1).max(3); // never 0 (no key) or a status value
             g.fresh_inst.push((key, model, Arc::new(s)));
             key
         }
-        Err(_) => 0, // model shape stays until this object's bound or child count changes
+        Err(_) => 0, // model shape stays until this object's bound, child count or pose changes
     };
-    g.insts.insert((entity, model), Inst { bound, k, key });
+    g.insts.insert((entity, model), Inst { bound, k, pose, key });
     (key, parts)
 }
 
@@ -420,6 +438,48 @@ mod tests {
         assert_eq!(instance_in(&mut g, &broken, img, 7, BASE, [10.0, 20.0, 3.0]).0, key); // cached, not re-read
         assert!(g.fresh_inst.is_empty());
         assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0]).0, 0);
+    }
+
+    /// world() with an identity current-matrix table (+0x78) at +0x700; child 1 lifted by `dz`.
+    fn posed(dz: f32) -> Vec<u8> {
+        let mut b = world();
+        put(&mut b, 0x378, &(BASE + 0x700).to_le_bytes());
+        for i in 0..2 {
+            for k in 0..3 {
+                put(&mut b, 0x700 + 0x40 * i + 0x14 * k, &1.0f32.to_le_bytes());
+            }
+        }
+        put(&mut b, 0x700 + 0x40 + 0x38, &dz.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn a_moved_arm_is_re_read_with_its_pose_and_a_broken_child_dropped() {
+        let p = [10.0, 20.0, 3.0];
+        let mut g = Glue::default();
+        let rest = FileMem { base: BASE, bytes: posed(0.0) };
+        let s = entity_shape(&rest, IMG, BASE, p).unwrap();
+        assert_eq!(s.hi[2], 2.0);
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)) });
+        assert_eq!(instance_in(&mut g, &rest, IMG, 7, BASE, p).0, 0); // same pose as the model: model shape
+        assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: posed(0.001) }, IMG, 7, BASE, p).0, 0); // noise
+        let up = FileMem { base: BASE, bytes: posed(10.0) };
+        let (key, parts) = instance_in(&mut g, &up, IMG, 7, BASE, p);
+        assert!(key > 2);
+        assert_eq!(parts, 2 << 16); // nothing broken
+        let (_, _, sh) = g.fresh_inst.pop().unwrap();
+        assert_eq!((sh.tris.len(), sh.hi[2]), (24, 12.0)); // the moved child decoded at its live pose
+        assert_eq!(instance_in(&mut g, &up, IMG, 7, BASE, p).0, key); // at rest: cached, not re-read
+        assert!(g.fresh_inst.is_empty());
+        let mut b = posed(5.0);
+        assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: b.clone() }, IMG, 7, BASE, p).0, key); // same key
+        assert_eq!(g.fresh_inst.pop().unwrap().2.hi[2], 7.0); // re-read at the new pose
+        put(&mut b, 0x608, &0u64.to_le_bytes()); // the moved child broke off
+        let (k3, parts) = instance_in(&mut g, &FileMem { base: BASE, bytes: b }, IMG, 7, BASE, p);
+        assert_eq!((k3, parts), (key, 1 | 2 << 16));
+        let sh = g.fresh_inst.pop().unwrap().2;
+        assert_eq!((sh.tris.len(), sh.hi[2]), (12, 2.0)); // only the box child
+        assert_eq!(instance_in(&mut g, &rest, IMG, 7, BASE, p).0, 0); // back at rest, whole: model shape again
     }
 
     #[test]
