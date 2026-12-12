@@ -31,6 +31,19 @@ int main() {
     CHECK(!in_gate(6, 0, 0, 0, 0, 0, 5, 1.5f, 1.0f));
     CHECK(in_gate(6, 0, 0, 0, 0, 0, 5, 1.5f, 1.5f));
     CHECK(in_gate(0, 25, 0, 0, 10, 0, 5, 1.5f, 1.5f));
+    // vegetation rule, names and flags from the combined test 2026-12-11 (cover mode first loads)
+    using propgate::veg_refused;
+    for (const char* n : {"veg_bush_naupaka_med_01", "veg_hedge_e_10m_01", "veg_pot_laurel_med_01",
+                          "veg_debris_palm_frond_01", "veg_debris_trash_bouy_02"}) {
+        CHECK(veg_refused(n, 0x82010, true));
+        CHECK(veg_refused(n, 0x2010, true));
+    }
+    CHECK(veg_refused("veg_tree_palm_royal_med_02", 0x82010, false));  // trees off (default)
+    CHECK(!veg_refused("veg_tree_palm_royal_med_02", 0x82010, true));
+    CHECK(veg_refused("", 0x82010, true));                              // unnamed foliage
+    CHECK(!veg_refused("", 0, true));                                   // unnamed, flags not read yet: asked later
+    CHECK(!veg_refused("prop_am_streetlight_08a", 0x2010, false));
+    CHECK(!veg_refused("prop_am_busstop_04a", 0x2010, false));
     std::printf(g_fail ? "prop_gate_test: %d FAILED\n" : "prop_gate_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -1256,8 +1256,8 @@ void note_prop(void* rt, const ebounds::Obj& o) {
 
 // 2026-12-11 bnd_props_all: may this extra model load? GTA's archetype type flags (entity +0x38 instance -> +0x8
 // archetype -> +0x28, read as in game_class), cached per model once an instance answers. Census of ~350 objects
-// (note 2026-12-11-piece-keys-and-prop-solidity.md) [inferred from GTA V flag names]: 0x80000 FOLIAGE without 0x10
-// COVER = grass / bushes / small plants (never), 0x80000 + 0x10 = trees and palms (bnd_props_all_trees). cover mode
+// (note 2026-12-11-piece-keys-and-prop-solidity.md) [inferred from GTA V flag names]. Vegetation by name
+// (propgate::veg_refused: flags 0x82010 on trees and bushes alike [log, combined test 2026-12-11]). cover mode
 // also needs 0x10 or the static-map set 0x3e and a longest side >= 0.3 m (no litter / lights / balls). The skip list
 // (bnd_props_all_skip) is checked first. 1 load, 0 never, -1 no answer yet (no instance / handle gone / resolve off /
 // dims not readable): not loaded, asked again next scan.
@@ -1265,12 +1265,11 @@ int extra_verdict(const ebounds::Obj& o, int& budget) {
     State& s = S();
     const ebounds::Cfg& bc = ebounds::cfg();
     if (bc.props_all_skip_keys.count(o.model)) return 0;
-    if (!bc.props_all_skip_names.empty()) {
-        std::string n = ebounds::name_of(o.model);
-        for (char& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        for (const std::string& part : bc.props_all_skip_names)
-            if (!n.empty() && n.find(part) != std::string::npos) return 0;
-    }
+    std::string n = ebounds::name_of(o.model);
+    for (char& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    for (const std::string& part : bc.props_all_skip_names)
+        if (!n.empty() && n.find(part) != std::string::npos) return 0;
+    if (propgate::veg_refused(n, 0, bc.props_all_trees)) return 0;  // by name, before any engine read
     auto it = s.pa_flags.find(o.model);
     if (it == s.pa_flags.end()) {
         const uintptr_t fn = s.props_off ? 0 : resolve_fn();
@@ -1294,7 +1293,7 @@ int extra_verdict(const ebounds::Obj& o, int& budget) {
         it = s.pa_flags.emplace(o.model, static_cast<uint32_t>(read_q(arch + 0x28))).first;
     }
     const uint32_t f = it->second;
-    if ((f & 0x80000) && (!(f & 0x10) || !bc.props_all_trees)) return 0;  // plants / bushes; trees when switched off
+    if (propgate::veg_refused(n, f, bc.props_all_trees)) return 0;  // unnamed foliage
     if (bc.props_all == 1) return 1;
     if (!((f & 0x10) || f == 0x3e)) return 0;
     if (!model_dims(o.model).ok) {  // dims not readable yet (model streaming?): ask again, don't cache

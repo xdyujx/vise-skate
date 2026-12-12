@@ -336,7 +336,9 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
         c.props_all = pa == "all" || pa == "1" ? 1 : pa == "cover" || pa == "2" ? 2 : 0;
         c.props_all_near = std::clamp(static_cast<float>(ini_num(ini, "bnd_props_all_near", 5)), 1.0f, 25.0f);
         c.props_all_ahead_s = std::clamp(static_cast<float>(ini_num(ini, "bnd_props_all_ahead_s", 1.5)), 0.0f, 5.0f);
-        c.props_all_trees = ini_num(ini, "bnd_props_all_trees", 1) != 0;
+        // 2026-12-11: off by default: tree shapes reach past the trunk (palm hit 2.5 m from its origin at ground level,
+        // 374 N s; oak / pigeonplum contacts at 7-9 m) [log, combined test]
+        c.props_all_trees = ini_num(ini, "bnd_props_all_trees", 0) != 0;
         // bnd_props_all_skip: comma / space separated; 16 hex digits (0x optional) = a model key, else a name part
         std::string tok;
         for (const char ch : ini_str(ini, "bnd_props_all_skip", "") + ",") {
@@ -354,8 +356,8 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
         }
         if (c.props_all)
             BLOGI("config bnd_props_all=%s: every scanned object without a rule of its own loads within %.1f m or ahead "
-                  "(speed x %.1f s, max 30 m); shape memory > template, else no collision; never plants / bushes "
-                  "(archetype flag 0x80000 without 0x10), trees %s, skip list %zu keys + %zu name parts; never attached, "
+                  "(speed x %.1f s, max 30 m); shape memory > template, else no collision; never veg_* except veg_tree_* "
+                  "(bushes, hedges, pots, debris) or unnamed foliage (flag 0x80000), veg_tree_* %s, skip list %zu keys + %zu name parts; never attached, "
                   "collision-disabled or our own entities",
                   c.props_all == 1 ? "all" : "cover (archetype flag 0x10 / 0x3e, >= 0.3 m)", c.props_all_near,
                   c.props_all_ahead_s, c.props_all_trees ? "on" : "off", c.props_all_skip_keys.size(),

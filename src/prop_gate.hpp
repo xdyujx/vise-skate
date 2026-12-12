@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <string>
 
 namespace propgate {
 
@@ -17,6 +19,16 @@ inline bool in_gate(float dx, float dy, float dz, float vx, float vy, float vz, 
     if (!(sp > 1.0f)) return false;  // standing / pushing off: near ring only (NaN velocity too)
     if (d > std::min(near_m + sp * ahead_s, 30.0f) * slack) return false;
     return (dx * vx + dy * vy + dz * vz) >= d * sp * (slack > 1.0f ? 0.80f : 0.866f);  // cos 37 / 30 deg
+}
+
+// 2026-12-11 bnd_props_all vegetation rule. The archetype flags cannot tell trees from bushes in this build: every
+// logged `veg_*` model (trees, palms, bushes, hedges, pots, fronds) carries 0x82010, beach garbage / buoys 0x2010
+// (combined test 2026-12-11). The model name does: only `veg_tree_*` may collide (when `trees`); any other `veg_*`
+// never; unnamed foliage (flag 0x80000, name unknown) never. `name` lowercase ("" = unknown), `flags` 0 = not read.
+inline bool veg_refused(const std::string& name, uint32_t flags, bool trees) {
+    const bool tree = name.rfind("veg_tree_", 0) == 0;
+    if (tree) return !trees;
+    return name.rfind("veg_", 0) == 0 || (flags & 0x80000u) != 0;
 }
 
 }  // namespace propgate
