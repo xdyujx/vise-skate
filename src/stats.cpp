@@ -100,9 +100,9 @@ std::string to_json(const Rec& r) {
              r.d_scans, r.d_veh, r.d_peds, r.d_tracked, r.d_bodies, r.d_props, r.d_listed, r.d_oscans, r.d_ofail,
              r.d_mreads, r.d_mlost, r.d_us_avg, r.d_us_max);
     if (r.pa_on)
-        more(",\"props_all\":{\"seen\":%u,\"refused\":%u,\"loaded\":%u,\"unloaded\":%u,\"bodies\":%.1f,\"tris\":%.0f,"
-             "\"scan_us\":%.0f}",
-             r.pa_seen, r.pa_refused, r.pa_new, r.pa_dropped, r.pa_bodies, r.pa_tris, r.pa_scan_us);
+        more(",\"props_all\":{\"seen\":%u,\"excluded\":%u,\"refused\":%u,\"loaded\":%u,\"unloaded\":%u,\"bodies\":%.1f,"
+             "\"tris\":%.0f,\"scan_us\":%.0f}",
+             r.pa_seen, r.pa_excluded, r.pa_refused, r.pa_new, r.pa_dropped, r.pa_bodies, r.pa_tris, r.pa_scan_us);
     more("}");
     return n > 0 && n < static_cast<int>(sizeof(b)) ? std::string(b, n) : std::string("{}");
 }

@@ -34,7 +34,7 @@ struct Rec {
     // 2026-12-11 bnd_props_all: candidates scanned / refused (cover) / loaded / unloaded this second, avg extra bodies
     // and triangles per tick, prop scan time this second (us)
     bool pa_on = false;
-    uint32_t pa_seen = 0, pa_refused = 0, pa_new = 0, pa_dropped = 0;
+    uint32_t pa_seen = 0, pa_excluded = 0, pa_refused = 0, pa_new = 0, pa_dropped = 0;
     double pa_bodies = 0, pa_tris = 0, pa_scan_us = 0;
     double stats_us = 0;  // what filling this record cost the tick
 };
