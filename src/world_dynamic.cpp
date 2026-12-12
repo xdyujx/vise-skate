@@ -686,7 +686,7 @@ void mover_hinge(Track& t, float r[3], float f[3], float u[3]) {
     }
     if (found)
         DLOGI("mover #%u %s hinge bone %d at %.2f deg from the entity (rot %.3f, %.3f, %.3f rad); tip bone %d; "
-              "the body turns with it",
+              "the body turns with it (the model's shape: its own memory shape is already posed, own_shape)",
               t.id, ebounds::name_of(t.model), t.hinge, t.hinge_deg, hb.rot[0], hb.rot[1], hb.rot[2], t.tip);
 }
 
@@ -1439,6 +1439,13 @@ void note_instance(void* rt, Track& t, const ebounds::Obj& o) {
     t.inst_parts = parts;
 }
 
+// 2026-12-11 (user, build d: "lifted the bridge up halfway, but the collisions are for the bridge a little higher"):
+// an object's own memory shape is read at its live pose (child matrices +0x78), and a mover posed from its hinge bone
+// is turned by that bone too: the lifted leaf collided at twice its angle (hit normals ~34 deg at 16.6 deg). Such a
+// mover uses the model's shape (read lowered, verdict Matched) unless a piece broke off.
+// shortcut: a hinge mover with a broken piece still turns twice; strip the pose from its own shape if that shows up.
+bool own_shape(const Track& t) { return mover::use_own_shape(t.inst_key, t.hinge >= 0, t.inst_parts); }
+
 // 2026-12-11 (user, live_prop_shapes=shadow only, log only): a tracked object outside dyn_mover_patterns whose
 // position changed between two scans of the same handle (> 5 cm), not knocked by the skater, logged once per model
 // (name, where, how far / fast) and once more if it comes back to where it stood: candidates for dyn_mover_patterns
@@ -1846,7 +1853,7 @@ const char* static_refusal(const Track& t, void* rt) {
     State& s = S();
     const ebounds::Model* m = ebounds::model(t.model);
     if (!m || m->tris.empty() || m->rejected) return "no raw file template";
-    if (t.fallen || t.knocked || t.inst_key) return "fallen / knocked / own damaged shape";
+    if (t.fallen || t.knocked || own_shape(t)) return "fallen / knocked / own damaged shape";
     if (!t.axes_ok || !t.have_body) return "no pose";
     if (!s.installed_gen) return "runtime has no sv_installed_host_generation";  // else both channels for good
     if (!s.note_prop || s.props_off) return nullptr;  // live prop shapes off: the runtime uses the file template
@@ -2449,7 +2456,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
                               n, s.pa_flags.count(t->model) ? s.pa_flags[t->model] : 0u);
                 }
                 ++exact;
-                if (t->inst_key && b.model_hash) b.model_hash = t->inst_key;  // 2026-12-11: damaged fragment's own shape
+                if (own_shape(*t) && b.model_hash) b.model_hash = t->inst_key;  // 2026-12-11: damaged fragment's own shape
             }
         }
         // 2026-12-11 (user): an extra never goes as a box: no shape (yet), or over budget = no collision

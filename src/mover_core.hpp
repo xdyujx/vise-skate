@@ -221,6 +221,13 @@ inline bool body_leaves(bool promoted, unsigned static_gen, unsigned installed) 
     return promoted && static_gen != 0 && installed >= static_gen;
 }
 
+// An object's own memory shape (key != 0) is already at its live pose; a body posed from its hinge bone would turn it
+// twice (build d: the half-lifted leaf collided at ~2x its angle). Hinge-posed: the model's shape unless a piece broke
+// off (parts low 16 bits = broken count).
+inline bool use_own_shape(unsigned key, bool hinge_posed, unsigned parts) {
+    return key != 0 && (!hinge_posed || (parts & 0xFFFFu) != 0);
+}
+
 // Next pose read for a mover: fast while it moved in the last idle_ms, else the slow (prop scan) cadence.
 inline unsigned long long next_read(unsigned long long now, unsigned long long moved_at, int fast_ms, int idle_ms,
                                     int slow_ms) {

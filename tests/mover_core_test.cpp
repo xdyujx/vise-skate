@@ -147,6 +147,11 @@ int main() {
         CHECK(!body_leaves(true, 7, 6));
         CHECK(body_leaves(true, 7, 7) && body_leaves(true, 7, 8));
         CHECK(!body_leaves(false, 7, 8) && !body_leaves(false, 0, 0));
+        // own posed memory shape: gate arm (no hinge) yes; lifted leaf (hinge, nothing broken) no; broken piece yes
+        CHECK(use_own_shape(0xA45B1C0Bu, false, 0x80090000u));
+        CHECK(!use_own_shape(0xA45B1C0Bu, true, 0x00090000u));
+        CHECK(use_own_shape(0xA45B1C0Bu, true, 0x00090001u));
+        CHECK(!use_own_shape(0, false, 0));
         // drift = moved() from the promoted pose: a 0.3 deg turn of the leaf is caught, 0.1 deg noise is not
         CHECK(moved(delta(pitched(0), pitched(0.3f), 0)) && !moved(delta(pitched(0), pitched(0.1f), 0)));
     }
