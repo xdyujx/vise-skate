@@ -548,7 +548,8 @@ const COVER: f32 = crate::static_bounds::LIVE_HALF * 0.85;
 pub fn needs_recentre_moving(built: Vec3, skater: Vec3, velocity: Vec3, build_secs: f32) -> bool {
     let ahead = velocity.truncate() * (build_secs * BUILD_LEAD);
     let d = (skater - built).truncate();
-    if ahead.length() < 1.0 { d.length() > RECENTRE } else { (d + ahead).length() > COVER }
+    // moving: also due when already outside COVER (a reset / respawn / stale velocity pointing back at the centre)
+    if ahead.length() < 1.0 { d.length() > RECENTRE } else { d.length() > COVER || (d + ahead).length() > COVER }
 }
 
 /// A recentre whose new centre lands this close to the installed one rebuilds the same area: skipped (a stale
@@ -608,6 +609,8 @@ mod tests {
         assert_eq!(lead_centre(Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO, 2.5), Vec3::new(1.0, 2.0, 3.0));
         // Behind a centre that leads them: not due (the distance form was).
         assert!(!needs_recentre_moving(Vec3::new(70.0, 0.0, 0.0), Vec3::ZERO, v, 1.0));
+        // Outside COVER, moving back toward the centre (respawn, stale velocity): due (review of a0cd2fb).
+        assert!(needs_recentre_moving(Vec3::new(120.0, 0.0, 0.0), Vec3::ZERO, v, 1.0));
         // Loop guard: a stale 70 m/s on a skater lying still keeps "due", but the lead lands on the installed centre.
         let (still, stale) = (Vec3::ZERO, Vec3::new(70.0, 0.0, 0.0));
         let c = lead_centre(still, stale, 2.0);
