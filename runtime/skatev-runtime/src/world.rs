@@ -221,7 +221,7 @@ impl StaticWorld {
         let (tris, m) = crate::static_bounds::merge(&walk.tris, &walk.fail_boxes, host, p, half);
         let sig = crate::static_bounds::host_sig(host, &m.fallback);
         let merging = t0.elapsed() - walked;
-        let merged =HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new() };
+        let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new() };
         let mut area = self.around_host(&merged, center)?;
         let line = format!(
             "live static bounds: area around ({:.0}, {:.0}): {} pieces ({} failed, {} stale{}), {} live triangles + {} host (non-tile) + {} tile triangles kept ({} dropped, {} cells tiles-only, {} cells with tile fallback); walk {} ms, built {} ms{}",

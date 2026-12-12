@@ -695,7 +695,7 @@ pub const URGENT: f32 = 8.0;
 /// the old ask-after-every-build). 2026-12-11 logs: asks came every 1-2 s, 90% for a few hundred triangles, while a
 /// build costs 0.4-1.6 s whatever the change; 5 s caps asked builds at 12 / min.
 pub fn rebuild_gap() -> Duration {
-    let s = std::env::var("SKATEV_LIVE_REBUILD_GAP_S").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(5.0);
+    let s = std::env::var("SKATEV_LIVE_REBUILD_GAP_S").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(5.0);
     Duration::from_secs_f32(s.clamp(0.0, 60.0))
 }
 
