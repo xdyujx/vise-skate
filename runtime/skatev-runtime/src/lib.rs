@@ -507,6 +507,8 @@ pub unsafe extern "C" fn sv_create(info: *const SvCreateInfo) -> *mut c_void {
         // Skate profile stance: 0 regular (default), 1 goofy (flag 8).
         let natural_stance = u32::from(info.presentation_flags & 8 != 0);
         log(&format!("profile stance: {}", if natural_stance == 0 { "regular" } else { "goofy" }));
+        // the DLL outlives asi hot reloads, whose push counter restarts at 0 (bridge-static handover)
+        stats::set(stats::INSTALLED_HOST_GEN, 0);
         let (jobs, shared) =
             worker::spawn(root, cache, budget, board_only, hall_of_meat, natural_stance, Arc::clone(&log));
         Box::into_raw(Box::new(Runtime {

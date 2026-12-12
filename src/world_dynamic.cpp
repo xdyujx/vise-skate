@@ -283,7 +283,7 @@ struct State {
     std::unordered_map<uint64_t, int32_t> mem;  // 2026-12-11: per model 0 retry, -1 settled, n > 0 memory tris in use
     SvPropShapeVerdictFn verdict = nullptr;  // 2026-12-11 bridge-static: memory vs file per model (null: older runtime)
     // 2026-12-11 bridge-static: promoted set of the last push the runtime took, next "movers" push retry, and the
-    // installed area's host generation (null: older runtime, a promoted mover keeps its body too)
+    // installed area's host generation (null: older runtime or faulted, movers stay dynamic)
     uint64_t sent_sig = 0;
     ULONGLONG static_ask_at = 0;
     SvInstalledHostGenerationFn installed_gen = nullptr;
@@ -533,7 +533,7 @@ void bind(HMODULE mod) {
               "sv_set_ped_parts %s, sv_installed_host_generation %s",
               s.set_bodies ? "yes" : "NO", s.get_hits ? "yes" : "NO", s.get_impulses ? "yes" : "NO",
               s.set_parts ? "yes" : "NO (peds stay boxes)",
-              s.installed_gen ? "yes" : "NO (a still mover keeps its dynamic body too)");
+              s.installed_gen ? "yes" : "NO (still movers stay dynamic)");
 }
 
 const char* kind_name(uint32_t k) { return k == kKindVehicle ? "vehicle" : k == kKindObject ? "object" : "ped"; }
@@ -1848,6 +1848,7 @@ const char* static_refusal(const Track& t, void* rt) {
     if (!m || m->tris.empty() || m->rejected) return "no raw file template";
     if (t.fallen || t.knocked || t.inst_key) return "fallen / knocked / own damaged shape";
     if (!t.axes_ok || !t.have_body) return "no pose";
+    if (!s.installed_gen) return "runtime has no sv_installed_host_generation";  // else both channels for good
     if (!s.note_prop || s.props_off) return nullptr;  // live prop shapes off: the runtime uses the file template
     const auto it = s.mem.find(t.model);
     if (it == s.mem.end() || it->second == 0) return "memory shape not settled yet";
