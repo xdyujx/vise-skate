@@ -36,6 +36,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace ebounds {
@@ -68,6 +69,12 @@ struct Cfg {
     int props_ms = 500;           // bnd_props_ms
     int props_max = 24;           // bnd_props_max
     bool objects_all = false;     // bnd_objects_all
+    int props_all = 0;            // 2026-12-11 bnd_props_all: 0 off, 1 all, 2 cover (archetype flag filter)
+    float props_all_near = 5.0f;  // bnd_props_all_near: load ring (m)
+    float props_all_ahead_s = 1.5f;  // bnd_props_all_ahead_s: cone reach = near + speed x this (max 30 m)
+    bool props_all_trees = true;     // bnd_props_all_trees: trees (archetype flags 0x80000 + 0x10) collide
+    std::unordered_set<uint64_t> props_all_skip_keys;  // bnd_props_all_skip: model keys never loaded
+    std::vector<std::string> props_all_skip_names;     // bnd_props_all_skip: lowercase name parts never loaded
     bool wanted = true;           // bnd_wanted
     bool rails = true;            // bnd_rails
     int rails_ms = 500;           // bnd_rails_ms
@@ -108,6 +115,7 @@ struct Obj {
     uint64_t model = 0;
     vise::Vec3 pos{};
     bool marked = false;  // a user-marked model (marked.tsv)
+    bool extra = false;   // 2026-12-11 bnd_props_all: returned only because of it (no other rule makes it a body)
 };
 bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out);
 

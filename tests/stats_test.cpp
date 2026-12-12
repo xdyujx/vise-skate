@@ -34,6 +34,14 @@ int main() {
     CHECK(k.find("\"steps\":120,\"step_avg\":5.00") != std::string::npos);  // differences of the two snapshots
     CHECK(k.find("\"rt\":34.500") != std::string::npos && k.find("\"stream_rails\":1612") != std::string::npos);
     CHECK(k.find("\"mreads\":7") != std::string::npos && k.find("\"rails\":{") == std::string::npos);
+    CHECK(k.find("props_all") == std::string::npos);
+    {  // 2026-12-11 bnd_props_all block, everything filled: still valid JSON (fits the buffer)
+        stats::Rec f = r;
+        f.have_rails = true, f.pa_on = true, f.pa_seen = 4000000000u, f.pa_tris = 123456789.0;
+        const std::string j = stats::to_json(f);
+        mini_json::Value fv;
+        CHECK(mini_json::Parser(j).parse(fv, e) && j.find("\"props_all\":{\"seen\":4000000000") != std::string::npos);
+    }
 
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);

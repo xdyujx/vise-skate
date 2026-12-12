@@ -2397,6 +2397,11 @@ void shutdown() {
 // ---- 2026-12-09 ramps: the create path above (spawn_tick submit / wait), for ramps.cpp ----
 bool spawn_ready() { return S().host && engine_ready(); }
 
+bool owns_entity(const vise::NativeHandle& h) {
+    const vise::NativeHandle& e = S().ent;
+    return h.valid() && e.valid() && e.lo == h.lo && e.hi == h.hi;
+}
+
 bool spawn_submit(uint64_t model, const vise::Vec3& at, SpawnJob& j, const char*& why) {
     State& s = S();
     j = SpawnJob{};

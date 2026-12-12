@@ -31,6 +31,11 @@ struct Rec {
     uint32_t d_scans = 0, d_veh = 0, d_peds = 0, d_tracked = 0, d_listed = 0, d_oscans = 0, d_ofail = 0, d_mreads = 0,
              d_mlost = 0;
     double d_bodies = 0, d_props = 0, d_us_avg = 0, d_us_max = 0;
+    // 2026-12-11 bnd_props_all: candidates scanned / refused (cover) / loaded / unloaded this second, avg extra bodies
+    // and triangles per tick, prop scan time this second (us)
+    bool pa_on = false;
+    uint32_t pa_seen = 0, pa_excluded = 0, pa_refused = 0, pa_new = 0, pa_dropped = 0;
+    double pa_bodies = 0, pa_tris = 0, pa_scan_us = 0;
     double stats_us = 0;  // what filling this record cost the tick
 };
 

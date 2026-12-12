@@ -64,7 +64,7 @@ void worker() {
 }  // namespace
 
 std::string to_json(const Rec& r) {
-    char b[1536];
+    char b[2048];  // 2026-12-11: + props_all block
     int n = std::snprintf(b, sizeof(b),
                           "{\"t\":%.2f,\"riding\":%d,\"ticks\":%u,\"skip\":%u,\"dup\":%u,\"frame_avg\":%.2f,\"frame_max\":%.2f,"
                           "\"gap_avg\":%.2f,\"gap_max\":%.2f,\"tick_avg_us\":%.0f,\"tick_max_us\":%.0f,\"stats_us\":%.1f,"
@@ -99,6 +99,10 @@ std::string to_json(const Rec& r) {
              "\"oscans\":%u,\"ofail\":%u,\"mreads\":%u,\"mlost\":%u,\"us_avg\":%.0f,\"us_max\":%.0f}",
              r.d_scans, r.d_veh, r.d_peds, r.d_tracked, r.d_bodies, r.d_props, r.d_listed, r.d_oscans, r.d_ofail,
              r.d_mreads, r.d_mlost, r.d_us_avg, r.d_us_max);
+    if (r.pa_on)
+        more(",\"props_all\":{\"seen\":%u,\"excluded\":%u,\"refused\":%u,\"loaded\":%u,\"unloaded\":%u,\"bodies\":%.1f,"
+             "\"tris\":%.0f,\"scan_us\":%.0f}",
+             r.pa_seen, r.pa_excluded, r.pa_refused, r.pa_new, r.pa_dropped, r.pa_bodies, r.pa_tris, r.pa_scan_us);
     more("}");
     return n > 0 && n < static_cast<int>(sizeof(b)) ? std::string(b, n) : std::string("{}");
 }

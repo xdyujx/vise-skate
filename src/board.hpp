@@ -99,6 +99,7 @@ struct SpawnJob {
     bool pinned = false;
 };
 enum class SpawnRes { pending, done, failed };
+bool owns_entity(const vise::NativeHandle& h);  // 2026-12-11: the live board object (world_dynamic skips it); no natives
 bool spawn_ready();  // build + pin / unpin signatures ok and no fault this session
 // Submits the create. false: `why` says; reasons starting with "no_" are transient (retry next tick).
 bool spawn_submit(uint64_t model, const vise::Vec3& at, SpawnJob& job, const char*& why);

@@ -38,6 +38,7 @@
 #include "mover_core.hpp"       // 2026-12-10 (user): mover / fixed tiers, pose deltas, derived turn speed
 #include "board.hpp"            // 2026-12-11 live prop shapes: board::game_image (build-checked image base)
 #include "stats.hpp"            // 2026-12-11 live stats
+#include "prop_gate.hpp"        // 2026-12-11 bnd_props_all: load gate (near ring + velocity cone)
 
 #include <skatev_runtime.h>
 
@@ -49,8 +50,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <fstream>
 #include <map>
+#include <sstream>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -79,6 +84,9 @@ constexpr uint64_t GET_PED_BONE_COORDS = 0xBF1794B1E83F8039ull;  // 2026-12-09 d
 // 2026-12-09 keep cars: nearby cars held as mission entities (the game's cleanup never removes those)
 constexpr uint64_t SET_ENTITY_AS_MISSION_ENTITY = 0xF7D1A79123E63D77ull;      // h, b, b [vise-doc]
 constexpr uint64_t IS_ENTITY_A_MISSION_ENTITY = 0xB24B442EEC7E6F09ull;        // h -> b (reactions.cpp)
+// 2026-12-11 bnd_props_all exclusions (natives.1.0.2.1.json; the story scripts call both with one entity, return bool)
+constexpr uint64_t IS_ENTITY_ATTACHED = 0x40A63F48119529C5ull;              // h -> b
+constexpr uint64_t GET_ENTITY_COLLISION_DISABLED = 0xF0BA562555D0522Cull;   // h -> b
 constexpr uint64_t SET_VEHICLE_AS_NO_LONGER_NEEDED = 0xBE729DC69D64058Bull;   // ptr to 16-aligned handle [verified doc]
 constexpr uint64_t SET_PED_AS_NO_LONGER_NEEDED = 0xC9AB631CDA6A22BDull;       // ptr to handle [guess: next to the vehicle one]
 // 2026-12-09 dynobj: knocking props over (hashes from profiles/natives.1.0.2.1.json; layouts [static] story scripts:
@@ -208,6 +216,8 @@ struct Track {
     // 2026-12-11 (user): own shape key of a damaged fragment (0: the model's), last logged parts word
     uint32_t inst_key = 0, inst_parts = 0;
     bool budget_warned = false;  // 2026-12-11: a mover sent as its box over bnd_tri_budget_movers (WARN once)
+    bool extra = false;          // 2026-12-11 bnd_props_all: loaded by the gate only (dropped when it leaves it)
+    bool ledgered = false;       // 2026-12-11: counted once in the unknown-shape ledger
 };
 
 struct Dims {
@@ -237,6 +247,10 @@ struct Sec {
     uint32_t o_fallen = 0;
     uint32_t o_evicted = 0, o_over_budget = 0;  // 2026-12-09 dynobj2
     uint32_t m_reads = 0, m_lost = 0, f_reused = 0, k_guarded = 0;  // 2026-12-10 (user): movers / fixed / knock guard
+    // 2026-12-11 bnd_props_all: candidates scanned, refused by the cover filter, loaded / dropped by the gate, bodies
+    // and triangles sent (summed per tick), scan_props time
+    uint32_t pa_seen = 0, pa_refused = 0, pa_new = 0, pa_dropped = 0, pa_sent_sum = 0, pa_tris_sum = 0, pa_excluded = 0;
+    double pa_scan_us = 0;
 };
 
 // 2026-12-09 vehicle-ragdoll: vehicle-contact ring size (a hit + an impulse per tick on a roof fills ~2 s)
@@ -290,6 +304,20 @@ struct State {
     VehContact veh_ring[kVehRing] = {};
     uint32_t veh_next = 0, veh_count = 0;
     SvVec3 sk_vel{NAN, NAN, NAN}, sk_vel_prev{NAN, NAN, NAN};
+    // 2026-12-11 bnd_props_all: per model archetype type flags (once an instance answered), models logged at first
+    // load, unknown-shape ledger (plugins\skate\unknown-shapes.tsv, one row per model, rewritten every 30 s if changed)
+    std::unordered_map<uint64_t, uint32_t> pa_flags;
+    std::unordered_set<uint64_t> pa_logged;
+    struct Unknown {
+        std::string name, first;
+        float pos[3] = {}, dims[3] = {};
+        bool inst = false;
+        uint32_t flags = 0, count = 0;
+    };
+    std::map<uint64_t, Unknown> ledger;
+    std::wstring ledger_path;
+    bool ledger_dirty = false;
+    ULONGLONG ledger_next = 0;
     // 2026-12-09 dynbounds: ped parts
     SetPartsFn set_parts = nullptr;
     std::atomic<bool> parts_toggle{true};
@@ -982,12 +1010,17 @@ void log_hits_and_impulses(ULONGLONG now, void* rt) {
                 } else if (ti != s.tracks.end() && kind == kKindObject && ti->second.obj) {
                     obj_contact(ti->second, m.point, now);  // 2026-12-09 dynobj
                 }
-            if (s.sec.impulses <= 6)  // per second
-                DLOGI("impulse: %s #%u tick %llu at (%.2f, %.2f, %.2f) J (%.1f, %.1f, %.1f) "
+            if (s.sec.impulses <= 6) {  // per second
+                const auto bi = s.by_id.find(id);  // 2026-12-11 (user): which prop (model) was touched
+                const auto ti = bi != s.by_id.end() ? s.tracks.find(bi->second) : s.tracks.end();
+                const bool known = ti != s.tracks.end() && ti->second.obj;
+                DLOGI("impulse: %s #%u%s%s%s tick %llu at (%.2f, %.2f, %.2f) J (%.1f, %.1f, %.1f) "
                       "|%.1f| N s, mass %.0f kg, dw (%.2f, %.2f, %.2f) (applied by react: if react_cars / react_peds)",
-                      kind_name(kind), id, static_cast<unsigned long long>(m.tick), m.point.x, m.point.y,
+                      kind_name(kind), id, known ? " " : "", known ? ebounds::name_of(ti->second.model) : "",
+                      known && ti->second.extra ? " (props_all)" : "", static_cast<unsigned long long>(m.tick), m.point.x, m.point.y,
                       m.point.z, m.impulse.x, m.impulse.y, m.impulse.z, mag, m.mass_kg, m.angular_velocity_change.x,
                       m.angular_velocity_change.y, m.angular_velocity_change.z);
+            }
         }
     }
 }
@@ -1073,6 +1106,8 @@ Track* obj_new(const ebounds::Obj& o, ULONGLONG now) {
     t.model = o.model;
     t.spawn = o.pos;
     t.tier = ebounds::tier(o.model);  // 2026-12-10 (user)
+    t.extra = o.extra;                // 2026-12-11 bnd_props_all
+    s.sec.pa_new += o.extra;
     s.by_id[t.id] = key;
     obj_refresh(t, o, now);
     return &t;
@@ -1099,6 +1134,7 @@ Track* obj_match(const ebounds::Obj& o, float reach, const std::vector<const Tra
 void obj_erase(std::map<std::pair<uint64_t, uint64_t>, Track>::iterator it, const char* why, ULONGLONG now) {
     State& s = S();
     const Track& t = it->second;
+    if (!t.extra)  // 2026-12-11 bnd_props_all: gate churn is counted (pa_dropped), not logged per object
     DLOGI("object #%u %s (%016llX) dropped: %s; tracked %llu ms, present %u ticks, absent %u ticks, %u drop-outs, "
           "%u returns%s",
           t.id, ebounds::name_of(t.model), static_cast<unsigned long long>(t.model), why,
@@ -1109,14 +1145,15 @@ void obj_erase(std::map<std::pair<uint64_t, uint64_t>, Track>::iterator it, cons
 }
 
 // 2026-12-09 dynobj2: at bnd_props_max, the farthest tracked prop (not matched by this scan, not knocked) farther than
-// `d` + 2 m gives its slot to a nearer one. True when one was dropped.
-bool obj_evict_farther(float d, const std::vector<const Track*>& taken, ULONGLONG now) {
+// `d` + 2 m gives its slot to a nearer one. True when one was dropped. 2026-12-11 bnd_props_all: `extra` picks the
+// pool: an extra only evicts extras, a listed prop only listed ones (each pool has its own bnd_props_max).
+bool obj_evict_farther(float d, const std::vector<const Track*>& taken, ULONGLONG now, bool extra) {
     State& s = S();
     auto farthest = s.tracks.end();
     float fd = d + 2.0f;
     for (auto it = s.tracks.begin(); it != s.tracks.end(); ++it) {
         const Track& t = it->second;
-        if (!t.obj || now < t.follow_until || t.tier == mover::kMover ||  // 2026-12-10 (user): movers stay
+        if (!t.obj || t.extra != extra || now < t.follow_until || t.tier == mover::kMover ||  // 2026-12-10 (user): movers stay
             std::find(taken.begin(), taken.end(), &t) != taken.end())
             continue;
         if (t.dist > fd) fd = t.dist, farthest = it;
@@ -1165,13 +1202,15 @@ uintptr_t seh_resolve(uintptr_t fn, uint64_t lo, uint64_t hi) noexcept {
 // 2026-12-11 (user): GTA's own fields that may say "this moves", read fault-free from the entity (offsets [live]
 // 2026-12-11, note 2026-12-11-live-prop-shapes.md): entity vtable RVA, type byte +0x30, model info (+0x20) vtable RVA,
 // physics instance (+0x38) vtable RVA, archetype (instance +0x8) type / include flags (+0x28 / +0x2C).
+uint64_t read_q(uintptr_t a) {  // fault-free qword read (0 when unreadable)
+    uint64_t v = 0;
+    SIZE_T got = 0;
+    return a > 0x10000 && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(a), &v, 8, &got) ? v : 0ull;
+}
+
 std::string game_class(uintptr_t e) {
     const uintptr_t img = board::game_image();
-    auto q = [](uintptr_t a) {
-        uint64_t v = 0;
-        SIZE_T got = 0;
-        return a > 0x10000 && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(a), &v, 8, &got) ? v : 0ull;
-    };
+    const auto q = read_q;
     auto rva = [&](uint64_t vt) { return vt > img && vt < img + 0x0B06D000u ? vt - img : 0ull; };
     const uint64_t inst = q(e + 0x38), arch = inst ? q(inst + 8) : 0, fl = arch ? q(arch + 0x28) : 0;
     char b[200];
@@ -1213,6 +1252,139 @@ void note_prop(void* rt, const ebounds::Obj& o) {
         return;
     }
     s.mem[o.model] = r == 1 ? 0 : r == 2 ? -1 : static_cast<int32_t>(r & 0x7FFFFFFFu);
+}
+
+// 2026-12-11 bnd_props_all: may this extra model load? GTA's archetype type flags (entity +0x38 instance -> +0x8
+// archetype -> +0x28, read as in game_class), cached per model once an instance answers. Census of ~350 objects
+// (note 2026-12-11-piece-keys-and-prop-solidity.md) [inferred from GTA V flag names]: 0x80000 FOLIAGE without 0x10
+// COVER = grass / bushes / small plants (never), 0x80000 + 0x10 = trees and palms (bnd_props_all_trees). cover mode
+// also needs 0x10 or the static-map set 0x3e and a longest side >= 0.3 m (no litter / lights / balls). The skip list
+// (bnd_props_all_skip) is checked first. 1 load, 0 never, -1 no answer yet (no instance / handle gone / resolve off /
+// dims not readable): not loaded, asked again next scan.
+int extra_verdict(const ebounds::Obj& o, int& budget) {
+    State& s = S();
+    const ebounds::Cfg& bc = ebounds::cfg();
+    if (bc.props_all_skip_keys.count(o.model)) return 0;
+    if (!bc.props_all_skip_names.empty()) {
+        std::string n = ebounds::name_of(o.model);
+        for (char& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        for (const std::string& part : bc.props_all_skip_names)
+            if (!n.empty() && n.find(part) != std::string::npos) return 0;
+    }
+    auto it = s.pa_flags.find(o.model);
+    if (it == s.pa_flags.end()) {
+        const uintptr_t fn = s.props_off ? 0 : resolve_fn();
+        if (!fn) {
+            static bool said = false;
+            if (!said) said = true, DLOGW("bnd_props_all: ResolveEntity is off (signature / earlier fault): no extra "
+                                          "props load this session");
+            s.props_off = true;
+            return -1;
+        }
+        if (budget <= 0) return -1;
+        --budget;
+        const uintptr_t e = seh_resolve(fn, o.h.lo, o.h.hi);
+        if (e == UINTPTR_MAX) {
+            s.props_off = true;
+            DLOGW("bnd_props_all: ResolveEntity FAULTED: off for this session (no new extra props)");
+            return -1;
+        }
+        const uint64_t inst = e ? read_q(e + 0x38) : 0, arch = inst ? read_q(inst + 8) : 0;
+        if (!arch) return -1;
+        it = s.pa_flags.emplace(o.model, static_cast<uint32_t>(read_q(arch + 0x28))).first;
+    }
+    const uint32_t f = it->second;
+    if ((f & 0x80000) && (!(f & 0x10) || !bc.props_all_trees)) return 0;  // plants / bushes; trees when switched off
+    if (bc.props_all == 1) return 1;
+    if (!((f & 0x10) || f == 0x3e)) return 0;
+    if (!model_dims(o.model).ok) {  // dims not readable yet (model streaming?): ask again, don't cache
+        s.dims.erase(o.model);
+        return -1;
+    }
+    return model_longest(o.model) >= 0.3f ? 1 : 0;
+}
+
+// 2026-12-11 (user): never an extra: our board, anything attached (phones / bags in ped hands, parts on cars or the
+// player) and anything GTA does not collide with (our frozen board has collision disabled, ghosts). Ramps are
+// skipped earlier (ramps::owns_entity). Two natives per gated extra per scan.
+bool extra_excluded(const ebounds::Obj& o) {
+    return board::owns_entity(o.h) || ent_bool(nh::IS_ENTITY_ATTACHED, o.h, "IS_ENTITY_ATTACHED") ||
+           ent_bool(nh::GET_ENTITY_COLLISION_DISABLED, o.h, "GET_ENTITY_COLLISION_DISABLED");
+}
+
+// 2026-12-11 (user): unknown-shape ledger for later RE. An extra that loaded but has neither a file template nor a
+// memory shape (memory read settled without one, or memory shapes off) gets no collision; its model gets one row in
+// plugins\skate\unknown-shapes.tsv (count = objects met, once per track). Rows are kept in memory and the file is
+// rewritten at most every 30 s (ledger_flush), never per frame.
+// shortcut: the last <= 30 s of rows are lost when the game closes (no flush at unload), add one if it matters.
+void note_unknown_shape(Track& t) {
+    State& s = S();
+    if (t.ledgered || ebounds::status(t.model) != ebounds::kNone) return;  // a template exists or is still loading
+    const auto m = s.mem.find(t.model);
+    const bool mem_settled = !s.note_prop || s.props_off || (m != s.mem.end() && m->second < 0);
+    if (!mem_settled) return;  // the memory read may still give a shape
+    t.ledgered = true;
+    auto [it, fresh] = s.ledger.try_emplace(t.model);
+    State::Unknown& u = it->second;
+    if (fresh) {
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        char ts[32];
+        std::snprintf(ts, sizeof ts, "%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                      st.wSecond);
+        u.first = ts;
+        u.name = ebounds::name_of(t.model);
+        u.pos[0] = t.pos.x, u.pos[1] = t.pos.y, u.pos[2] = t.pos.z;
+        const auto f = s.pa_flags.find(t.model);
+        u.inst = f != s.pa_flags.end();
+        u.flags = u.inst ? f->second : 0;
+        const Dims& d = model_dims(t.model);
+        for (int k = 0; k < 3; ++k) u.dims[k] = d.ok ? d.hi[k] - d.lo[k] : 0.0f;
+        DLOGI("props_all unknown shape: %s (%016llX) #%u at (%.1f, %.1f, %.1f): no file template, no memory shape -> no "
+              "collision; flags %08X, dims %.2f x %.2f x %.2f (unknown-shapes.tsv)",
+              u.name.empty() ? "?" : u.name.c_str(), static_cast<unsigned long long>(t.model), t.id, t.pos.x, t.pos.y,
+              t.pos.z, u.flags, u.dims[0], u.dims[1], u.dims[2]);
+    }
+    ++u.count;
+    s.ledger_dirty = true;
+}
+
+void ledger_load() {
+    State& s = S();
+    std::ifstream f(s.ledger_path);
+    for (std::string line; std::getline(f, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream in(line);
+        std::string key, inst, flags;
+        State::Unknown u;
+        std::getline(in, key, '\t');
+        std::getline(in, u.name, '\t');
+        std::getline(in, u.first, '\t');
+        in >> u.pos[0] >> u.pos[1] >> u.pos[2] >> inst >> flags >> u.dims[0] >> u.dims[1] >> u.dims[2] >> u.count;
+        if (key.empty() || !in) continue;
+        u.inst = inst == "yes";
+        u.flags = static_cast<uint32_t>(std::strtoul(flags.c_str(), nullptr, 16));
+        s.ledger[std::strtoull(key.c_str(), nullptr, 16)] = u;
+    }
+}
+
+void ledger_flush(ULONGLONG now) {
+    State& s = S();
+    if (!s.ledger_dirty || now < s.ledger_next || s.ledger_path.empty()) return;
+    s.ledger_next = now + 30000;
+    s.ledger_dirty = false;
+    std::ofstream f(s.ledger_path, std::ios::trunc);
+    f << "# vise-skate bnd_props_all: props with no file template and no memory shape (no collision). One row per "
+         "model; count = objects met. For RE: find the bound of these models.\n"
+         "# key64\tname\tfirst_seen\tx\ty\tz\tinstance\tflags\tdx\tdy\tdz\tcount\n";
+    char b[320];
+    for (const auto& [k, u] : s.ledger) {
+        std::snprintf(b, sizeof b, "%016llX\t%s\t%s\t%.2f\t%.2f\t%.2f\t%s\t%08X\t%.2f\t%.2f\t%.2f\t%u\n",
+                      static_cast<unsigned long long>(k), u.name.c_str(), u.first.c_str(), u.pos[0], u.pos[1], u.pos[2],
+                      u.inst ? "yes" : "no", u.flags, u.dims[0], u.dims[1], u.dims[2], u.count);
+        f << b;
+    }
+    if (!f) DLOGW("unknown-shapes.tsv: write failed (%ls)", s.ledger_path.c_str());
 }
 
 // Memory shape triangles in use for the model (live_prop_shapes=on), else 0.
@@ -1289,30 +1461,52 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
     s.next_obj_scan = now + static_cast<ULONGLONG>(bc.props_ms);
     s.notes_left = 4;  // 2026-12-11 live prop shapes: a model's read is a few hundred us; bounded per scan
     std::vector<ebounds::Obj> objs;
-    if (!ebounds::scan_objects(me, bc.props_radius, std::max(bc.props_max * 4, 64), objs)) {
+    // shortcut: scan_objects reads at most 256 entities (enumeration order) within bnd_props_radius; a denser spot
+    // loses some, upgrade to a second small scan centred ahead if pa_seen sits at the cap
+    if (!ebounds::scan_objects(me, bc.props_radius, bc.props_all ? 256 : std::max(bc.props_max * 4, 64), objs)) {
         ++s.sec.o_scan_fail;  // a failed scan counts no misses
         return;
     }
+    const SvVec3 v = s.sk_vel;
+    auto gate = [&](const vise::Vec3& p, float slack) {
+        return propgate::in_gate(p.x - me.x, p.y - me.y, p.z - me.z, v.x, v.y, v.z, bc.props_all_near,
+                                 bc.props_all_ahead_s, slack);
+    };
+    int cover_budget = 16;  // engine resolves per scan for models whose archetype flags are not read yet
     ++s.sec.o_scans;
     s.sec.objects_listed += static_cast<uint32_t>(objs.size());
     s.sec.o_found += static_cast<uint32_t>(objs.size());
     std::sort(objs.begin(), objs.end(),
               [&](const ebounds::Obj& a, const ebounds::Obj& b) { return dist3(a.pos, me) < dist3(b.pos, me); });
-    int count = 0;
-    for (const auto& kv : s.tracks) count += kv.second.obj;
+    int counts[2] = {0, 0};  // 2026-12-11 bnd_props_all: tracked listed props / extras, bnd_props_max each
+    for (const auto& kv : s.tracks)
+        if (kv.second.obj) ++counts[kv.second.extra];
     std::vector<const Track*> taken;
     for (const ebounds::Obj& o : objs) {
         if (ramps::owns_entity(o.h)) continue;  // 2026-12-09 forge: ramps.cpp sends its exact triangles (no double)
+        if (o.extra) {  // 2026-12-11 bnd_props_all: kept inside the wide gate, loaded inside the narrow one
+            ++s.sec.pa_seen;
+            if (!gate(o.pos, 1.5f)) continue;  // an unmatched loaded one is dropped below
+            if (extra_excluded(o)) {
+                ++s.sec.pa_excluded;
+                continue;
+            }
+            if (extra_verdict(o, cover_budget) != 1) {
+                ++s.sec.pa_refused;
+                continue;
+            }
+        }
         Track* t = obj_match(o, s.cfg.obj_match_m, taken, now);
+        if (!t && o.extra && !gate(o.pos, 1.0f)) continue;
         if (t) {
             (t->h.lo == o.h.lo && t->h.hi == o.h.hi ? s.sec.o_by_handle : s.sec.o_by_place) += 1;
             note_unlisted_move(*t, o, now);  // 2026-12-11 (user): shadow log of non-pattern objects that move
             obj_refresh(*t, o, now);
-        } else if (count < bc.props_max || ebounds::tier(o.model) == mover::kMover) {  // 2026-12-10 (user): movers always
+        } else if (counts[o.extra] < bc.props_max || ebounds::tier(o.model) == mover::kMover) {  // 2026-12-10 (user): movers always
             t = obj_new(o, now);
-            ++count;
+            ++counts[o.extra];
             ++s.sec.o_new;
-        } else if (obj_evict_farther(dist3(o.pos, me), taken, now)) {  // 2026-12-09 dynobj2: nearest props first
+        } else if (obj_evict_farther(dist3(o.pos, me), taken, now, o.extra)) {  // 2026-12-09 dynobj2: nearest props first
             t = obj_new(o, now);
             ++s.sec.o_new;
             ++s.sec.o_evicted;
@@ -1332,6 +1526,13 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
             continue;
         }
         const float d = dist3(t.pos, me);
+        if (t.extra && now >= t.follow_until) {  // 2026-12-11 bnd_props_all: left the gate (or the scan): unload now
+            ++s.sec.pa_dropped;
+            const auto next = std::next(it);
+            obj_erase(it, "left the bnd_props_all gate", now);
+            it = next;
+            continue;
+        }
         if (d > keep_reach(t)) {
             ++s.sec.o_drop_range;
             const auto next = std::next(it);
@@ -1634,7 +1835,8 @@ void obj_presence(ULONGLONG now) {
         }
         if (t.present && !p) {
             ++t.drops;
-            const bool expected = t.fallen || now < t.ghost_until;
+            // 2026-12-11 bnd_props_all: an extra without a shape yet / over budget is left out on purpose (no box)
+            const bool expected = t.fallen || now < t.ghost_until || t.extra;
             if (!expected) {
                 ++s.sec.o_p2a;
                 ++s.total_p2a;
@@ -1721,6 +1923,10 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     s.host = host;
     ebounds::init(host, ini);  // 2026-12-09 entity bounds: index + runtime template copy (file I/O, no natives)
     QueryPerformanceFrequency(&s.freq);
+    if (ebounds::cfg().props_all) {  // 2026-12-11 unknown-shape ledger next to the skate folder's other files
+        s.ledger_path = ini.substr(0, ini.find_last_of(L"\\/") + 1) + L"skate\\unknown-shapes.tsv";
+        ledger_load();
+    }
     Cfg& c = s.cfg;
     c.on = ini_num(ini, "world_dynamic", 1) != 0;
     c.radius = std::clamp(static_cast<float>(ini_num(ini, "dyn_radius", 40)), 5.0f, 150.0f);
@@ -1932,7 +2138,13 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         }
     }
     ebounds::begin_tick();  // 2026-12-09 entity bounds
-    scan_props(me, now, rt);  // 2026-12-09 entity bounds; 2026-12-09 dynobj: identity, misses, nearest-first cap
+    {
+        LARGE_INTEGER q0, q1;
+        QueryPerformanceCounter(&q0);
+        scan_props(me, now, rt);  // 2026-12-09 entity bounds; 2026-12-09 dynobj: identity, misses, nearest-first cap
+        QueryPerformanceCounter(&q1);
+        s.sec.pa_scan_us += qpc_us(q0, q1);  // 2026-12-11: the prop scan's own cost (all props, not only extras)
+    }
     obj_follow_tick(now);   // 2026-12-09 dynobj: knocked props
     mover_tick(now);        // 2026-12-10 (user): movers re-found at their tier's cadence
     std::vector<Track*> nearby;
@@ -2018,7 +2230,13 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
     const bool parts_on = parts_active();
     int taken = 0, posed = 0;    // bodies + peds as parts (dyn_max), peds posed from bones (dyn_ped_bones_max)
     uint32_t ped_body = 0, ped_col = 0, ped_box = 0;
+    // 2026-12-11: sv_set_dynamic_bodies refuses the whole call above 128 bodies. Cars / peds (dyn_max) and movers are
+    // never dropped for it: plain props get what is left (nearest first).
+    int props_left = 128 - s.cfg.max_bodies;
+    for (const Track* t : nearby) props_left -= t->obj && t->tier == mover::kMover;
     for (Track* t : nearby) {
+        const bool plain_prop = t->obj && t->tier != mover::kMover;
+        if (plain_prop && props_left <= 0) continue;
         if (!t->obj && taken >= s.cfg.max_bodies) continue;  // 2026-12-09 dynobj: props have their own cap
         SvDynamicBody b{};
         if (t->obj) {  // 2026-12-09 dynobj: live pose, else the last body (stale handle)
@@ -2075,11 +2293,26 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
                 }
             } else {
                 used += n;
+                if (t->extra) {  // 2026-12-11 bnd_props_all
+                    s.sec.pa_tris_sum += static_cast<uint32_t>(n);
+                    if (s.pa_logged.insert(t->model).second)  // (user) grow the skip list from these
+                        DLOGI("props_all first load: %s (%016llX) #%u at (%.1f, %.1f, %.1f): shape from %s, %d triangles, "
+                              "archetype flags %08X", ebounds::name_of(t->model), static_cast<unsigned long long>(t->model),
+                              t->id, t->pos.x, t->pos.y, t->pos.z, mem_tris(t->model) ? "GTA memory" : "file template",
+                              n, s.pa_flags.count(t->model) ? s.pa_flags[t->model] : 0u);
+                }
                 ++exact;
                 if (t->inst_key && b.model_hash) b.model_hash = t->inst_key;  // 2026-12-11: damaged fragment's own shape
             }
         }
+        // 2026-12-11 (user): an extra never goes as a box: no shape (yet), or over budget = no collision
+        if (t->extra && !t->exact) {
+            note_unknown_shape(*t);
+            continue;
+        }
         objs += t->kind == kKindObject;
+        props_left -= plain_prop;
+        if (t->extra) s.sec.pa_sent_sum += 1;
         s.bodies.push_back(b);
         // 2026-12-09 dynobj2: props are keyed by identity, not by handle. The handle here made every lookup through
         // sent_keys miss them [game 15:39: benches drawn as red boxes, no green layer, no bench rails]
@@ -2130,7 +2363,19 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             r.d_tracked = static_cast<uint32_t>(s.tracks.size()), r.d_listed = c.objects_listed;
             r.d_oscans = c.o_scans, r.d_ofail = c.o_scan_fail, r.d_mreads = c.m_reads, r.d_mlost = c.m_lost;
             r.d_bodies = c.bodies_sum / tk, r.d_props = c.obj_sum / tk, r.d_us_avg = c.us_sum / tk, r.d_us_max = c.us_max;
+            r.pa_on = ebounds::cfg().props_all != 0;  // 2026-12-11 bnd_props_all
+            r.pa_seen = c.pa_seen, r.pa_excluded = c.pa_excluded, r.pa_refused = c.pa_refused, r.pa_new = c.pa_new, r.pa_dropped = c.pa_dropped;
+            r.pa_bodies = c.pa_sent_sum / tk, r.pa_tris = c.pa_tris_sum / tk, r.pa_scan_us = c.pa_scan_us;
         }
+        if (ebounds::cfg().props_all)
+            DLOGI("1 s bnd_props_all=%s: %u candidates scanned, %u excluded (ours / attached / no collision), %u refused "
+                  "(plants, trees off, skip list, cover flags, or flags not read yet), %u loaded, %u unloaded | avg %.1f "
+                  "extra bodies, %.0f triangles (no boxes) | prop scans %.0f us this second; dynamic tick avg %.0f us, "
+                  "max %.0f | unknown-shape models %zu",
+                  ebounds::cfg().props_all == 1 ? "all" : "cover", c.pa_seen, c.pa_excluded, c.pa_refused, c.pa_new,
+                  c.pa_dropped, c.pa_sent_sum / tk, c.pa_tris_sum / tk, c.pa_scan_us, c.us_sum / tk, c.us_max,
+                  s.ledger.size());
+        ledger_flush(now);  // 2026-12-11: at most every 30 s, only when changed
         if (s.cfg.log_verbose) {
         DLOGI("1 s: %u list reads (game listed %u vehicles, %u peds%s), %zu tracked | sent %u times, avg %.1f bodies "
               "(%.1f vehicles, %.1f peds), max %u; accepted %u, rejected %u (last %u -> %u) | skipped: %u in vehicles, "

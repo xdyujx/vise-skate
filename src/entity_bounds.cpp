@@ -17,6 +17,7 @@
 #include "mover_core.hpp"  // 2026-12-10 (user): mover / fixed tiers by model name
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -330,6 +331,36 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.props_ms = std::clamp(static_cast<int>(ini_num(ini, "bnd_props_ms", 500)), 100, 10000);
     c.props_max = std::clamp(static_cast<int>(ini_num(ini, "bnd_props_max", 40)), 1, 128);
     c.objects_all = ini_num(ini, "bnd_objects_all", 0) != 0;
+    {  // 2026-12-11 (user) experiment: every scanned object is a candidate, loaded near / ahead only
+        const std::string pa = ini_str(ini, "bnd_props_all", "off");
+        c.props_all = pa == "all" || pa == "1" ? 1 : pa == "cover" || pa == "2" ? 2 : 0;
+        c.props_all_near = std::clamp(static_cast<float>(ini_num(ini, "bnd_props_all_near", 5)), 1.0f, 25.0f);
+        c.props_all_ahead_s = std::clamp(static_cast<float>(ini_num(ini, "bnd_props_all_ahead_s", 1.5)), 0.0f, 5.0f);
+        c.props_all_trees = ini_num(ini, "bnd_props_all_trees", 1) != 0;
+        // bnd_props_all_skip: comma / space separated; 16 hex digits (0x optional) = a model key, else a name part
+        std::string tok;
+        for (const char ch : ini_str(ini, "bnd_props_all_skip", "") + ",") {
+            if (ch != ',' && ch != ' ' && ch != '\t') {
+                tok += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                continue;
+            }
+            if (tok.empty()) continue;
+            const std::string hex = tok.rfind("0x", 0) == 0 ? tok.substr(2) : tok;
+            if (hex.size() == 16 && hex.find_first_not_of("0123456789abcdef") == std::string::npos)
+                c.props_all_skip_keys.insert(std::strtoull(hex.c_str(), nullptr, 16));
+            else
+                c.props_all_skip_names.push_back(tok);
+            tok.clear();
+        }
+        if (c.props_all)
+            BLOGI("config bnd_props_all=%s: every scanned object without a rule of its own loads within %.1f m or ahead "
+                  "(speed x %.1f s, max 30 m); shape memory > template, else no collision; never plants / bushes "
+                  "(archetype flag 0x80000 without 0x10), trees %s, skip list %zu keys + %zu name parts; never attached, "
+                  "collision-disabled or our own entities",
+                  c.props_all == 1 ? "all" : "cover (archetype flag 0x10 / 0x3e, >= 0.3 m)", c.props_all_near,
+                  c.props_all_ahead_s, c.props_all_trees ? "on" : "off", c.props_all_skip_keys.size(),
+                  c.props_all_skip_names.size());
+    }
     c.wanted = ini_num(ini, "bnd_wanted", 1) != 0;
     c.rails = ini_num(ini, "bnd_rails", 1) != 0;
     c.rails_ms = std::clamp(static_cast<int>(ini_num(ini, "bnd_rails_ms", 500)), 100, 10000);
@@ -536,16 +567,16 @@ bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>&
             // so the generator can add it; class 'object' until the generator's prop words / archives cover it
             static const float z3[3] = {0, 0, 0};
             note_missing(model, 2, z3, z3);
-            continue;
         }
-        if (!body_model(model)) continue;
+        const bool extra = !body_model(model);  // 2026-12-11 bnd_props_all: kept, the caller gates it
+        if (extra && !s.cfg.props_all) continue;
         vise::NativeCall pc;  // 2026-12-09 dynobj: position (identity + nearest-first cap in world_dynamic)
         pc.push_handle(h);
         pc.push_bool(false);
         const vise::Vec3 p = nat(nh::GET_ENTITY_COORDS, pc, "GET_ENTITY_COORDS") ? pc.return_vec3(0)
                                                                                  : vise::Vec3{NAN, NAN, NAN};
         if (!std::isfinite(p.x + p.y + p.z)) continue;
-        out.push_back({h, model, p, is_marked});
+        out.push_back({h, model, p, is_marked, extra});
     }
     vise::NativeCall d;
     d.push_u64(set);
