@@ -130,6 +130,26 @@ int main() {
         local_of(hp2, tip, l2);  // the tip left where it was: the hinge-frame point moves
         CHECK(std::fabs(l2[0] - tl[0]) + std::fabs(l2[2] - tl[2]) > 5.0f);
     }
+    {  // 2026-12-11 bridge-static: still -> static after static_ms; any motion / drift / refusal -> dynamic at once
+        using S = StaticStep;
+        CHECK(static_step(false, false, false, true, 2999, 3000) == S::kStay);
+        CHECK(static_step(false, false, false, true, 3000, 3000) == S::kPromote);
+        CHECK(static_step(false, true, false, true, 9000, 3000) == S::kStay);   // still moving: stays dynamic
+        CHECK(static_step(false, false, false, false, 9000, 3000) == S::kStay); // a gate arm (memory differs)
+        CHECK(static_step(false, false, false, true, 9000, 0) == S::kStay);     // dyn_mover_static_ms=0: off
+        CHECK(static_step(true, false, false, true, 0, 3000) == S::kStay);
+        CHECK(static_step(true, true, false, true, 0, 3000) == S::kDemote);
+        CHECK(static_step(true, false, true, true, 0, 3000) == S::kDemote);     // drifted from the promoted pose
+        CHECK(static_step(true, false, false, false, 0, 3000) == S::kDemote);
+        // handover: promoted, push skipped / not sent yet -> body stays; sent in push 7, area of push 6 -> stays;
+        // area of push 7 (or later) -> leaves; demoted -> back at once, whatever is installed
+        CHECK(!body_leaves(true, 0, 9));
+        CHECK(!body_leaves(true, 7, 6));
+        CHECK(body_leaves(true, 7, 7) && body_leaves(true, 7, 8));
+        CHECK(!body_leaves(false, 7, 8) && !body_leaves(false, 0, 0));
+        // drift = moved() from the promoted pose: a 0.3 deg turn of the leaf is caught, 0.1 deg noise is not
+        CHECK(moved(delta(pitched(0), pitched(0.3f), 0)) && !moved(delta(pitched(0), pitched(0.1f), 0)));
+    }
     std::printf(g_fail ? "mover_core_test: %d FAILED\n" : "mover_core_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

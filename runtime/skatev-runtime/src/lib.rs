@@ -1,6 +1,7 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: prop_shapes module and the sv_note_prop_entity export (prop / mover shapes from memory).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: sv_prop_shape_verdict export (a still mover goes static only when its file template is the shape in use); host material bit 30 = still mover, sv_installed_host_generation export.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: stats module and the sv_get_stats export (live stats for tools/debug-view).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
@@ -506,6 +507,8 @@ pub unsafe extern "C" fn sv_create(info: *const SvCreateInfo) -> *mut c_void {
         // Skate profile stance: 0 regular (default), 1 goofy (flag 8).
         let natural_stance = u32::from(info.presentation_flags & 8 != 0);
         log(&format!("profile stance: {}", if natural_stance == 0 { "regular" } else { "goofy" }));
+        // the DLL outlives asi hot reloads, whose push counter restarts at 0 (bridge-static handover)
+        stats::set(stats::INSTALLED_HOST_GEN, 0);
         let (jobs, shared) =
             worker::spawn(root, cache, budget, board_only, hall_of_meat, natural_stance, Arc::clone(&log));
         Box::into_raw(Box::new(Runtime {
@@ -1316,14 +1319,19 @@ pub unsafe extern "C" fn sv_set_host_world(
 
 fn host_world(src: &[SvHostTri], center: SvVec3, generation: u32) -> world::HostWorld {
     let arr = |v: SvVec3| [v.x, v.y, v.z];
-    let (tris, tile): (Vec<svwc::Tri>, Vec<bool>) = src
-        .iter()
-        .map(|t| (svwc::Tri { v: [arr(t.a), arr(t.b), arr(t.c)], material: (t.material & 0xFF) as u8 }, t.material & 0x8000_0000 != 0))
-        .filter(|(t, _)| t.v.iter().flatten().all(|f| f.is_finite()))
-        .unzip();
-    // material bit 31: a world-cache tile triangle (the plugin sets it only with live_static_bounds=on)
-    let tile = if tile.iter().any(|&b| b) { tile } else { Vec::new() };
-    world::HostWorld { center: Vec3::new(center.x, center.y, center.z), generation, tris, tile }
+    let (mut tris, mut tile, mut mover) = (Vec::with_capacity(src.len()), Vec::with_capacity(src.len()), Vec::with_capacity(src.len()));
+    for t in src {
+        let tri = svwc::Tri { v: [arr(t.a), arr(t.b), arr(t.c)], material: (t.material & 0xFF) as u8 };
+        if tri.v.iter().flatten().all(|f| f.is_finite()) {
+            tris.push(tri);
+            tile.push(t.material & 0x8000_0000 != 0);
+            mover.push(t.material & 0x4000_0000 != 0);
+        }
+    }
+    // material bit 31: a world-cache tile triangle (the plugin sets it only with live_static_bounds=on); bit 30: a
+    // still mover's static copy (2026-12-11 bridge-static)
+    let any = |v: Vec<bool>| if v.iter().any(|&b| b) { v } else { Vec::new() };
+    world::HostWorld { center: Vec3::new(center.x, center.y, center.z), generation, tris, tile: any(tile), mover: any(mover) }
 }
 
 /// GTA handle of the vehicle being skitched, 0 when none (ABI 8 optional
@@ -1860,6 +1868,14 @@ pub unsafe extern "C" fn sv_get_stats(_rt: *const c_void, out: *mut stats::SvSta
     })
 }
 
+/// 2026-12-11 bridge-static (optional export): the `sv_set_host_world` generation the installed area was built from
+/// (0: none yet, or built from GTA's own level). The plugin drops a still mover's dynamic body only once this reaches
+/// the push that carried its static copy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_installed_host_generation(_rt: *const c_void) -> u32 {
+    guard(0, || stats::get(stats::INSTALLED_HOST_GEN) as u32)
+}
+
 /// 2026-12-11 (optional export): one object of a model whose memory shape is in use. Returns 0 (send the model key)
 /// or a key of the object's own shape (a fragment with pieces broken off); `parts` (may be null) gets broken |
 /// model's children << 16 | 0x80000000 when the object has its own bound (`prop_shapes::instance`).
@@ -1875,6 +1891,13 @@ pub unsafe extern "C" fn sv_note_prop_instance(rt: *mut c_void, model_hash: u32,
         }
         key
     })
+}
+
+/// 2026-12-11 (optional export, bridge-static): memory shape vs file template of a model (low 32 bits of the key):
+/// 0 not compared yet, 1 matched, 2 differ, 3 memory only, 4 memory read failed (`prop_shapes::verdict`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_prop_shape_verdict(_rt: *const c_void, model_hash: u32) -> u32 {
+    guard(0, || prop_shapes::verdict(model_hash))
 }
 
 /// What Skate's audio engine is playing (sound classes with level and share

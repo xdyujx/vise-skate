@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles and the velocity boost on the Skate worker (GTA VI port; Apache-2.0, see NOTICE).
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host worlds handed to the live StaticBounds shadow thread; step / install counters for the live stats (stats.rs).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host worlds handed to the live StaticBounds shadow thread; step / install counters for the live stats (stats.rs); installed host generation (bridge-static).
 //! The Skate session thread. Mirrors the pinned mashup's `iw4l-skate` worker
 //! (crates/render_anim/src/skate.rs): one retained session, fixed-period
 //! advancement owned by Skate (`Session::period`), collision rebuilt off the
@@ -601,7 +601,7 @@ fn set(shared: &Mutex<Shared>, status: u32, message: impl Into<String>) {
 /// own size) of the player rebuilds the area (`live::changed_near`).
 const LIVE_NEAR: f32 = 16.0;
 
-type Built = (Vec3, Result<(PreparedCollision, usize, usize, Vec<crate::live::Seen>), String>);
+type Built = (Vec3, Result<(PreparedCollision, usize, usize, Vec<crate::live::Seen>, u32), String>);
 
 fn run(
     data_root: PathBuf,
@@ -872,8 +872,9 @@ fn run(
                                 "finishing Los Santos collision here",
                             );
                             match built.recv_timeout(std::time::Duration::from_secs(60)) {
-                                Ok((centre, Ok((prepared, n, r, bounds)))) => {
+                                Ok((centre, Ok((prepared, n, r, bounds, host_gen)))) => {
                                     s.install_collision(prepared)?;
+                                    crate::stats::set(crate::stats::INSTALLED_HOST_GEN, host_gen as u64);
                                     built_at = centre;
                                     installed_bounds = Arc::new(bounds);
                                     life(shared, |l| {
@@ -904,6 +905,7 @@ fn run(
                                         area.tags,
                                         area.rails,
                                     )?)?;
+                                    crate::stats::set(crate::stats::INSTALLED_HOST_GEN, area.host_gen as u64);
                                     built_at = spawn;
                                     installed_bounds = Arc::new(area.bounds);
                                     life(shared, |l| {
@@ -1133,6 +1135,7 @@ fn run(
                             area.tags,
                             area.rails,
                         )?)?;
+                        crate::stats::set(crate::stats::INSTALLED_HOST_GEN, area.host_gen as u64);
                         s.set_dynamic_surfaces(&latest_dynamic);
                         built_at = line.start;
                         installed_bounds = Arc::new(area.bounds);
@@ -1329,9 +1332,10 @@ fn run(
                             centre.x, centre.y
                         ))
                     }
-                    Ok((prepared, n, r, bounds)) => {
+                    Ok((prepared, n, r, bounds, host_gen)) => {
                         let t = std::time::Instant::now();
                         s.install_collision(prepared)?;
+                        crate::stats::set(crate::stats::INSTALLED_HOST_GEN, host_gen as u64); // 2026-12-11 bridge-static
                         s.set_dynamic_surfaces(&latest_dynamic);
                         perf.install(t.elapsed());
                         crate::stats::install(t.elapsed(), n, r); // 2026-12-11 live stats
@@ -2198,6 +2202,7 @@ fn start_builder(
                         n,
                         r,
                         area.bounds,
+                        area.host_gen,
                     ))
                 }))
                 .unwrap_or_else(|_| Err("collision builder panicked".into()));

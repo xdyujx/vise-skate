@@ -52,6 +52,18 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
 
 // Menu "World stats (logged)".
 void log_stats(const char* why);
+
+// 2026-12-11 (user, drawbridge) bridge-static: a mover still for dyn_mover_static_ms leaves the dynamic send and goes
+// into the static host world (its file template at the pose of then); its first pose change brings it back at once.
+// push_host_world appends the promoted triangles (push kind `kind`, no natives) and notes static_sig() of that
+// compose; push_finish calls static_sent(sig, push generation) once the runtime has that set (sent, or the same set
+// as the last push). static_push_due() is true (every 250 ms) while the promoted set differs from the one the runtime
+// took: the caller pushes the host world ("movers", urgent). The dynamic body leaves only once the runtime installed
+// an area of that generation (sv_installed_host_generation, mover::body_leaves).
+uint32_t append_static(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds, uint8_t kind);
+uint64_t static_sig();
+void static_sent(uint64_t sig, uint32_t gen);
+bool static_push_due(ULONGLONG now);
 // 0.8.0: the boxes sent last (fallback boxes of the tracked bodies), for the collision view.
 // 2026-12-09 entity bounds: bodies sent with an exact template are left out (drawn by exact_lines).
 // 2026-12-09 debuglegend: which = 0 all, 1 cars / peds only, 2 props (kind 2) only (Debug rows draw them apart).

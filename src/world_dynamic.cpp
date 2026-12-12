@@ -153,6 +153,7 @@ struct Cfg {
     int mover_idle_ms = 3000;      // dyn_mover_idle_ms
     int mover_max_per_tick = 8;    // dyn_mover_max_per_tick: mover re-finds per tick
     int tri_budget_movers = 24000; // bnd_tri_budget_movers: movers' own template triangle budget
+    int mover_static_ms = 3000;    // 2026-12-11 dyn_mover_static_ms: a mover still this long goes static (0 never)
     float knock_max_m = 4.0f;      // react_knock_max_m: never knock a model whose longest side is over this
 };
 
@@ -216,6 +217,13 @@ struct Track {
     // 2026-12-11 (user): own shape key of a damaged fragment (0: the model's), last logged parts word
     uint32_t inst_key = 0, inst_parts = 0;
     bool budget_warned = false;  // 2026-12-11: a mover sent as its box over bnd_tri_budget_movers (WARN once)
+    // 2026-12-11 (user, bridge-static): in the static host world since promoted_at, at the pose (sax, sorg) of then
+    bool promoted = false;
+    const char* static_no = nullptr;  // why it stays dynamic, last logged
+    ULONGLONG promoted_at = 0;
+    uint32_t static_gen = 0;  // the host push that first carried this promotion's static copy (0: not sent yet)
+    float sax[3][3] = {};
+    vise::Vec3 sorg{};
     bool extra = false;          // 2026-12-11 bnd_props_all: loaded by the gate only (dropped when it leaves it)
     bool ledgered = false;       // 2026-12-11: counted once in the unknown-shape ledger
 };
@@ -273,6 +281,12 @@ struct State {
     bool props_off = false;                  // 2026-12-11: ResolveEntity failed its checks / faulted, or runtime off
     int notes_left = 0;                      // 2026-12-11: notes per object scan
     std::unordered_map<uint64_t, int32_t> mem;  // 2026-12-11: per model 0 retry, -1 settled, n > 0 memory tris in use
+    SvPropShapeVerdictFn verdict = nullptr;  // 2026-12-11 bridge-static: memory vs file per model (null: older runtime)
+    // 2026-12-11 bridge-static: promoted set of the last push the runtime took, next "movers" push retry, and the
+    // installed area's host generation (null: older runtime or faulted, movers stay dynamic)
+    uint64_t sent_sig = 0;
+    ULONGLONG static_ask_at = 0;
+    SvInstalledHostGenerationFn installed_gen = nullptr;
     // 2026-12-11 (user, shadow only): models outside dyn_mover_patterns seen moving: track id, where it stood, returned
     struct Unlisted {
         uint32_t id;
@@ -508,14 +522,18 @@ void bind(HMODULE mod) {
         s.props_shadow = want && !wcscmp(m, L"shadow");
         s.note_prop = mod && want ? reinterpret_cast<SvNotePropEntityFn>(GetProcAddress(mod, "sv_note_prop_entity")) : nullptr;
         s.note_inst = mod && want ? reinterpret_cast<SvNotePropInstanceFn>(GetProcAddress(mod, "sv_note_prop_instance")) : nullptr;
-        if (mod && want) DLOGI("live prop shapes (%ls): sv_note_prop_entity %s, sv_note_prop_instance %s", m,
-                               s.note_prop ? "yes" : "NO (file shapes only)", s.note_inst ? "yes" : "NO");
+        s.verdict = mod && want ? reinterpret_cast<SvPropShapeVerdictFn>(GetProcAddress(mod, "sv_prop_shape_verdict")) : nullptr;
+        if (mod && want) DLOGI("live prop shapes (%ls): sv_note_prop_entity %s, sv_note_prop_instance %s, "
+                               "sv_prop_shape_verdict %s", m, s.note_prop ? "yes" : "NO (file shapes only)",
+                               s.note_inst ? "yes" : "NO", s.verdict ? "yes" : "NO (movers with a memory shape stay dynamic)");
     }
+    s.installed_gen = mod ? reinterpret_cast<SvInstalledHostGenerationFn>(GetProcAddress(mod, "sv_installed_host_generation")) : nullptr;
     if (mod)
         DLOGI("runtime exports: sv_set_dynamic_bodies %s, sv_get_dynamic_hits %s, sv_get_dynamic_impulses %s, "
-              "sv_set_ped_parts %s",
+              "sv_set_ped_parts %s, sv_installed_host_generation %s",
               s.set_bodies ? "yes" : "NO", s.get_hits ? "yes" : "NO", s.get_impulses ? "yes" : "NO",
-              s.set_parts ? "yes" : "NO (peds stay boxes)");
+              s.set_parts ? "yes" : "NO (peds stay boxes)",
+              s.installed_gen ? "yes" : "NO (still movers stay dynamic)");
 }
 
 const char* kind_name(uint32_t k) { return k == kKindVehicle ? "vehicle" : k == kKindObject ? "object" : "ped"; }
@@ -636,7 +654,8 @@ void mover_hinge(Track& t, float r[3], float f[3], float u[3]) {
     if (t.hinge < 0) {
         const ULONGLONG now = GetTickCount64();
         if (now < t.next_bone_scan) return;
-        t.next_bone_scan = now + 1000;
+        // 2026-12-11 bridge-static: a promoted leaf's first turn must bring it back at once (16 bone natives a scan)
+        t.next_bone_scan = now + (t.promoted ? static_cast<ULONGLONG>(S().cfg.mover_ms) : 1000);
         mover::BoneRead b[8];
         for (int i = 0; i < 8; ++i) b[i] = read_bone(t, i);
         const int h = mover::pick_hinge(b, 8, ent, &ang);
@@ -1818,6 +1837,114 @@ bool obj_body(Track& t, SvDynamicBody& b, ULONGLONG now) {
     return true;
 }
 
+// ---- 2026-12-11 (user, drawbridge: "once we detect that it's not moving after a few seconds ... treat it as a regular
+// static object instead of an entity ... When it does start moving, detect that"): bridge-static ---------------------
+// The runtime collides with the host's file template only when no memory shape is in use, or the memory shape's box
+// matched the file's (a drawbridge leaf: Matched 0.09 m; a gate arm: Differ 13 m, memory raised while the file is
+// lowered [log build b, skatev-runtime.log 721.42]). Returns why a mover may not go static now (null: it may).
+const char* static_refusal(const Track& t, void* rt) {
+    State& s = S();
+    const ebounds::Model* m = ebounds::model(t.model);
+    if (!m || m->tris.empty() || m->rejected) return "no raw file template";
+    if (t.fallen || t.knocked || t.inst_key) return "fallen / knocked / own damaged shape";
+    if (!t.axes_ok || !t.have_body) return "no pose";
+    if (!s.installed_gen) return "runtime has no sv_installed_host_generation";  // else both channels for good
+    if (!s.note_prop || s.props_off) return nullptr;  // live prop shapes off: the runtime uses the file template
+    const auto it = s.mem.find(t.model);
+    if (it == s.mem.end() || it->second == 0) return "memory shape not settled yet";
+    if (it->second < 0) return nullptr;  // settled without a memory shape: the file template is used
+    uint32_t v = 0;
+    auto f = [&] { v = s.verdict(rt, static_cast<uint32_t>(t.model)); };
+    if (s.verdict && !guarded(f)) s.verdict = nullptr;  // faulted: movers with a memory shape stay dynamic
+    return v == 1 ? nullptr : v == 0 ? "memory vs file not compared yet" : "its memory shape differs from the file template";
+}
+
+// Each tick a mover is posed (obj_body ok). Promote: the pose has not moved (mover_read) for dyn_mover_static_ms.
+// Demote at once: mover_read saw motion, or the pose drifted from the promoted one (1 cm / 0.2 deg), or it is no
+// longer file-true. A demoted mover waits dyn_mover_static_ms again (moved_at).
+void promote_check(Track& t, ULONGLONG now, void* rt) {
+    State& s = S();
+    if (!t.obj || t.tier != mover::kMover) return;
+    mover::Pose cur, st;
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) cur.ax[i][k] = t.ax[i][k], st.ax[i][k] = t.sax[i][k];
+    cur.o[0] = t.origin.x, cur.o[1] = t.origin.y, cur.o[2] = t.origin.z;
+    st.o[0] = t.sorg.x, st.o[1] = t.sorg.y, st.o[2] = t.sorg.z;
+    const mover::Delta d = mover::delta(st, cur, 0);
+    const char* no = static_refusal(t, rt);
+    const ULONGLONG since = std::max(t.moved_at, t.first_listed);
+    switch (mover::static_step(t.promoted, t.moving, t.promoted && mover::moved(d), !no, now - since, s.cfg.mover_static_ms)) {
+        case mover::StaticStep::kDemote:
+            t.promoted = false;
+            t.moved_at = now;
+            t.why_absent = "";  // back in the send this tick (the next handover logs again)
+            DLOGI("mover #%u %s back to DYNAMIC after %llu ms static: %s (moved %.3f m, turned %.2f deg%s)", t.id,
+                  ebounds::name_of(t.model), static_cast<unsigned long long>(now - t.promoted_at),
+                  no ? no : "its pose changed", d.moved_m, d.angle_deg, t.hinge >= 0 ? ", hinge bone" : "");
+            break;
+        case mover::StaticStep::kPromote:
+            t.promoted = true;
+            t.promoted_at = now;
+            t.static_gen = 0;
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k) t.sax[i][k] = t.ax[i][k];
+            t.sorg = t.origin;
+            DLOGI("mover #%u %s STATIC: still %llu ms at (%.2f, %.2f, %.2f)%s: %u file triangles go into the host "
+                  "world, the dynamic body leaves the send once the runtime installed them", t.id, ebounds::name_of(t.model),
+                  static_cast<unsigned long long>(now - since), t.origin.x, t.origin.y, t.origin.z,
+                  t.hinge >= 0 ? " (hinge pose)" : "", ebounds::model(t.model)->n_tris);
+            break;
+        case mover::StaticStep::kStay:
+            if (!t.promoted && no && no != t.static_no && s.cfg.mover_static_ms)
+                DLOGI("mover #%u %s stays dynamic: %s", t.id, ebounds::name_of(t.model), no);
+            break;
+    }
+    t.static_no = no;
+}
+}  // namespace
+
+// push_host_world: the promoted movers' file triangles at their promoted pose (push kind `kind`).
+uint32_t append_static(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds, uint8_t kind) {
+    const size_t before = all.size();
+    for (const auto& kv : S().tracks) {
+        const Track& t = kv.second;
+        const ebounds::Model* m = t.promoted ? ebounds::model(t.model) : nullptr;
+        if (!m) continue;
+        auto c = [&](int k, float o, const float* p) { return o + t.sax[0][k] * p[0] + t.sax[1][k] * p[1] + t.sax[2][k] * p[2]; };
+        auto w = [&](const float* p) { return SvVec3{c(0, t.sorg.x, p), c(1, t.sorg.y, p), c(2, t.sorg.z, p)}; };
+        for (size_t i = 0; i + 9 <= m->tris.size(); i += 9)
+            all.push_back({w(&m->tris[i]), w(&m->tris[i + 3]), w(&m->tris[i + 6]), m->material});
+    }
+    kinds.resize(all.size(), kind);
+    return static_cast<uint32_t>(all.size() - before);
+}
+
+// The promoted set (0: none): changes when a mover is promoted, demoted, drops out of range or is forgotten.
+uint64_t static_sig() {
+    uint64_t h = 0;
+    for (const auto& kv : S().tracks)
+        if (kv.second.promoted)
+            h = ((h ? h : 0xCBF29CE484222325ull) ^ (static_cast<uint64_t>(kv.second.id) << 32 ^ kv.second.promoted_at)) * 0x100000001B3ull;
+    return h;
+}
+
+void static_sent(uint64_t sig, uint32_t gen) {
+    State& s = S();
+    if (sig != static_sig()) return;  // the set changed while the push was out: the next "movers" push carries it
+    s.sent_sig = sig;
+    for (auto& kv : s.tracks)
+        if (kv.second.promoted && !kv.second.static_gen) kv.second.static_gen = gen;
+}
+
+bool static_push_due(ULONGLONG now) {
+    State& s = S();
+    if (static_sig() == s.sent_sig || now < s.static_ask_at) return false;
+    s.static_ask_at = now + 250;  // retried until a push is sent (a push can be busy, throttled or skipped)
+    return true;
+}
+namespace {
+// ---- end bridge-static -----------------------------------------------------------------------------------------------
+
 // After the send: present / absent per prop. An unexpected drop-out (not a knock ghost, not fallen) is a WARN: with
 // the identity fix there should be none while the prop is in range.
 void obj_presence(ULONGLONG now) {
@@ -1835,7 +1962,7 @@ void obj_presence(ULONGLONG now) {
         if (t.present && !p) {
             ++t.drops;
             // 2026-12-11 bnd_props_all: an extra without a shape yet / over budget is left out on purpose (no box)
-            const bool expected = t.fallen || now < t.ghost_until || t.extra;
+            const bool expected = t.fallen || now < t.ghost_until || t.extra || t.promoted;  // 2026-12-11 bridge-static
             if (!expected) {
                 ++s.sec.o_p2a;
                 ++s.total_p2a;
@@ -1883,6 +2010,10 @@ void update_entity_rails(ULONGLONG now, bool active) {
         if (!shape || !t.axes_ok || t.dist > bc.rails_radius || !t.still_since || t.moving ||
             now - t.still_since < static_cast<ULONGLONG>(bc.still_ms))
             continue;
+        // 2026-12-11 (user: "the bridge rails are still blocking me"): never template lips on a mover. A gate arm's
+        // file holds the LOWERED boom (15 lips at 0.7-1.6 m across the road) while the raised memory shape collides
+        // [log build b]: the lips stood as solid tubes across the road. A static leaf gets the runtime's own rails.
+        if (t.obj && t.tier == mover::kMover) continue;
         const ebounds::Model* m = ebounds::model(t.model);
         if (!m || m->rails.empty()) continue;
         if (orails::replaces_auto(t.model)) continue;  // 2026-12-09 rail-editor: the user's rails replace these lips
@@ -1972,6 +2103,10 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.mover_max_per_tick = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_max_per_tick", 8)), 0, 64);
     c.tri_budget_movers = std::clamp(static_cast<int>(ini_num(ini, "bnd_tri_budget_movers", 24000)), 0, 100000);
     c.knock_max_m = std::clamp(static_cast<float>(ini_num(ini, "react_knock_max_m", 4)), 0.1f, 1000.0f);
+    c.mover_static_ms = std::clamp(static_cast<int>(ini_num(ini, "dyn_mover_static_ms", 3000)), 0, 60000);
+    DLOGI("config movers: a mover whose pose has not changed for %d ms goes into the static world (its file template at "
+          "that pose) and out of the dynamic send; the first pose change brings it back at once%s",
+          c.mover_static_ms, c.mover_static_ms ? "" : " (dyn_mover_static_ms=0: OFF, movers stay dynamic)");
     DLOGI("config movers: re-read every %d ms while moved in the last %d ms (else bnd_props_ms), at most %d re-finds a "
           "tick, own budget %d triangles; velocity from matrix deltas; no knock on movers / fixed / models over %.1f m",
           c.mover_ms, c.mover_idle_ms, c.mover_max_per_tick, c.tri_budget_movers, c.knock_max_m);
@@ -2170,7 +2305,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             (live ? s.sec.o_live_ticks : s.sec.o_stale_ticks) += 1;
             t.dist = finite3(me) ? dist3(t.pos, me) : 1e9f;
             if (t.dist <= keep_reach(t)) nearby.push_back(&t);
-            else t.why_absent = "out of range";
+            else t.why_absent = "out of range", t.promoted = false;  // 2026-12-11 bridge-static: its static copy goes too
             ++it;
             continue;
         }
@@ -2233,6 +2368,9 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
     // never dropped for it: plain props get what is left (nearest first).
     int props_left = 128 - s.cfg.max_bodies;
     for (const Track* t : nearby) props_left -= t->obj && t->tier == mover::kMover;
+    uint32_t installed = 0;  // 2026-12-11 bridge-static: the runtime's installed area's host push (handover)
+    auto ig = [&] { installed = s.installed_gen(rt); };
+    if (s.installed_gen && !guarded(ig)) s.installed_gen = nullptr;
     for (Track* t : nearby) {
         const bool plain_prop = t->obj && t->tier != mover::kMover;
         if (plain_prop && props_left <= 0) continue;
@@ -2240,6 +2378,16 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
         SvDynamicBody b{};
         if (t->obj) {  // 2026-12-09 dynobj: live pose, else the last body (stale handle)
             if (!obj_body(*t, b, now)) continue;
+            promote_check(*t, now, rt);  // 2026-12-11 bridge-static: a still mover is static host world, not a body
+            if (mover::body_leaves(t->promoted, t->static_gen, installed)) {
+                static constexpr const char* kStatic = "static (in the host world while it stands still)";
+                if (t->why_absent != kStatic)
+                    DLOGI("mover #%u %s handed over: the runtime installed host push %u (static copy sent in push %u, "
+                          "%llu ms after the promotion); dynamic body out of the send", t->id, ebounds::name_of(t->model),
+                          installed, t->static_gen, static_cast<unsigned long long>(now - t->promoted_at));
+                t->why_absent = kStatic;
+                continue;
+            }
         } else if (!make_body(*t, b)) {
             continue;
         }

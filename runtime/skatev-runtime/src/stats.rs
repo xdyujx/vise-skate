@@ -28,7 +28,8 @@ pub const HOST_TRIS: usize = 18;
 pub const TILE_TRIS: usize = 19;
 pub const HOST_GEN: usize = 20;
 pub const HOST_WORLD_TRIS: usize = 21;
-const N: usize = 22;
+pub const INSTALLED_HOST_GEN: usize = 22; // 2026-12-11 bridge-static: export sv_installed_host_generation, not in SvStats
+const N: usize = 23;
 
 static C: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -39,6 +40,10 @@ fn now_ns() -> u64 {
 
 pub fn set(i: usize, v: u64) {
     C[i].store(v, Relaxed);
+}
+
+pub fn get(i: usize) -> u64 {
+    C[i].load(Relaxed)
 }
 
 /// A new runtime log starts its clock now (`file_logger`).

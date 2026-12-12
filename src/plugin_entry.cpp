@@ -1436,6 +1436,7 @@ uint64_t hash_tris(const std::vector<SvHostTri>& v) {
 // its job thread (rails_clear_async) the set is out (rails::clear_submit) and push_finish() runs on a later tick
 // (push_poll). What the push's log line needs from the compose part travels in g_pctx.
 std::vector<SvHostTri> g_push_all;
+constexpr uint8_t kStaticMoverKind = 22;  // 2026-12-11 bridge-static: push kind of still movers (collision view: static)
 std::vector<uint8_t> g_push_kinds;
 struct PushCtx {
     const char* why = "";
@@ -1443,6 +1444,7 @@ struct PushCtx {
     size_t coarse_kept = 0, before_clear = 0;
     uint32_t coarse_dropped = 0, fine_tris = 0, baked_tris = 0, bake_dropped = 0, wall_tris = 0, marker_tris = 0,
              patch_tris = 0, generation = 0;
+    uint64_t static_sig = 0;  // 2026-12-11 bridge-static: the promoted movers this compose carries (dynamic::static_sig)
     float qx = NAN, qy = NAN, under_z = NAN;
     const char* under = "";
     ULONGLONG now_ms = 0;
@@ -1461,7 +1463,8 @@ void push_host_world(const char* why) {
     // rebuild; a 3 s throttle for all of them left new floor behind at speed (falls), so floor sources go at once and
     // only the noisy ones (rails, walls, edges, ramps, object collision, deferred) wait push_min_ms
     static constexpr const char* kFloor[] = {"safeguard respawn check", "sample", "world cache", "baked cells",
-                                             "baked layer", "fine", "bail remount check"};
+                                             "baked layer", "fine", "bail remount check",
+                                             "movers"};  // 2026-12-11 bridge-static: a moving leaf's static copy goes at once
     bool urgent = g->push_count == 0;
     for (const char* f : kFloor) urgent = urgent || std::strcmp(why, f) == 0;
     // 0.8.5 (PORT.md section 27): the collision view asks for one compose when it turns on (not throttled; the set is
@@ -1572,6 +1575,7 @@ void push_host_world(const char* why) {
     kinds.resize(all.size(), 7);
     // 2026-12-09 ramps: placed ramps / ledges / rails replace what was raised over their footprints (kind 10)
     ramps::append(all, kinds);
+    dynamic::append_static(all, kinds, kStaticMoverKind);  // 2026-12-11 bridge-static: still movers (drawbridge leaves)
     orails::append_collision(all, &kinds);  // 2026-12-09 rail-editor: user collision prims (kind 9), cleared like the rest
     // 0.8.2 (PORT.md section 24): every non-rail triangle is clipped out of the emitted rails' acceptance volumes
     PushCtx c;
@@ -1580,6 +1584,7 @@ void push_host_world(const char* why) {
     c.coarse_dropped = coarse_dropped, c.fine_tris = fine_tris, c.baked_tris = baked_tris, c.bake_dropped = bake_dropped;
     c.wall_tris = wall_tris, c.marker_tris = marker_tris, c.patch_tris = patch_tris, c.generation = s.generation;
     c.qx = qx, c.qy = qy, c.under_z = under_z, c.under = under, c.now_ms = now_ms;
+    c.static_sig = dynamic::static_sig();
     if (rails::clear_async()) {
         // 2026-12-09 clearfast: the pass runs on the job thread; push_poll() finishes this push when the clipped set is
         // back (the runtime only ever gets a whole set: nothing is sent until then)
@@ -1622,11 +1627,13 @@ void push_finish(const PushCtx& c, uint32_t clear_hits) {
         }
     }
     rails::audit_push(all, kinds);  // 0.8.1: emitted rails vs the runtime's lip / burial rules (+ dump on request)
-    if (g_live_bounds_on && kinds.size() == all.size())  // 2026-12-11: tiles the runtime may replace (see above)
+    if (kinds.size() == all.size())
         for (size_t i = 0; i < all.size(); ++i)
-            if (kinds[i] == 21) all[i].material |= 0x80000000u;
+            if (kinds[i] == 21 && g_live_bounds_on) all[i].material |= 0x80000000u;  // 2026-12-11: tiles the runtime may replace (see above)
+            else if (kinds[i] == kStaticMoverKind) all[i].material |= 0x40000000u;  // 2026-12-11 bridge-static: rebuilt at once
     // 0.8.0: same set as the last push -> nothing to send (urgent pushes always go: the fall guard counts them)
     const uint64_t h = hash_tris(all);
+    if (h == g_push_hash) dynamic::static_sent(c.static_sig, g->push_count);  // the runtime already has this set
     g_push.compose_us += static_cast<double>(perf::now() - tc0) * 1e6 / static_cast<double>(g->qpc_freq.QuadPart);
     // 0.8.5 (PORT.md section 27): the view gets every composed set that differs from its copy (also when the push
     // itself is skipped as "same": 0.8.4 copied only on a changed push with the toggle on, so the view stayed empty
@@ -1653,6 +1660,7 @@ void push_finish(const PushCtx& c, uint32_t clear_hits) {
     g_push_hash = h;
     g_push_last_ms = now_ms;
     walls::note_push(static_cast<uint32_t>(all.size()), c.wall_tris, queued);
+    if (queued) dynamic::static_sent(c.static_sig, gen);  // 2026-12-11 bridge-static: the handover waits for this build
     {  // 2026-12-11 live stats: the last push of the second
         stats::Rec& sr = stats::cur();
         sr.push_gen = gen, sr.push_why = why, sr.push_tris = static_cast<uint32_t>(all.size());
@@ -4211,6 +4219,7 @@ void view_compose_local() {
     for (uint8_t k : wk) kinds.push_back(static_cast<uint8_t>(2 + k));
     kinds.resize(all.size(), 2);
     ramps::append(all, kinds);  // 2026-12-09 ramps
+    dynamic::append_static(all, kinds, kStaticMoverKind);  // 2026-12-11 bridge-static
     orails::append_collision(all, &kinds);  // 2026-12-09 rail-editor
     rails::append(all, &kinds);
     drop_degenerate(all, kinds);
@@ -5292,6 +5301,7 @@ void tick_body() {
             runtime_fault("sv_set_dynamic_bodies / sv_get_dynamic_hits / sv_get_dynamic_impulses");
             stop_skating("dynamic bodies call faulted");
         }
+        if (dynamic::static_push_due(GetTickCount64())) push_host_world("movers");  // 2026-12-11 bridge-static (urgent: kFloor)
         react::tick(GetTickCount64());  // 2026-12-09 reactions: ragdoll waits, car flushes, readbacks
     }
     {

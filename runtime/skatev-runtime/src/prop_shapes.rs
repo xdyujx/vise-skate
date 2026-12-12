@@ -205,6 +205,8 @@ pub fn compare(mem: &Result<Arc<Shape>, String>, file: FileShape) -> (Verdict, S
 struct Noted {
     tries: u8,
     shape: Option<Arc<Shape>>,
+    /// 2026-12-11 (bridge-static): 0 not compared yet, else 1 + `Verdict` (`set_verdict`, `verdict`).
+    verdict: u8,
 }
 
 /// One object whose composite child count or pose differs from its model's shape: (its bound, non-null children,
@@ -272,6 +274,18 @@ fn status(tris: Option<usize>, tries: u8, on: bool) -> u32 {
         None if tries >= MAX_TRIES => DONE,
         None => RETRY,
     }
+}
+
+/// 2026-12-11 (user: treat a still drawbridge as static): the worker's memory-vs-file verdict of a model, for the host
+/// (`sv_prop_shape_verdict`): it only moves a still mover into the static world when the file template it holds is the
+/// shape the runtime collides with (a gate arm's memory shape is raised while its file is lowered: Differ).
+pub fn set_verdict(model: u32, v: Verdict) {
+    glue().lock().unwrap().models.entry(model).or_default().verdict = v as u8 + 1;
+}
+
+/// 0 not compared yet, 1 Matched, 2 Differ, 3 MemoryOnly, 4 Failed.
+pub fn verdict(model: u32) -> u32 {
+    glue().lock().unwrap().models.get(&model).map_or(0, |n| n.verdict as u32)
 }
 
 /// Models settled since the last call (shape read, or given up), for the worker.
@@ -425,7 +439,7 @@ mod tests {
         let intact = FileMem { base: BASE, bytes: world() };
         let s = entity_shape(&intact, img, BASE, [10.0, 20.0, 3.0]).unwrap();
         assert_eq!(s.kids, (2, 2));
-        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)) });
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)), verdict: 0 });
         assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0]), (0, 2 << 16));
         let mut b = world();
         put(&mut b, 0x608, &0u64.to_le_bytes()); // the type 13 child broke off
@@ -460,7 +474,7 @@ mod tests {
         let rest = FileMem { base: BASE, bytes: posed(0.0) };
         let s = entity_shape(&rest, IMG, BASE, p).unwrap();
         assert_eq!(s.hi[2], 2.0);
-        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)) });
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)), verdict: 0 });
         assert_eq!(instance_in(&mut g, &rest, IMG, 7, BASE, p).0, 0); // same pose as the model: model shape
         assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: posed(0.001) }, IMG, 7, BASE, p).0, 0); // noise
         let up = FileMem { base: BASE, bytes: posed(10.0) };
@@ -489,6 +503,11 @@ mod tests {
         assert_eq!(compare(&s, Some((12, [-1.0, -0.5, 0.0], [4.0, 1.0, 2.0]))).0, Verdict::Differ);
         assert_eq!(compare(&s, None).0, Verdict::MemoryOnly);
         assert_eq!(compare(&Err("x".into()), None).0, Verdict::Failed);
+        // 2026-12-11 bridge-static: the host's view (sv_prop_shape_verdict): 0 until compared, then 1 + verdict
+        assert_eq!(verdict(0xB5_1D6E), 0);
+        set_verdict(0xB5_1D6E, Verdict::Matched);
+        set_verdict(0xB5_1D6F, Verdict::Differ);
+        assert_eq!((verdict(0xB5_1D6E), verdict(0xB5_1D6F)), (1, 2));
         assert_eq!(status(Some(24), 0, true), IN_USE | 24);
         assert_eq!((status(Some(24), 0, false), status(None, 1, true), status(None, MAX_TRIES, true)), (DONE, RETRY, DONE));
     }

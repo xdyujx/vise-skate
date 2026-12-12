@@ -99,7 +99,8 @@ int layer_of_kind(uint8_t k) {
         case 15:
         case 21: return 0;  // baked: base, High, Low, Medium, prebake; 2026-12-09 worldcache: world cache tiles
         case 9:
-        case 10: return kStatic;  // 2026-12-09 debuglegend: object collision prims, placed ramps (were auto)
+        case 10:
+        case 22: return kStatic;  // 2026-12-09 debuglegend: object collision prims, placed ramps (were auto); 2026-12-11 still movers
         default: return 1;  // auto: heightfield, fine, walls, top strips, marker
     }
 }
@@ -405,7 +406,7 @@ void thread_build(std::vector<hud_overlay::ViewSeg>& out, uint64_t& gen, unsigne
                 // cyan (5), named prop yellow (3), both white (7)
                 // 2026-12-09 automesh: second-pass edges (kind 20) deep orange (colour 17)
                 // 2026-12-09 worldcache: world cache tiles (kind 21) steel blue (colour 18)
-                uint8_t col = k == 17 ? 5 : k == 18 ? 3 : k == 19 ? 7 : k == 20 ? 17 : k == 21 ? 18 : k;
+                uint8_t col = k == 17 ? 5 : k == 18 ? 3 : k == 19 ? 7 : k == 20 ? 17 : k == 21 ? 18 : k == 22 ? 10 : k;  // 22: still movers as ramps (pink)
                 if (g.cfg.legend) col = legend_colour(layer_of_kind(k));  // 2026-12-09 debuglegend: the row's colour
                 seg(a, b, col, wide);
                 seg(b, c, col, wide);

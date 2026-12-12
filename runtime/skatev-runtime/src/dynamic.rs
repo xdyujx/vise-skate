@@ -1,4 +1,4 @@
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live prop shapes (memory vs file template per model, on mode installs the memory shape).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live prop shapes (memory vs file template per model, on mode installs the memory shape); the verdict kept for the host (sv_prop_shape_verdict).
 //! Moving GTA entities (vehicles, peds, props) as Skate dynamic geometry.
 //! The host supplies entity transforms and explicit box fallbacks each frame.
 //! Owned model bounds become outward-facing triangles in Skate space and go through
@@ -256,6 +256,7 @@ impl Templates {
             (t.len(), lo, hi)
         });
         let (verdict, text) = crate::prop_shapes::compare(&mem, stats);
+        crate::prop_shapes::set_verdict(model, verdict); // 2026-12-11 bridge-static: the host asks before a static copy
         self.live.tally[verdict as usize] += 1;
         messages.push(format!("live prop shape {model:08x} ({}): {verdict:?}: {text}", if on { "on" } else { "shadow" }));
         if let (true, Ok(s)) = (on, &mem) {

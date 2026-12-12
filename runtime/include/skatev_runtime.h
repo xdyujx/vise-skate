@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: sv_set_host_world (host-world triangles, ABI stays 8), sv_add_velocity (velocity boost), sv_get_collision_shapes (debug view) and sv_set_world_collision (diagnostics). Apache-2.0, LICENSE / NOTICE.
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: SvNotePropEntityFn (optional export sv_note_prop_entity, live prop shapes); SvNotePropInstanceFn (sv_note_prop_instance, damaged fragments); SvStats / SvGetStatsFn (sv_get_stats, live stats).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: SvNotePropEntityFn (optional export sv_note_prop_entity, live prop shapes); SvNotePropInstanceFn (sv_note_prop_instance, damaged fragments); SvStats / SvGetStatsFn (sv_get_stats, live stats); SvPropShapeVerdictFn (sv_prop_shape_verdict, bridge-static); SvInstalledHostGenerationFn (sv_installed_host_generation) and host material bit 30 (bridge-static handover).
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -729,6 +729,13 @@ using SvNotePropEntityFn = std::uint32_t(__cdecl*)(void*, std::uint32_t model_ha
 // broken | model's children << 16 | 0x80000000 when the object holds its own bound.
 using SvNotePropInstanceFn = std::uint32_t(__cdecl*)(void*, std::uint32_t model_hash, std::uint64_t entity, float x,
                                                      float y, float z, std::uint32_t* parts);
+// 2026-12-11 (optional export sv_prop_shape_verdict): a model's memory shape vs its file template: 0 not compared
+// yet, 1 matched, 2 differ, 3 memory only, 4 memory read failed.
+using SvPropShapeVerdictFn = std::uint32_t(__cdecl*)(const void*, std::uint32_t model_hash);
+// 2026-12-11 bridge-static (optional export sv_installed_host_generation): the sv_set_host_world generation the
+// installed area was built from (0: none yet, or GTA's own level). Host material bit 30 marks a still mover's static
+// copy (rebuilt at once, at any distance, also with live_static_bounds=on).
+using SvInstalledHostGenerationFn = std::uint32_t(__cdecl*)(const void*);
 
 // Contact exchange: impulse the board/skater applied to a host entity in one
 // Skate solve. GTA world space, newton-seconds. mass_kg is the mass the solve
