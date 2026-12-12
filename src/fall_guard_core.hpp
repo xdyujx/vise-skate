@@ -10,20 +10,24 @@ namespace fallguard {
 struct Timers {
     float below_s = 0, nofloor_s = 0;
     float prev_z = NAN;
-    float top_z = NAN;     // highest skater z since the last safe spot (set to the skater's z when one is stored)
-    bool falling = false;  // sampler / fine grid: don't recentre on this position
+    float floor_top = NAN;  // highest GTA floor seen within 3 m under the skater since the last safe spot (its ground)
+    bool falling = false;   // sampler / fine grid: don't recentre on this position
 };
 
-// One tick. `floor_near`: GTA floor within 3 m under the skater. `above`: GTA ground probed down from above the
-// skater and the safe spot (NaN = none / not probed). `safe_z`: the last safe spot's ground (NaN = none).
-// Returns true when the guard should fire: more than `depth` below a surface the skater has been above since the last
-// safe spot, for 0.25 s; or falling (> 2 m/s down) with no floor within 3 m for `fall_s`, counted only once the
-// skater is back under the floor it last stood on.
-inline bool step(Timers& t, float z, float dt, bool floor_near, float above, float safe_z, float depth, float fall_s) {
-    t.top_z = std::isfinite(t.top_z) ? std::max(t.top_z, z) : t.top_z;
-    // 2026-12-11: a surface the skater has not been above is a ceiling, not the ground they fell through (park,
-    // -970.4 122.9: airborne at z 7.05 under a deck at 9.72, no floor within 3 m -> false respawn)
-    const bool below = !floor_near && std::isfinite(above) && z < above - depth && !(t.top_z < above - 1.0f);
+// One tick. `floor_near`: GTA floor within 3 m under the skater, at `under`. `above`: GTA ground probed down from
+// above the skater and the safe spot (NaN = none / not probed). `safe_z`: the last safe spot's ground (NaN = none).
+// Returns true when the guard should fire: more than `depth` below a surface for 0.25 s, unless that surface is a
+// ceiling; or falling (> 2 m/s down) with no floor within 3 m for `fall_s`, counted only once the skater is back
+// under the floor it last stood on.
+inline bool step(Timers& t, float z, float dt, bool floor_near, float under, float above, float safe_z, float depth,
+                 float fall_s) {
+    if (floor_near && std::isfinite(under)) t.floor_top = std::isfinite(t.floor_top) ? std::max(t.floor_top, under) : under;
+    // 2026-12-11: a surface more than 3 m over every floor the skater rode or flew over since the last safe spot is a
+    // ceiling, not the ground they fell through (park, -970.4 122.9: airborne at z 7.05 over floor 1.8 under a deck at
+    // 9.72 -> false respawn). Against the floor, not the skater's apex: riding uphill the surface ahead rises over the
+    // apex and still counts.
+    const bool ceiling = t.floor_top + 3.0f < above;
+    const bool below = !floor_near && std::isfinite(above) && z < above - depth && !ceiling;
     t.below_s = below ? t.below_s + dt : 0.0f;
     const float vz = std::isfinite(t.prev_z) ? (z - t.prev_z) / dt : 0.0f;
     t.prev_z = z;

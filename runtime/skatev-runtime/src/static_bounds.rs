@@ -791,12 +791,14 @@ fn tri_hash(t: &svwc::Tri) -> u64 {
     h
 }
 
-/// Host changes count only this close (XY) to the skater. The host's rails (60 m range), entity rails and wcache tiles
-/// are windows that follow the skater, so riding inside one park swapped a few rails or a whole tile at their edges
-/// every few seconds: 120 asked park rebuilds in the 2026-12-11 build-b ride, none of them near the skater.
+/// Non-tile host changes (rails, props, ramps) count only this close (XY) to the skater. The host's rails (60 m
+/// range) and entity rails are windows that follow the skater, so riding inside one park swapped a few rails at their
+/// edges every few seconds: 120 asked park rebuilds in the 2026-12-11 build-b ride, none of them near the skater.
+/// Tiles are not gated: tile floor where live has none is asked as soon as it is pushed (ahead of the skater); the
+/// plugin's sticky tile window keeps it from churning.
 pub const HOST_NEAR: f32 = 24.0;
 
-/// What of a host set a merged area depends on near `at` (`HOST_NEAR`): (non-tile triangles, tile triangles in
+/// What of a host set a merged area depends on: (non-tile triangles within `HOST_NEAR` of `at`, tile triangles in
 /// `cells`), order-independent. Compare the built host's and the current host's signatures at the same `at`.
 pub fn host_sig(host: &crate::world::HostWorld, cells: &[(i32, i32)], at: [f32; 2]) -> (u64, u64) {
     let (mut other, mut tiles) = (0u64, 0u64);
@@ -805,10 +807,10 @@ pub fn host_sig(host: &crate::world::HostWorld, cells: &[(i32, i32)], at: [f32; 
             let (lo, hi) = (t.v.iter().map(|p| p[k]).fold(f32::MAX, f32::min), t.v.iter().map(|p| p[k]).fold(f32::MIN, f32::max));
             (at[k] - at[k].clamp(lo, hi)).abs()
         };
-        if near(0).hypot(near(1)) > HOST_NEAR {
-            continue;
-        }
         if !host.tile.get(i).copied().unwrap_or(false) {
+            if near(0).hypot(near(1)) > HOST_NEAR {
+                continue;
+            }
             other = other.wrapping_add(tri_hash(t));
         } else if cells.binary_search(&cell_of(centroid(&t.v))).is_ok() {
             tiles = tiles.wrapping_add(tri_hash(t));
@@ -939,16 +941,16 @@ impl On {
             } else if let Some(h) = host.filter(|h| (h.generation, b.host.generation) != host_checked.0 || (host_checked.1[0] - t[0]).hypot(host_checked.1[1] - t[1]) > 4.0) {
                 host_seen = Some(((h.generation, b.host.generation), t));
                 let (sig, was) = (host_sig(&h, &b.cells, t), host_sig(&b.host, &b.cells, t));
-                // checked for this spot only: a change beyond HOST_NEAR is looked at again once the skater is near it
+                // checked for this spot only: a rail change beyond HOST_NEAR is looked at again once the skater is near it
                 if sig == was {
                     host_checked = ((h.generation, b.host.generation), t);
                 }
-                (sig != was).then_some(if sig.0 != was.0 { "host set changed near the skater (non-tile)" } else { "host tiles changed near the skater where live has no floor" })
+                (sig != was).then_some(if sig.0 != was.0 { "host set changed near the skater (non-tile)" } else { "host tiles changed where live has no floor" })
             } else {
                 None
             };
             let Some(why) = why else { continue };
-            // shortcut: only live pieces bypass the gap; a host change within HOST_NEAR (rail, tile floor) waits up to it,
+            // shortcut: only live pieces bypass the gap; a host change (a rail within HOST_NEAR, tile floor) waits up to it,
             // make that urgent too if falls or missed grinds show up there
             let urgent = changed_near(&b.pieces, &now, t, URGENT);
             if !ask_now(last_ask.map(|a: Instant| a.elapsed()), gap, urgent) {
@@ -1254,9 +1256,10 @@ mod tests {
         assert_eq!(host_sig(&a, &[], at_tile), host_sig(&moved_tile, &[], at_tile)); // tile change where live covers: no rebuild
         assert_ne!(host_sig(&a, &[(0, 0)], at_tile), host_sig(&moved_tile, &[(0, 0)], at_tile)); // in a fallback cell: rebuild
         assert_ne!(host_sig(&a, &[], at_rail), host_sig(&moved_rail, &[], at_rail)); // a non-tile change near (10 m): rebuild
-        // beyond HOST_NEAR of the skater: neither counts (the window edges of the host's rails / tiles)
+        // beyond HOST_NEAR of the skater: a rail change does not count (the window edge of the host's rails), tile
+        // floor in a fallback cell does (asked ahead of the skater)
         assert_eq!(host_sig(&a, &[(0, 0)], [60.0, 4.0]), host_sig(&moved_rail, &[(0, 0)], [60.0, 4.0]));
-        assert_eq!(host_sig(&a, &[(0, 0)], [60.0, 4.0]), host_sig(&moved_tile, &[(0, 0)], [60.0, 4.0]));
+        assert_ne!(host_sig(&a, &[(0, 0)], [60.0, 4.0]), host_sig(&moved_tile, &[(0, 0)], [60.0, 4.0]));
         // a rail the host dropped (out of its range) counts only near the skater
         let no_rail = host(&quad(0.0, 0.0, 8.0, 8.0, 1.0), &[]);
         assert_eq!(host_sig(&a, &[], at_tile), host_sig(&no_rail, &[], at_tile));

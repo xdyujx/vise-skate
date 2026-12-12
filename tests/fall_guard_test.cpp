@@ -2,6 +2,7 @@
 // under the skater (or none), an optional ceiling. No VISE, no game.
 #include "../src/fall_guard_core.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -19,35 +20,39 @@ namespace {
 constexpr float kDt = 1.0f / 60.0f, kG = 9.81f, kDepth = 2.5f, kFallS = 1.5f;  // ini defaults
 
 struct World {
-    float floor = 0;        // GTA ground under the skater (NaN = none)
+    float floor = 0;        // GTA ground under the skater at x = 0 (NaN = none)
+    float grade = 0;        // the floor rises grade m per m along +x
     float ceiling = NAN;    // a GTA surface over the skater (deck, canopy)
     bool solid_runtime = true;  // false: the runtime has no floor (the skater sinks through GTA's)
 };
 
-// GTA's ground probed down from `from` at the skater: the highest surface at or below it.
-float probe(const World& w, float from) {
+// GTA's ground probed down from `from` at the skater (x): the highest surface at or below it.
+float probe(const World& w, float x, float from) {
     if (std::isfinite(w.ceiling) && w.ceiling <= from) return w.ceiling;
-    return std::isfinite(w.floor) && w.floor <= from ? w.floor : NAN;
+    const float f = w.floor + w.grade * x;
+    return std::isfinite(f) && f <= from ? f : NAN;
 }
 
-// Runs a skater from z0 with vertical speed vz0 (safe spot on ground safe_z) for at most `secs`; lands on the runtime
-// floor when it has one. Returns the time the guard fired, or -1.
-float run(const World& w, float z0, float vz0, float safe_z, float secs) {
+// Runs a skater from x 0, z0 with speed (vx, vz0) (safe spot on ground safe_z) for at most `secs`; lands on the
+// runtime floor when it has one. Returns the time the guard fired, or -1.
+float run(const World& w, float z0, float vz0, float safe_z, float secs, float vx = 0) {
     fallguard::Timers t;
-    t.top_z = z0;  // a safe spot was just stored here
-    float z = z0, vz = vz0;
+    t.floor_top = safe_z;  // a safe spot was just stored here
+    float x = 0, z = z0, vz = vz0;
     for (float s = 0; s < secs; s += kDt) {
         vz -= kG * kDt;
         z += vz * kDt;
-        if (w.solid_runtime && std::isfinite(w.floor) && z <= w.floor + 0.3f && vz < 0) {
-            z = w.floor + 0.3f;
-            vz = 0;
+        x += vx * kDt;
+        const float fx = w.floor + w.grade * x;
+        if (w.solid_runtime && std::isfinite(fx) && z <= fx + 0.3f && vz < w.grade * vx) {
+            z = fx + 0.3f;
+            vz = w.grade * vx;
         }
-        const float under = probe(w, z + 0.5f);
+        const float under = probe(w, x, z + 0.5f);
         // the plugin: a floor under the skater only counts within 3 m; a ceiling is under z + 0.5 only when touching
         const bool floor_near = std::isfinite(under) && under > z - 3.0f;
-        const float above = floor_near ? NAN : probe(w, std::max(z, safe_z) + 3.0f);
-        if (fallguard::step(t, z, kDt, floor_near, above, safe_z, kDepth, kFallS)) return s;
+        const float above = floor_near ? NAN : probe(w, x, std::max(z, safe_z) + 3.0f);
+        if (fallguard::step(t, z, kDt, floor_near, under, above, safe_z, kDepth, kFallS)) return s;
     }
     return -1;
 }
@@ -81,6 +86,20 @@ int main() {
     voidw.floor = NAN;
     const float fall = run(voidw, 0.3f, 0.0f, 0.0f, 5.0f);
     CHECK(fall > 1.5f && fall < 2.5f);
+    // ... and riding uphill when the runtime floor goes (the surface ahead rises over the arc's apex: an apex rule
+    // took it for a ceiling and fell back to the free-fall timer, ~2 s). Steeper / faster (0.3 at 15, 0.5 at 10 m/s)
+    // the surface outruns the probe start (skater + 3 m) before 0.25 s below: the free-fall timer, as before 7ce89e1.
+    World hill = hole;
+    for (const auto& gv : {std::array<float, 2>{0.1f, 15.0f}, {0.2f, 10.0f}, {0.3f, 6.0f}, {0.3f, 10.0f}, {0.5f, 6.0f}}) {
+        hill.grade = gv[0];
+        const float up = run(hill, 0.3f, gv[0] * gv[1], 0.0f, 5.0f, gv[1]);
+        std::printf("fall_guard_test: uphill grade %.1f at %.0f m/s fires at %.2f s\n", gv[0], gv[1], up);
+        CHECK(up > 0 && up < 1.3f);
+    }
+    // riding uphill on a solid runtime floor: nothing
+    World ramp{};
+    ramp.grade = 0.3f;
+    CHECK(run(ramp, 0.3f, 3.0f, 0.0f, 5.0f, 10.0f) < 0);
     std::printf("fall_guard_test: sink %.2f s, sink after a 25 m/s jump %.2f s, void %.2f s\n", sink, sink_jump, fall);
     if (g_fail) {
         std::printf("fall_guard_test: %d FAILED\n", g_fail);

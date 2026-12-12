@@ -748,7 +748,7 @@ struct Hold {
 enum class SkateState { off, activating, active };
 
 // 0.6.0 (2026-12-08) fall guard: last safe grounded spot + fall detection while ACTIVE.
-struct Guard : fallguard::Timers {  // below_s, nofloor_s, prev_z, top_z, falling (fall_guard_core.hpp)
+struct Guard : fallguard::Timers {  // below_s, nofloor_s, prev_z, floor_top, falling (fall_guard_core.hpp)
     bool have_safe = false;
     vise::Vec3 safe{};       // ground point
     float safe_heading = 0;  // degrees (Skate heading)
@@ -2275,7 +2275,7 @@ void fall_guard_tick(const SvOutput& o, float dt) {
             if (!gd.have_safe) LOGI("safeguard: first safe spot (%.2f, %.2f, %.2f) state '%s'", p.x, p.y, gz, st);
             gd.have_safe = true;
             gd.safe = {p.x, p.y, gz};
-            gd.top_z = p.z;
+            gd.floor_top = gz;
             gd.safe_heading = o.skater_heading_degrees;
         }
     }
@@ -2287,7 +2287,7 @@ void fall_guard_tick(const SvOutput& o, float dt) {
     const float from = std::max(p.z, gd.have_safe ? gd.safe.z : p.z) + 3.0f;
     float above = NAN;
     if (floor_near || !ground_probe(p.x, p.y, from, above, nullptr)) above = NAN;
-    const bool fire = fallguard::step(gd, p.z, dt, floor_near, above, gd.have_safe ? gd.safe.z : NAN,
+    const bool fire = fallguard::step(gd, p.z, dt, floor_near, under, above, gd.have_safe ? gd.safe.z : NAN,
                                       g->cfg.fall_depth, g->cfg.fall_s);
     if (now < gd.cooldown_until || gd.wait) return;
     if (!fire) return;
@@ -2329,6 +2329,11 @@ void world_wait_begin(const vise::Vec3& spot, const char* who) {
     gd.who = who;
     gd.wait = true;
     gd.spot = spot;
+    if (std::strcmp(who, "teleport") == 0) {  // the guard counts from the destination, not the floor left behind
+        gd.have_safe = true;
+        gd.safe = spot;
+        gd.floor_top = spot.z;
+    }
     gd.wait_t0 = now;
     gd.next_check = now + 250;
     gd.next_wait_log = now + 2000;
