@@ -1482,17 +1482,9 @@ fn run(
         let velocity = if active { skater_velocity } else { Vec3::ZERO };
         if let Some(t) = target
             && pending_centre.is_none()
-            && (world::needs_recentre_moving(built_at, t, velocity, build_secs) || rebuild_area)
             && stream_failed_at.is_none_or(|f| world::needs_recentre(f, t) || rebuild_area)
+            && let Some(centre) = world::request_centre(built_at, t, velocity, build_secs, rebuild_area)
         {
-            // Streaming alone rebuilds in place while the area still covers
-            // the player: only what GTA streamed changes, and the rest is
-            // reused (`reuse`).
-            let centre = if world::needs_recentre_moving(built_at, t, velocity, build_secs) {
-                world::lead_centre(t, velocity, build_secs)
-            } else {
-                Vec3::new(built_at.x, built_at.y, t.z)
-            };
             if builder_jobs.as_ref().is_some_and(|b| b.send(centre).is_ok()) {
                 pending_centre = Some(centre);
                 requested_at = std::time::Instant::now();
