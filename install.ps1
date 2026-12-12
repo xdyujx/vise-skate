@@ -162,4 +162,9 @@ if ($shownTodo) {
 }
 if ($i -gt $shownTodo.Count) { Write-Host "+ $($i - $shownTodo.Count) world data files" }
 if (Test-Path $backup) { Write-Host "Previous copies: $backup" }
+# 2026-12-11: one line per real copy, so logs can be split by test phase (tools\log-slice.ps1 copies this file too).
+$ph = "$bin\plugins\skate\test-phases.log"
+$n = if (Test-Path $ph) { @(Get-Content $ph).Count + 1 } else { 1 }
+$rev = try { "$(git -C $Repo rev-parse --short HEAD) $(git -C $Repo branch --show-current)" } catch { 'nogit' }
+Add-Content $ph "$(Get-Date -Format s) phase $n $rev $((@($shownTodo | ForEach-Object { Split-Path $_.Dst -Leaf }) + @(if ($i -gt $shownTodo.Count) { "+$($i - $shownTodo.Count) world files" })) -join ',')"
 Write-Host "Installed into $bin"
