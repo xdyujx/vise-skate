@@ -17,7 +17,7 @@ pub(super) fn line(world: &BoardWorld, start: [f32; 4], end: [f32; 4], radius: f
         let mut hit = TriangleLineHit { position: Vector3::ZERO, normal: Vector3::ZERO,
             fraction: 0.0, volume_parameter: [0.0; 3] };
         // Zero triangle fatness and zero material exclusion mask are native.
-        // Subject actor exclusion is preserved by BoardWorld's world-only data.
+        // Subject actor exclusion is preserved: BoardWorld holds host triangles (static + moving) only, no actors.
         if triangle_segment(&mut hit, start, delta, entry.triangle.vertices, radius, 0.0) {
             let lower = if -hit.fraction >= 0.0 { 0.0 } else { hit.fraction };
             let candidate = if 1.0 - lower >= 0.0 { lower } else { 1.0 };

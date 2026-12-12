@@ -38,7 +38,7 @@ impl<'a> CameraCollision<'a> {
 impl PositionerCollisionProvider for CameraCollision<'_> {
     fn submit(&mut self, lines: [FatLine; 6], _context: u32) {
         // Context excludes the subject actor from native world queries. The
-        // clone's BoardWorld contains world triangles only, never actor bodies.
+        // clone's BoardWorld holds static and moving host triangles (scene_line_candidates), never actor bodies.
         self.results = [no_hit(); 6];
         for (result, line) in self.results.iter_mut().zip(lines) {
             match super::world_query::line(self.world, line.start, line.end, line.radius) {

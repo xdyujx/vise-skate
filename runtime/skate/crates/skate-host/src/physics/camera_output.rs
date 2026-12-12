@@ -19,7 +19,7 @@ pub(crate) static CAMERA_TYPE: std::sync::atomic::AtomicU32 = std::sync::atomic:
 
 /// The actual game camera call, after completed physical output conditioning.
 /// The user's selected normal High camera is graph type1. This custom world
-/// has no road/ledge/camera-volume annotations or other moving actors.
+/// has no road/ledge/camera-volume annotations or other actors (moving host geometry is queried).
 pub(crate) fn advance(
     physics: &GamePhysics,
     skater: &SkaterRuntime,
@@ -88,7 +88,7 @@ struct StaticWorld;
 impl MovingObstacleProvider for StaticWorld {
     fn collect(&mut self, _: [f32; 4], _: [f32; 4], _: f32, _: &mut [PathObstacle; 50]) -> usize {
         // The subject actor is excluded by the native provider. Our current
-        // world contains this subject and static triangles, with no other actors.
+        // world contains this subject plus static and moving host triangles, no other actors.
         0
     }
 }
