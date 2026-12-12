@@ -491,3 +491,15 @@ fn deck_passes_over_faces_a_wheel_radius_below_it() {
     // Wheels and trucks are left to the wheel-scale step rule.
     assert!(!deck_clears_face(CollisionBody::Board(BodyId::FrontTruck), Vector3::new(0., 0.1, 0.), diagonal, rolling, &bump));
 }
+
+// SkateV 2026-12-11: camera / drop-probe lines use scene_line_candidates; a moving deck over open space must be in it.
+#[test]
+fn scene_line_candidates_include_moving_geometry_and_skip_far_ones() {
+    let mut world = annotated(vec![face(40., 1, 0.)]);
+    world.set_dynamic(vec![face(0., 2, 0.), face(20., 3, 0.)], vec![7, 8]);
+    let hits: Vec<_> = world
+        .scene_line_candidates(Vector3::new(-1., 3., -1.), Vector3::new(-1., -9., -1.), 0.1)
+        .map(|(_, t)| t.tag)
+        .collect();
+    assert_eq!(hits, vec![2]);
+}

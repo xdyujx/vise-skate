@@ -732,6 +732,10 @@ fn material_for(name: &str, cls: &str) -> u8 {
     if n.contains("wood") || n.contains("sawhorse") {
         return 53; // wood
     }
+    // shortcut: one material per model (the bound's per-polygon ids are not read); a drawbridge leaf is road, not metal.
+    if n.starts_with("prefab_am_bridge_") {
+        return 4; // smooth asphalt
+    }
     55
 }
 
