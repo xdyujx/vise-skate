@@ -196,7 +196,7 @@ impl StaticWorld {
     /// `live_static_bounds=on`: GTA VI's loaded StaticBounds pieces around `center` merged with the host's set
     /// (`static_bounds::merge`: tiles only where live has no floor). Not settled, off or a failed walk: the plain
     /// host build (today's). One log line per build either way.
-    fn around_on(&mut self, on: &crate::static_bounds::On, host: &HostWorld, center: Vec3) -> Result<Area, String> {
+    fn around_on(&mut self, on: &crate::static_bounds::On, host: &Arc<HostWorld>, center: Vec3) -> Result<Area, String> {
         let t0 = std::time::Instant::now();
         let p = [center.x, center.y];
         let plain = |w: &mut Self, why: &str| {
@@ -219,7 +219,6 @@ impl StaticWorld {
         on.walk_result(None);
         let walked = t0.elapsed();
         let (tris, m) = crate::static_bounds::merge(&walk.tris, &walk.fail_boxes, host, p, half);
-        let sig = crate::static_bounds::host_sig(host, &m.fallback);
         let merging = t0.elapsed() - walked;
         let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new() };
         let mut area = self.around_host(&merged, center)?;
@@ -250,7 +249,7 @@ impl StaticWorld {
             }
         }
         area.note = line;
-        on.record_build(Some(crate::static_bounds::Built { pieces: walk.pieces, cells: m.fallback, sig }));
+        on.record_build(Some(crate::static_bounds::Built { pieces: walk.pieces, cells: m.fallback, host: Arc::clone(host) }));
         Ok(area)
     }
 

@@ -182,12 +182,15 @@ void worker_main(Worker* w) {
     }
 }
 
-// The pushed tiles: within push_radius, nearest first, until max_tris.
+// The pushed tiles: within push_radius, nearest first, until max_tris. A pushed tile stays until push_radius + half a
+// tile: riding across a tile line (the skate park sits on x = -960) swapped a whole tile in and out of the set, and
+// each swap rebuilt the runtime's area with 60-130k changed triangles (2026-12-11 park builds 1-2 s).
 void rebuild_push_set() {
     std::vector<std::pair<float, std::shared_ptr<Tile>>> v;
     for (const auto& [k, t] : g.tiles) {
         const float d = plan_dist(k.first, k.second, g.px, g.py);
-        if (d <= g.cfg.push_radius) v.push_back({d, t});
+        const bool was = std::find(g.pushed.begin(), g.pushed.end(), t) != g.pushed.end();
+        if (d <= g.cfg.push_radius + (was ? kCell * 0.5f : 0.0f)) v.push_back({d, t});
     }
     std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     g.pushed.clear();
