@@ -1,5 +1,6 @@
 // Written by xdyujx for GTA VI (vise-skate), 2026-12-11: GTA VI 1.0.2.1 StaticBounds store reader + shadow comparison (Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: decode_bound with the prop rule set (every child, type 13 = 8-corner box) for prop_shapes.rs.
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host_sig mover bucket (still movers rebuild at once, not distance-gated; bridge-static).
 //! The static map collision GTA VI has streamed in, read from its own
 //! "StaticBounds" streaming module (`.zbn` resources; research:
 //! code/brain/world/skate/notes/2026-12-10-live-physics-level-research.md, 2026-12-11 update).
@@ -798,16 +799,24 @@ fn tri_hash(t: &svwc::Tri) -> u64 {
 /// plugin's sticky tile window keeps it from churning.
 pub const HOST_NEAR: f32 = 24.0;
 
+/// The rebuild reason of a still mover added or removed (asked at once, no gap: the plugin keeps or drops the leaf's
+/// dynamic body by the installed build's host generation).
+const MOVERS_CHANGED: &str = "still movers changed (bridge-static)";
+
 /// What of a host set a merged area depends on: (non-tile triangles within `HOST_NEAR` of `at`, tile triangles in
-/// `cells`), order-independent. Compare the built host's and the current host's signatures at the same `at`.
-pub fn host_sig(host: &crate::world::HostWorld, cells: &[(i32, i32)], at: [f32; 2]) -> (u64, u64) {
-    let (mut other, mut tiles) = (0u64, 0u64);
+/// `cells`, still movers' static copies anywhere), order-independent. Compare the built host's and the current host's
+/// signatures at the same `at`. Movers are not distance-gated: the plugin swaps a drawbridge leaf between its dynamic
+/// body and this copy and waits for the build (2026-12-11 bridge-static).
+pub fn host_sig(host: &crate::world::HostWorld, cells: &[(i32, i32)], at: [f32; 2]) -> (u64, u64, u64) {
+    let (mut other, mut tiles, mut movers) = (0u64, 0u64, 0u64);
     for (i, t) in host.tris.iter().enumerate() {
         let near = |k: usize| {
             let (lo, hi) = (t.v.iter().map(|p| p[k]).fold(f32::MAX, f32::min), t.v.iter().map(|p| p[k]).fold(f32::MIN, f32::max));
             (at[k] - at[k].clamp(lo, hi)).abs()
         };
-        if !host.tile.get(i).copied().unwrap_or(false) {
+        if host.mover.get(i).copied().unwrap_or(false) {
+            movers = movers.wrapping_add(tri_hash(t));
+        } else if !host.tile.get(i).copied().unwrap_or(false) {
             if near(0).hypot(near(1)) > HOST_NEAR {
                 continue;
             }
@@ -816,7 +825,7 @@ pub fn host_sig(host: &crate::world::HostWorld, cells: &[(i32, i32)], at: [f32; 
             tiles = tiles.wrapping_add(tri_hash(t));
         }
     }
-    (other, tiles)
+    (other, tiles, movers)
 }
 
 /// The last merged build: what it read and what of the host set it depends on.
@@ -945,14 +954,20 @@ impl On {
                 if sig == was {
                     host_checked = ((h.generation, b.host.generation), t);
                 }
-                (sig != was).then_some(if sig.0 != was.0 { "host set changed near the skater (non-tile)" } else { "host tiles changed where live has no floor" })
+                (sig != was).then_some(if sig.2 != was.2 {
+                    MOVERS_CHANGED
+                } else if sig.0 != was.0 {
+                    "host set changed near the skater (non-tile)"
+                } else {
+                    "host tiles changed where live has no floor"
+                })
             } else {
                 None
             };
             let Some(why) = why else { continue };
-            // shortcut: only live pieces bypass the gap; a host change (a rail within HOST_NEAR, tile floor) waits up to it,
-            // make that urgent too if falls or missed grinds show up there
-            let urgent = changed_near(&b.pieces, &now, t, URGENT);
+            // shortcut: only live pieces and still movers bypass the gap; another host change (a rail within HOST_NEAR,
+            // tile floor) waits up to it, make that urgent too if falls or missed grinds show up there
+            let urgent = why == MOVERS_CHANGED || changed_near(&b.pieces, &now, t, URGENT);
             if !ask_now(last_ask.map(|a: Instant| a.elapsed()), gap, urgent) {
                 waited += 1;
                 continue;
@@ -1216,7 +1231,7 @@ mod tests {
     fn host(tiles: &[Tri3], other: &[Tri3]) -> crate::world::HostWorld {
         let tris: Vec<svwc::Tri> = tiles.iter().chain(other).map(|&v| svwc::Tri { v, material: 0 }).collect();
         let tile = (0..tris.len()).map(|i| i < tiles.len()).collect();
-        crate::world::HostWorld { center: Default::default(), generation: 1, tris, tile }
+        crate::world::HostWorld { center: Default::default(), generation: 1, tris, tile, mover: Vec::new() }
     }
 
     #[test]
@@ -1268,6 +1283,14 @@ mod tests {
         reordered.tris.reverse();
         reordered.tile.reverse();
         assert_eq!(host_sig(&a, &[(0, 0)], at_tile), host_sig(&reordered, &[(0, 0)], at_tile));
+        // a still mover's static copy (bridge-static) counts at any distance, in its own bucket, added or removed
+        let mut leaf = a.clone();
+        leaf.tris.extend(quad(200.0, 0.0, 208.0, 8.0, 6.5).map(|v| svwc::Tri { v, material: 0 }));
+        leaf.tile.extend([false; 2]);
+        leaf.mover = (0..leaf.tris.len()).map(|i| i >= a.tris.len()).collect();
+        let (s, w) = (host_sig(&leaf, &[], at_tile), host_sig(&a, &[], at_tile));
+        assert!(s.2 != w.2 && (s.0, s.1) == (w.0, w.1), "{s:?} {w:?}");
+        assert_ne!(host_sig(&a, &[], at_rail).2, host_sig(&leaf, &[], at_rail).2);
     }
 
     #[test]

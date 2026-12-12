@@ -141,6 +141,12 @@ int main() {
         CHECK(static_step(true, true, false, true, 0, 3000) == S::kDemote);
         CHECK(static_step(true, false, true, true, 0, 3000) == S::kDemote);     // drifted from the promoted pose
         CHECK(static_step(true, false, false, false, 0, 3000) == S::kDemote);
+        // handover: promoted, push skipped / not sent yet -> body stays; sent in push 7, area of push 6 -> stays;
+        // area of push 7 (or later) -> leaves; demoted -> back at once, whatever is installed
+        CHECK(!body_leaves(true, 0, 9));
+        CHECK(!body_leaves(true, 7, 6));
+        CHECK(body_leaves(true, 7, 7) && body_leaves(true, 7, 8));
+        CHECK(!body_leaves(false, 7, 8) && !body_leaves(false, 0, 0));
         // drift = moved() from the promoted pose: a 0.3 deg turn of the leaf is caught, 0.1 deg noise is not
         CHECK(moved(delta(pitched(0), pitched(0.3f), 0)) && !moved(delta(pitched(0), pitched(0.1f), 0)));
     }

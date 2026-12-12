@@ -213,6 +213,14 @@ inline StaticStep static_step(bool promoted, bool moving, bool drift, bool ok, u
                                                                                                     : StaticStep::kStay;
 }
 
+// bridge-static handover: a promoted mover's dynamic body leaves the send only once the runtime installed an area
+// built from a host push that carried its static copy (static_gen: that push, 0 = not sent yet; installed: the
+// runtime's sv_installed_host_generation). A demoted one is back in the send at once (its static copy goes with the
+// next push, rebuilt at once). No gap: until then the leaf is both (the same pose, it stands still).
+inline bool body_leaves(bool promoted, unsigned static_gen, unsigned installed) {
+    return promoted && static_gen != 0 && installed >= static_gen;
+}
+
 // Next pose read for a mover: fast while it moved in the last idle_ms, else the slow (prop scan) cadence.
 inline unsigned long long next_read(unsigned long long now, unsigned long long moved_at, int fast_ms, int idle_ms,
                                     int slow_ms) {

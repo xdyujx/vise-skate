@@ -1,5 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles from the GTA VI plugin as the static world (sv_set_host_world; Apache-2.0, see NOTICE).
-// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live StaticBounds merged over the host's tiles (live_static_bounds=on, around_on); build counters for the live stats (stats.rs).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: live StaticBounds merged over the host's tiles (live_static_bounds=on, around_on); build counters for the live stats (stats.rs); HostWorld.mover, Area.host_gen (bridge-static).
 //! Static GTA collision around the skater, as Skate collision + grind rails.
 //! The static map is GTA's own loaded collision, read from its physics level
 //! (`live.rs`), never from per-frame GTA raycasts; moving GTA entities are
@@ -29,6 +29,9 @@ pub struct HostWorld {
     /// Per triangle: a world-cache tile triangle live StaticBounds may replace (material bit 31 from the host, set
     /// only with `live_static_bounds=on`); empty = none.
     pub tile: Vec<bool>,
+    /// Per triangle: a still mover's static copy (material bit 30, 2026-12-11 bridge-static): rebuilds at once, at any
+    /// distance (`static_bounds::host_sig`); empty = none.
+    pub mover: Vec<bool>,
 }
 
 /// Half-size of the XY square of collision built around the skater.
@@ -54,6 +57,9 @@ pub struct Area {
     /// Triangles new or gone since the last build (`reuse`); None: built
     /// from scratch.
     pub changed: Option<usize>,
+    /// The host set's generation it was built from (0: GTA's own level, no host set), reported once installed
+    /// (`sv_installed_host_generation`, 2026-12-11 bridge-static).
+    pub host_gen: u32,
 }
 
 pub struct StaticWorld {
@@ -220,7 +226,7 @@ impl StaticWorld {
         let walked = t0.elapsed();
         let (tris, m) = crate::static_bounds::merge(&walk.tris, &walk.fail_boxes, host, p, half);
         let merging = t0.elapsed() - walked;
-        let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new() };
+        let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new(), mover: Vec::new() };
         let mut area = self.around_host(&merged, center)?;
         let line = format!(
             "live static bounds: area around ({:.0}, {:.0}): {} pieces ({} failed, {} stale{}), {} live triangles + {} host (non-tile) + {} tile triangles kept ({} dropped, {} cells tiles-only, {} cells with tile fallback); walk {} ms, built {} ms{}",
@@ -307,6 +313,7 @@ impl StaticWorld {
             area.note
         ));
         area.note = note;
+        area.host_gen = host.generation;
         Ok(area)
     }
 }
@@ -395,6 +402,7 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
         note: stages,
         bounds: Vec::new(),
         changed: dirty.compared().then_some(dirty.changed),
+        host_gen: 0,
     }
 }
 
@@ -922,7 +930,7 @@ mod tests {
                 tris.push(svwc::Tri { v: [[x0, y0, z], [x1, y1, z], [x0, y1, z]], material: 0 });
             }
         }
-        HostWorld { center: Vec3::ZERO, generation, tris, tile: Vec::new() }
+        HostWorld { center: Vec3::ZERO, generation, tris, tile: Vec::new(), mover: Vec::new() }
     }
 
     #[test]
