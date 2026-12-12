@@ -754,6 +754,7 @@ struct Guard {
     ULONGLONG next_safe = 0, cooldown_until = 0;
     float below_s = 0, nofloor_s = 0;
     float prev_z = NAN;
+    float top_z = NAN;       // highest skater z since the last safe spot (fall_guard_tick)
     bool falling = false;    // sampler / fine grid: don't recentre on this position
     uint32_t respawns = 0;
     // 0.7.1: after a respawn, wait until the world under the spot is valid (coarse cell, fine cell, runtime
@@ -2277,6 +2278,7 @@ void fall_guard_tick(const SvOutput& o, float dt) {
             if (!gd.have_safe) LOGI("safeguard: first safe spot (%.2f, %.2f, %.2f) state '%s'", p.x, p.y, gz, st);
             gd.have_safe = true;
             gd.safe = {p.x, p.y, gz};
+            gd.top_z = p.z;
             gd.safe_heading = o.skater_heading_degrees;
         }
     }
@@ -2287,8 +2289,11 @@ void fall_guard_tick(const SvOutput& o, float dt) {
     // skater (a ceiling / bridge deck above a skater on a real floor is not a fall).
     const float from = std::max(p.z, gd.have_safe ? gd.safe.z : p.z) + 3.0f;
     float above = NAN;
-    const bool below =
-        !floor_near && ground_probe(p.x, p.y, from, above, nullptr) && p.z < above - g->cfg.fall_depth;
+    gd.top_z = std::isfinite(gd.top_z) ? std::max(gd.top_z, p.z) : gd.top_z;
+    // 2026-12-11: a surface the skater has not been above since the last safe spot is a ceiling, not the ground they
+    // fell through (park, -970.4 122.9: airborne at z 7.05 under a deck at 9.72, no floor within 3 m -> false respawn)
+    const bool below = !floor_near && ground_probe(p.x, p.y, from, above, nullptr) &&
+                       p.z < above - g->cfg.fall_depth && !(gd.top_z < above - 1.0f);
     gd.below_s = below ? gd.below_s + dt : 0.0f;
     // Falling with nothing under the skater.
     const float vz = std::isfinite(gd.prev_z) ? (p.z - gd.prev_z) / dt : 0.0f;

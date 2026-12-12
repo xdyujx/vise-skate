@@ -2599,7 +2599,10 @@ bool tick(const vise::NativeHandle& ped, bool active, HMODULE rt_mod, void* rt) 
                 ins.assign(s.rails.size(), 0);
                 for (size_t i = 0; i < s.rails.size(); ++i) {
                     float zt = 0;
-                    ins[i] = closest(s.rails[i], o.x, o.y, zt) <= s.cfg.range && std::fabs(zt - o.z) < 40.0f;
+                    // a rail in range stays until 20 m further: the range edge swapped rails every few m of riding, and
+                    // each swap rebuilt the runtime's area (2026-12-11 park, 120 asked rebuilds)
+                    const float hyst = s.rails[i].in_range ? 20.0f : 0.0f;
+                    ins[i] = closest(s.rails[i], o.x, o.y, zt) <= s.cfg.range + hyst && std::fabs(zt - o.z) < 40.0f + hyst;
                 }
                 map_approach_filter(ins);  // 2026-12-09 dynobj2: no approach -> out (before the cap)
                 map_cap(o.x, o.y, ins);
