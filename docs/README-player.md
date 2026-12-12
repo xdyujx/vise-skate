@@ -21,7 +21,7 @@ the games, on your PC.
 
 ## Play
 
-Start the game from your runtime, then hold **LB** for the skate card; **LB** + **Back** opens the skate menu.
+Start the game from your runtime, then hold **LB** for the key list; **LB** + **D-pad right** opens the skate menu.
 Controls and known issues: <https://github.com/xdyujx/vise-skate#readme>.
 
 To change an option or reinstall, run Setup.cmd again (finished steps are kept). Settings: `vise-skate.ini` in

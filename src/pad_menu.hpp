@@ -20,7 +20,7 @@
 //
 // 2026-12-11 menu-cleanup (user): the text above is the 2026-12-09 design; what changed:
 //   - The LB-hold card shows ONLY the Marker page (no page tabs, no next-page chord).
-//   - LB + Back (or LB + d-pad right, or VISE Menu > Skate > "Open skate menu") opens the same card as the static
+//   - LB + d-pad right (or VISE Menu > Skate > "Open skate menu") opens the same card as the static
 //     SKATE MENU: it stays up without LB. D-pad up / down move, A picks, B goes back one list (B on the first list
 //     closes), the chord again closes. Lists: Skate menu (home) > Board, Teleport, Ramps, Park editor, Free camera,
 //     Settings (> Card position), Rails editor, Debug (> A/B switches, Logs and tools).
@@ -49,7 +49,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 bool configured();  // ini pad_menu=1
 bool vise_pages();  // ini pad_menu_vise_pages=1 (default): the VISE Menu pages stay mounted as the fallback
 
-// 2026-12-11 menu-cleanup: the skate menu chord (LB + Back, LB + d-pad right) opens / closes the card as the static
+// 2026-12-11 menu-cleanup: the skate menu chord (LB + d-pad right) opens / closes the card as the static
 // skate menu when this is true (pad menu on and the overlay can draw); else plugin_entry opens the game's list menu.
 bool takes_menu();
 void request_toggle();  // the next tick opens the skate menu, or closes it
@@ -82,7 +82,7 @@ struct TickIn {
     bool riding = false;          // skate state ACTIVE and the runtime live
     bool on_foot_ok = false;      // not skating and the player is free (computed while LB is held / menu_wanted())
     bool paused = false;          // game paused / loading / faded (computed while LB is held / menu_wanted())
-    bool list_menu_open = false;  // the game's skate list menu (Back + LB) is open / holds the pad
+    bool list_menu_open = false;  // the game's skate list menu (LB + d-pad right) is open / holds the pad
     bool view_on = false;         // "Show Skate collision" (plugin_entry's g_view_on)
     bool board_out = false;       // 2026-12-09 cardstyle2: skate state not off, or a bail handoff running
 };

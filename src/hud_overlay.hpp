@@ -72,7 +72,7 @@ struct LegendIn {
         // -1 = the usual green check)
         int8_t swatch = -1;
     };
-    // 2026-12-11 menu-cleanup: no page tabs / next-page text any more. sticky = the static skate menu (LB + Back): the
+    // 2026-12-11 menu-cleanup: no page tabs / next-page text any more. sticky = the static skate menu (LB + d-pad right): the
     // list card is drawn without LB (on foot too) until pad_menu closes it.
     struct Card {
         bool on = false;
@@ -161,7 +161,9 @@ void view_publish(std::vector<ViewSeg>& segs);  // tick: hands the segments over
 // serialised). Two anchors, client fractions: wheel = our slot's left edge / bottom edge in the game's item-slot row
 // (on foot, LB); skate = the card's left edge / bottom edge right of the minimap (board out, LB). legend_x / legend_y
 // stay the anchor of the old look (legend_slot=0).
-enum CardMode : int { kModeLegacy = 0, kModeWheel = 1, kModeSkate = 2 };
+// 2026-12-11 lb-menu: kModeMenu = the skate menu (no slot box, half the screen wide, skate anchor); kModeKeys = the LB-hold
+// key list (floating text on the right, no panel). Frame modes only: pos_edit_mode stays kModeWheel / kModeSkate.
+enum CardMode : int { kModeLegacy = 0, kModeWheel = 1, kModeSkate = 2, kModeMenu = 3, kModeKeys = 4 };
 bool wheel_mode_on();               // legend_slot=1 and legend_wheel_mode=1: on foot only the wheel slot is drawn
 int pos_edit_mode();               // kModeWheel / kModeSkate: the anchor the controls move
 void pos_set_edit_mode(int mode);

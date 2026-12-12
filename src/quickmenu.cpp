@@ -42,8 +42,8 @@ struct Page {
 // 2026-12-10 (user): LB + L3 = camera Low / High, LB + R3 = regular / goofy, LB + B = gun mode
 constexpr uint16_t kXL3 = 0x0040, kXR3 = 0x0080;
 constexpr Page kPages[] = {
-    {"Ride", {{kXA, Action::speed_boost, "Speed boost"}, {kXX, Action::jump_boost, "Jump boost"},
-              {kXB, Action::gun, "Gun"}, {kXL3, Action::camera, "Camera"}, {kXR3, Action::stance, "Stance"}}},
+    {"Ride", {{kXA, Action::speed_boost, "Speed"}, {kXX, Action::jump_boost, "Jump"},
+              {kXB, Action::gun, "Aim gun"}, {kXL3, Action::camera, "Camera"}, {kXR3, Action::stance, "Stance"}}},
     // 2026-12-09: page 2 'Tools' removed (boards / teleports live on the LB pad card); Y is no longer taken
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages));
@@ -439,7 +439,9 @@ TickOut tick(const TickIn& in) {
             }
         }
     }
-    s.was_quick = active && lb_now;
+    // 2026-12-11 lb-menu: the keys list (hud_overlay draws it as floating text on the right) is the same on foot and
+    // riding; dim = grey (not available / not active), lit rows are white. The slots only act while riding (active).
+    s.was_quick = s.on && lb_now && !in.menu_open;
     out.mask = s.masked;
     // menu open: the menu already feeds Skate a neutral pad; no synthetic input either
     if (in.menu_open) out.add = 0, out.rs_override = false;
@@ -449,23 +451,25 @@ TickOut tick(const TickIn& in) {
     s.title[0] = 0;
     if (s.was_quick) {
         const Page& pg = kPages[s.page];
-        (void)pg;  // 2026-12-09: the "Quick: <page>" title row was removed (user); s.title stays empty
         for (const Slot& sl : pg.slots) {
             if (sl.action == Action::none || s.nrows >= 5) continue;
             hud_overlay::LegendIn::QuickRow& r = s.rows[s.nrows++];
             r = {};
             r.glyph = sl.button == kXA ? 'A' : sl.button == kXX ? 'X' : sl.button == kXB ? 'B'
                     : sl.button == kXL3 ? 'L' : sl.button == kXR3 ? 'R' : 'Y';
-            r.lit = (b & sl.button) != 0;
             std::snprintf(r.text, sizeof(r.text), "%s", sl.label);
+            r.dim = !in.riding;
             if (sl.action == Action::camera)
                 std::snprintf(r.text, sizeof(r.text), "Camera: %s", camera::g_type.load() ? "High" : "Low");
             if (sl.action == Action::stance)
                 std::snprintf(r.text, sizeof(r.text), "Stance: %s", camera::g_goofy.load() ? "Goofy" : "Regular");
-            if (sl.action == Action::gun)
-                std::snprintf(r.text, sizeof(r.text), "Gun: %s", camera::g_gun.load() ? "On (LT aim, RT fire)" : "Off");
+            if (sl.action == Action::gun) {
+                const bool gun = camera::g_gun.load();
+                std::snprintf(r.text, sizeof(r.text), "Aim gun: %s", gun ? "On" : "Off");
+                r.dim = !in.riding || !gun;  // white while gun mode is on
+            }
             const bool boost = sl.action == Action::speed_boost || sl.action == Action::jump_boost;
-            if (boost) {
+            if (boost && in.riding) {  // on foot: plain label, grey (no board note)
                 const bool speed = sl.action == Action::speed_boost;
                 const ULONGLONG cd = speed ? s.speed_cd_until : s.jump_cd_until;
                 const int cd_ms = speed ? s.speed_cd_ms : s.jump_cd_ms;
@@ -474,23 +478,14 @@ TickOut tick(const TickIn& in) {
                     std::snprintf(r.text, sizeof(r.text), "%s (off)", sl.label);
                 } else if (speed && s.motor_on) {
                     std::snprintf(r.text, sizeof(r.text), "%s: ON", sl.label);
-                    r.bar = static_cast<float>(s.motor_until > now ? s.motor_until - now : 0) / static_cast<float>(s.speed_ms);
                 } else if (!in.on_board) {
                     r.dim = true;
                     std::snprintf(r.text, sizeof(r.text), "%s (on the board)", sl.label);
                 } else if (now < cd && cd_ms > 0) {
                     r.dim = true;
                     std::snprintf(r.text, sizeof(r.text), "%s: wait %.1f s", sl.label, static_cast<double>(cd - now) / 1000.0);
-                    r.bar = 1.0f - static_cast<float>(cd - now) / static_cast<float>(cd_ms);
                 }
             }
-        }
-        if (kPageCount > 1 && s.nrows < 5) {
-            hud_overlay::LegendIn::QuickRow& r = s.rows[s.nrows++];
-            r = {};
-            r.glyph = 'Y';
-            r.lit = (b & kXY) != 0;
-            std::snprintf(r.text, sizeof(r.text), "Next: %s", kPages[(s.page + 1) % kPageCount].name);
         }
     }
     return out;

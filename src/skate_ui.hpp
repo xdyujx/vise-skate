@@ -10,14 +10,14 @@
 // 1. Session-marker hint: while LB is held while skating, the game's own hint box (VISE::_SHOW_HINT, HUD message type
 //    7, lower third) shows "Session marker" / "D-pad down: place   Hold d-pad up: go to marker"; cleared with
 //    HUD::_CLEAR_MESSAGE_REQUEST(7, id) on release, on stop, when the skate menu opens. ini marker_hint=1.
-// 2. Skate list menu: Back + LB (raw pad) on foot or skating opens the game's HUD list menu (the call sequence of
+// 2. Skate list menu: LB + d-pad right (raw pad) on foot or skating opens the game's HUD list menu (the call sequence of
 //    VISE-game-ui-native's scripts/lib/list_menu_helpers.luau, proven by its F7 demo). Rows (2026-12-09 board picker):
 //    "Start skating" (on foot only; LB + d-pad right starts and stops), "Teleport: skate park", "Board: <model>". The
 //    Board row opens the board groups (Boards / Jokes / Weapons, board::group_*), a group opens its models
 //    (board::model_*; the current one marked "(current)"): A picks (board::select_model: saved, applied live), B goes
-//    back one list. No Stop / Close rows (LB + d-pad right stops; B / Back + LB / LB + d-pad left close). Switching lists closes this one and opens the next one on the next
+//    back one list. No Stop / Close rows (LB + d-pad right stops; B / the chord again close). Switching lists closes this one and opens the next one on the next
 //    tick. Rows use lent text labels (VISE::_SET_TEXT_LABEL). Buttons: IS_CONTROL_JUST_PRESSED
-//    INPUT_GAME_MENU_UP/DOWN/ACCEPT/CANCEL. Closes on a pick, B, Back + LB again, pause (Start / pause-state edge) or
+//    INPUT_GAME_MENU_UP/DOWN/ACCEPT/CANCEL. Closes on a pick, B, the chord again, pause (Start / pause-state edge) or
 //    stop; any failed call switches the menu off for the session. ini skate_menu=1.
 // 3. Teleport to the skate park: SET_ENTITY_COORDS_NO_OFFSET + freeze, ground probe each tick (from z + 50 down, up to
 //    park_wait_ms), place at ground + the ped's measured origin height, unfreeze, read back. ini park_pos /
@@ -47,7 +47,7 @@ enum class Pick { none, toggle_skate, park, close, board };
 // row's words.
 Pick menu_tick(const SvPad& pad, bool can_open, bool skating);
 bool menu_open();
-// The skate menu chord (plugin_entry.cpp: LB + Back, LB + d-pad): the next menu_tick opens the list, or closes it.
+// The skate menu chord (plugin_entry.cpp: LB + d-pad): the next menu_tick opens the list, or closes it.
 // 2026-12-11 menu-cleanup: this game list menu is only the FALLBACK now: the skate menu is the card (pad_menu.cpp)
 // whenever the overlay can draw. The chord is no longer detected in here.
 void menu_request_toggle();

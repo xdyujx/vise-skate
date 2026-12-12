@@ -9,9 +9,8 @@
 #include "collision_view.hpp"
 #include "bonewatch.hpp"
 #include "garments.hpp"
-#include "forge.hpp"  // 2026-12-09 forge: Ramps page "Edit park"
+#include "forge.hpp"  // 2026-12-09 forge: "Park editor (free camera)"
 #include "object_rails.hpp"
-#include "ramps.hpp"
 #include "reactions.hpp"  // 2026-12-09 nativebump: Hulk row
 #include "skate_ui.hpp"
 #include "world_cache.hpp"
@@ -42,13 +41,14 @@ constexpr uint16_t kNav = kXDpadUp | kXDpadDown | kXA | kXB | kXX | kXY;  // lis
 
 // 2026-12-09 (user): Review merged into Debug ("Mark aimed object" is Debug's last row)
 // 2026-12-11 menu-cleanup: kMarker = the LB-hold card (its only page); the rest are the skate menu's lists (kHome first)
-enum Page : int { kMarker = 0, kHome, kBoards, kTeleport, kRamps, kSettings, kRailsEd, kDebug, kDbgAB, kDbgTools, kPageCount };
-constexpr const char* kPageName[kPageCount] = {"Marker", "Skate menu", "Boards", "Teleport", "Ramps", "Settings",
-                                               "Rails editor", "Debug", "A/B switches", "Logs and tools"};
-constexpr int parent(int page) { return page == kDbgAB || page == kDbgTools ? kDebug : kHome; }
+// 2026-12-11 lb-menu: no Ramps list (the park editor has them); Rails editor is a Debug sub-list
+enum Page : int { kMarker = 0, kHome, kBoards, kTeleport, kSettings, kDebug, kRailsEd, kDbgAB, kDbgTools, kPageCount };
+constexpr const char* kPageName[kPageCount] = {"Marker", "Skate menu", "Boards", "Teleport", "Settings",
+                                               "Debug", "Rails editor", "A/B switches", "Logs and tools"};
+constexpr int parent(int page) { return page == kDbgAB || page == kDbgTools || page == kRailsEd ? kDebug : kHome; }
 constexpr int ext_which(int page) { return page == kSettings ? 0 : page == kDbgAB ? 1 : 2; }  // pad_menu.hpp ext_rows
 
-constexpr int kMaxItems = 20;  // board groups / models and ramp models are at most 12 (static_asserts there); Debug 19
+constexpr int kMaxItems = 20;  // board groups / models are at most 12 (static_asserts there); Debug 19
 constexpr int kVisible = 8;    // rows shown at once (the list scrolls with the selection)
 constexpr ULONGLONG kRepeatDelayMs = 400, kRepeatMs = 110, kFlashMs = 1800;
 
@@ -59,10 +59,6 @@ enum class Kind : uint8_t {
     board_drop,     // 2026-12-09 boardhand: toggle board::drop_stays
     park,
     tp,             // 2026-12-10 (user): arg = teleports:: index (A go, B deletes a saved one)
-    ramp_models,    // opens the ramp model list
-    ramp_op,        // arg = ramps::Op
-    ramp_model,     // arg = model
-    ramp_cat,       // 2026-12-09 forge: next palette category in the model list
     forge_open,     // 2026-12-09 forge: open the park editor
     mark_review,
     dbg_wipeouts,   // 2026-12-10 (user): wipeout mode cycle, Debug's first row
@@ -79,7 +75,7 @@ enum class Kind : uint8_t {
     dbg_ovr_rel,
     // 2026-12-09 cardstyle2: Debug > Card position (the card anchors; hud_overlay pos_*)
     pos_open,
-    pos_mode,          // edit the wheel slot / the skate card anchor
+    pos_mode,          // edit the wheel slot / the skate menu anchor
     pos_step,          // fine 1 px / coarse 10 px
     pos_move,          // arg: 0 left, 1 right, 2 up, 3 down (A held repeats)
     pos_reset,
@@ -118,12 +114,11 @@ struct State {
     uint16_t prev = 0, masked = 0;
     uint16_t rep_bit = 0;
     ULONGLONG rep_next = 0;
-    // pages: level 0 = the page's list, 1 = its sub-list (Boards: a group's models; Ramps: the models)
+    // pages: level 0 = the page's list, 1 = its sub-list (Boards: a group's models)
     int page = kMarker;
     int level[kPageCount] = {};
     int sel[kPageCount][2] = {};
     int board_group = 0;
-    int ramp_cat = 0;  // 2026-12-09 forge: the category the Ramps > Model list shows
     // output for legend()
     bool active = false, last_riding = false;
     bool lb_skate = false;  // 2026-12-10: skating when LB went down (hud_overlay latches the same)
@@ -192,16 +187,6 @@ Item* add(List& l, Kind k, int arg, int8_t check, const char* fmt, ...) {
     return &it;
 }
 
-const char* op_name(int op) {
-    switch (static_cast<ramps::Op>(op)) {
-        case ramps::Op::place: return "Place in front of me";
-        case ramps::Op::rotate: return "Rotate nearest";
-        case ramps::Op::remove: return "Remove nearest";
-        case ramps::Op::clear: return "Clear all";
-    }
-    return "?";
-}
-
 // 2026-12-10 (user): Debug collision rows: the body's view layer (white skater, azure GTA ped, yellow board)
 int coll_layer(int body) {
     return body == diagcoll::kBody ? cview::kSkater : body == diagcoll::kPed ? cview::kGtaPed : cview::kBoard;
@@ -229,11 +214,8 @@ void build(List& l, int page, int level, bool view_on) {
             std::snprintf(l.hint, sizeof(l.hint), "A open   B close");
             add(l, Kind::open_page, kBoards, -1, "Board: %s  >", board::model_display(board::model_selected()));
             add(l, Kind::open_page, kTeleport, -1, "Teleport  >");
-            add(l, Kind::open_page, kRamps, -1, "Ramps  >");
-            if (forge::enabled()) add(l, Kind::forge_open, 0, -1, "Park editor (free camera)");
-            add(l, Kind::free_cam, 0, -1, "Free camera (World Labels)");
             add(l, Kind::open_page, kSettings, -1, "Settings  >");
-            add(l, Kind::open_page, kRailsEd, -1, "Rails editor  >");
+            if (forge::enabled()) add(l, Kind::forge_open, 0, -1, "Park editor (free camera)");
             add(l, Kind::open_page, kDebug, -1, "Debug  >");
             break;
         case kRailsEd:  // the rows of the old VISE Menu page "Skate: rails editor" (world_rails.cpp editor_row)
@@ -278,32 +260,6 @@ void build(List& l, int page, int level, bool view_on) {
             for (int i = 0; i < teleports::count(); ++i)  // 2026-12-10 (user): built-ins, then saved (B deletes)
                 add(l, Kind::tp, i, -1, "%s%s", teleports::name(i), teleports::user(i) ? "  (saved)" : "");
             break;
-        case kRamps:
-            if (!ramps::enabled()) {
-                std::snprintf(l.title, sizeof(l.title), "Ramps");
-                // 2026-12-09 runtime-data: no ramp_models.bin (or an invalid one) -> the setup has to generate it
-                if (Item* it = add(l, Kind::none, 0, -1, "%s", ramps::models_missing() ? "Ramp models not generated: run Setup"
-                                                                                       : "Ramps are off (ini ramps=0)"))
-                    it->dim = true;
-            } else if (level == 0) {
-                std::snprintf(l.title, sizeof(l.title), "Ramps (%d placed)", ramps::placed_count());
-                std::snprintf(l.hint, sizeof(l.hint), "A do");
-                if (forge::enabled()) add(l, Kind::forge_open, 0, -1, "Edit park (free camera)  >");  // 2026-12-09 forge
-                add(l, Kind::ramp_models, 0, -1, "Model: %s  >", ramps::model_display(ramps::model_selected()));
-                for (ramps::Op op : {ramps::Op::place, ramps::Op::rotate, ramps::Op::remove})
-                    add(l, Kind::ramp_op, static_cast<int>(op), -1, "%s", op_name(static_cast<int>(op)));
-                add(l, Kind::ramp_op, static_cast<int>(ramps::Op::clear), -1, "Clear all (%d placed)", ramps::placed_count());
-            } else {
-                std::snprintf(l.title, sizeof(l.title), "Ramps > Model");
-                std::snprintf(l.hint, sizeof(l.hint), "A pick   B back");
-                // 2026-12-09 forge: one palette category at a time (37 models; at most 12 per category)
-                add(l, Kind::ramp_cat, 0, -1, "Category: %s  (A: next)", ramps::category_name(s.ramp_cat));
-                for (int i = 0; i < ramps::model_count(); ++i)
-                    if (ramps::model_category(i) == s.ramp_cat)
-                        if (Item* it = add(l, Kind::ramp_model, i, -1, "%s", ramps::model_display(i)))
-                            it->cur = i == ramps::model_selected();
-            }
-            break;
         case kSettings:  // 2026-12-11 menu-cleanup: Settings; level 1 = Card position (was under Debug)
         case kDebug: {
             if (page == kSettings && level == 0) {
@@ -322,7 +278,7 @@ void build(List& l, int page, int level, bool view_on) {
                 std::snprintf(l.title, sizeof(l.title), "Card position: %.34s", pt);
                 std::snprintf(l.hint, sizeof(l.hint), "A do (hold A on a move to repeat)  B back");
                 const bool sk = hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate;
-                add(l, Kind::pos_mode, 0, -1, "Edit: %s", sk ? "Skate card (board out)" : "Wheel slot (on foot)");
+                add(l, Kind::pos_mode, 0, -1, "Edit: %s", sk ? "Skate menu (board out)" : "Wheel slot (board away)");
                 add(l, Kind::pos_step, 0, -1, "Step: %s", hud_overlay::pos_coarse() ? "coarse (10 px)" : "fine (1 px)");
                 add(l, Kind::pos_move, 0, -1, "Move left");
                 add(l, Kind::pos_move, 1, -1, "Move right");
@@ -368,6 +324,8 @@ void build(List& l, int page, int level, bool view_on) {
             add(l, Kind::dbg_dirs, 0, cview::g_dirs.load() ? 1 : 0, "Show directions");  // 2026-12-10 (user): last
             // 2026-12-11 menu-cleanup: the collision-test switches of the old VISE Menu pages, then the two sub-lists
             add(l, Kind::dbg_wcache, 0, wcache::enabled() ? 1 : 0, "World cache: exact map collision");
+            add(l, Kind::free_cam, 0, -1, "Free camera (World Labels)");  // 2026-12-11 lb-menu: moved here from the first list
+            add(l, Kind::open_page, kRailsEd, -1, "Rails editor  >");      // 2026-12-11 lb-menu: a Debug sub-list now
             add(l, Kind::open_page, kDbgAB, -1, "A/B switches  >");
             add(l, Kind::open_page, kDbgTools, -1, "Logs and tools  >");
             break;
@@ -422,35 +380,10 @@ Host activate(const Item& it, bool view_on) {
             flash("Teleport: %s", teleports::name(it.arg));
             s_tp = it.arg;
             return Host::tp_go;
-        case Kind::ramp_models: {
-            s.level[kRamps] = 1;
-            const int cur = ramps::model_selected();  // 2026-12-09 forge: open on its category, its row
-            s.ramp_cat = std::max(ramps::model_category(cur), 0);
-            int r = 1;
-            for (int i = 0; i < ramps::model_count() && i != cur; ++i) r += ramps::model_category(i) == s.ramp_cat;
-            s.sel[kRamps][1] = r;
-            return Host::none;
-        }
-        case Kind::ramp_cat:  // 2026-12-09 forge
-            s.ramp_cat = (s.ramp_cat + 1) % std::max(ramps::category_count(), 1);
-            logf(VISE_LOG_INFO, "Ramps: category %d '%s'", s.ramp_cat, ramps::category_name(s.ramp_cat));
-            return Host::none;
         case Kind::forge_open:  // 2026-12-09 forge: the editor's tick opens it (it ignores the A / LB still held)
-            logf(VISE_LOG_INFO, "Ramps: Edit park");
-            forge::request_enter("pad card Ramps > Edit park");
+            logf(VISE_LOG_INFO, "skate menu: Park editor");
+            forge::request_enter("skate menu > Park editor");
             flash("Park editor");
-            return Host::none;
-        case Kind::ramp_op:
-            logf(VISE_LOG_INFO, "Ramps: %s", op_name(it.arg));
-            ramps::request(static_cast<ramps::Op>(it.arg));
-            flash("Ramps: %s", op_name(it.arg));
-            return Host::none;
-        case Kind::ramp_model:
-            logf(VISE_LOG_INFO, "Ramps: model %d '%s'", it.arg, ramps::model_id(it.arg));
-            ramps::select_model(it.arg);  // saved in ramps.json
-            flash("Ramp model: %s", ramps::model_display(it.arg));
-            s.level[kRamps] = 0;
-            s.sel[kRamps][0] = 0;
             return Host::none;
         case Kind::mark_review:
             logf(VISE_LOG_INFO, "Review: mark aimed object (rails\\review.json + solid: cache\\bounds\\marked.tsv)");
@@ -592,7 +525,7 @@ Host activate(const Item& it, bool view_on) {
         case Kind::pos_mode:
             hud_overlay::pos_set_edit_mode(hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate ? hud_overlay::kModeWheel
                                                                                                    : hud_overlay::kModeSkate);
-            flash("Editing the %s", hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate ? "skate card" : "wheel slot");
+            flash("Editing the %s", hud_overlay::pos_edit_mode() == hud_overlay::kModeSkate ? "skate menu" : "wheel slot");
             return Host::none;
         case Kind::pos_step:
             hud_overlay::pos_set_coarse(!hud_overlay::pos_coarse());
@@ -639,8 +572,8 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     s.gate_on_foot = gate != "lb_riding";
     s.vise_pages = ini_num(ini, L"pad_menu_vise_pages", 1) != 0;
     s.start_left = ini_str(ini, L"pad_menu_start_dpad", L"left") != "right";
-    logf(VISE_LOG_INFO, "settings: pad_menu_start_dpad=%s: LB + d-pad %s = start / stop skating; LB + Back or LB + "
-                        "d-pad %s = skate menu (the card, or the game's list menu without the overlay)",
+    logf(VISE_LOG_INFO, "settings: pad_menu_start_dpad=%s: LB + d-pad %s = start / stop skating; LB + d-pad %s = "
+                        "skate menu (the card, or the game's list menu without the overlay)",
          s.start_left ? "left" : "right", s.start_left ? "left" : "right", s.start_left ? "right" : "left");
     logf(VISE_LOG_INFO, "settings: pad_menu=%d pad_menu_gate=%s (%s) pad_menu_vise_pages=%d; skate menu: %d lists; "
                         "needs legend=overlay (borderless / windowed)",
@@ -795,21 +728,6 @@ TickOut tick(const TickIn& in) {
     return out;
 }
 
-// 2026-12-09 preview: the thumbnail key for the card's slot (hud_overlay draws "board:<id>" / "ramp:<id>"): Boards = the
-// highlighted model (group rows and the other rows: the current board); Ramps = the highlighted model of its model list
-// (the other rows: the selected model); other pages: none (the skateboard icon).
-static void preview_key(int page, const List& l, int sel, char* out, size_t n) {
-    out[0] = 0;
-    const Item* it = sel >= 0 && sel < l.n ? &l.items[sel] : nullptr;
-    if (page == kBoards) {
-        const int m = it && it->kind == Kind::board_model ? it->arg : board::model_selected();
-        if (m >= 0 && m < board::model_count()) std::snprintf(out, n, "board:%s", board::model_id(m));
-    } else if (page == kRamps && ramps::enabled()) {
-        const int m = it && it->kind == Kind::ramp_model ? it->arg : ramps::model_selected();
-        if (m >= 0 && m < ramps::model_count()) std::snprintf(out, n, "ramp:%s", ramps::model_id(m));
-    }
-}
-
 void legend(hud_overlay::LegendIn& li) {
     State& s = S();
     hud_overlay::LegendIn::Card& c = li.card;
@@ -820,7 +738,6 @@ void legend(hud_overlay::LegendIn& li) {
     if (!c.list) return;
     const List& l = s.list;
     const int sel = l.n > 0 ? std::clamp(cur_sel(), 0, l.n - 1) : -1;
-    preview_key(s.page, l, sel, c.preview, sizeof(c.preview));  // 2026-12-09 preview
     c.pos_page = s.page == kSettings && s.level[kSettings] == 1;  // 2026-12-09 cardstyle2
     if (c.pos_page && sel >= 0) std::snprintf(c.pos_sel, sizeof(c.pos_sel), "%s", l.items[sel].text);
     const int vis = std::min<int>({kVisible, l.n, static_cast<int>(std::size(c.rows))});

@@ -6,7 +6,7 @@
 -- "Park editor" (2026-12-11): an object label can name a park editor section (field `park`); vise-skate's
 -- ramp-models generator (Setup step gen-ramps) adds those models to the park editor palette.
 --
--- Open: F8 or RB + D-pad up (toggles the free camera); vise-skate's skate menu (LB + Back) > "Free camera
+-- Open: F8 or RB + D-pad up (toggles the free camera); vise-skate's skate menu (LB + D-pad right) > Debug > "Free camera
 -- (World Labels)".
 -- Flight (pad, read raw through vise.input): left stick move (camera yaw frame), right stick look,
 -- LT down / RT up, hold L3 fast. A: label / relabel the aimed thing. Hold B: leave the free camera.

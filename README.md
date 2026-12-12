@@ -40,40 +40,39 @@ First ride:
 
 ## 2. Menus
 
-Button names are the ones on an Xbox controller. **Back** is the View button; **L3 / R3** means pressing a stick in.
+Button names are the ones on an Xbox controller. **L3 / R3** means pressing a stick in.
 
-### The skate card (hold LB)
+### The key list (hold LB)
 
-Hold **LB** and a card appears at the bottom of the screen. Let go and it hides. It has one page of quick actions. On
-foot it is only a small tile until you take the board out.
+With the board out, hold **LB** and the buttons you can use are listed as plain text at the bottom right of the screen (no card). Let go and
+it hides. It is the same list on foot and riding: a line is white when it works right now, grey when it doesn't (for
+example **Speed** is grey on foot). Without the board out, LB shows the game's usual weapon wheel with a small skate slot, as before.
 
 | While holding LB | Does |
 |---|---|
-| **D-pad left** | Start or stop skating |
-| **D-pad down** | Drop a marker where you ride |
-| **D-pad up** (tap) | Go back to the marker |
-| **A** / **X** | Speed boost / jump boost |
-| **B** | Gun mode on / off |
+| **A** / **X** | Speed / jump boost |
+| **B** | Aim gun: gun mode on / off |
 | **L3** / **R3** | Camera high / low; stance regular / goofy |
-| **Back**, or **D-pad right** | Open the skate menu (below) |
+| **D-pad up** (tap) | Go to the marker |
+| **D-pad down** | Drop a marker where you ride |
+| **D-pad left** | Start or stop skating |
+| **D-pad right** | Open the skate menu (below) |
 
-### The skate menu (LB + Back)
+### The skate menu (LB + D-pad right)
 
-**LB** + **Back** opens the skate menu. It stays open after you let go of LB, on foot or riding. **D-pad up / down**
-moves, **A** chooses, **B** goes back (on the first list: closes it), **LB** + **Back** again closes it. While it is
+**LB** + **D-pad right** opens the skate menu. It stays open after you let go of LB, on foot or riding. **D-pad up / down**
+moves, **A** chooses, **B** goes back (on the first list: closes it), **LB** + **D-pad right** again closes it. While it is
 open, the D-pad and face buttons go to the menu, not to the skater.
 
 | List | What you do there |
 |---|---|
 | **Board** | Pick another board. It is remembered |
 | **Teleport** | Jump to a spot ("Skate park" first); **X** saves where you stand, **Y** deletes a saved spot |
-| **Ramps** | Place ramps (experimental, see below) |
-| **Park editor (free camera)** | Build a park (experimental) |
-| **Free camera (World Labels)** | Label things in the world (needs the `world_labels.luau` script) |
-| **Settings** | Fall mode (normal, forgiving, off), Skate 3 sounds, world collision, hit reactions, hide hat / props, card position |
-| **Rails editor**, **Debug** | Test tools you don't need for riding |
+| **Settings** | Fall mode (normal, forgiving, off), Skate 3 sounds, world collision, hit reactions, hide hat / props, menu position |
+| **Park editor (free camera)** | Build a park, ramps included (experimental) |
+| **Debug** | Test tools you don't need for riding; also Free camera (World Labels, needs the `world_labels.luau` script) and the Rails editor |
 
-In exclusive fullscreen the card can't draw; **LB** + **Back** then opens the game's own small list menu instead
+In exclusive fullscreen the menu can't draw; **LB** + **D-pad right** then opens the game's own small list menu instead
 (Board, Teleport: skate park, Ramps, Mark aimed object, Start skating).
 
 ### VISE Menu
@@ -89,7 +88,7 @@ Riding uses Skate 3's own controller layout.
 | Press | Does |
 |---|---|
 | **LB** + **D-pad left** | Start / stop skating |
-| **LB** + **Back** | Open / close the skate menu |
+| **LB** + **D-pad right** | Open / close the skate menu |
 | **Y** | Step on / off the board |
 | **A** / **X** | Push (right foot / left foot) |
 | **Left stick** | Steer. All the way to the side: powerslide |
@@ -111,14 +110,14 @@ Every button, the park editor and the settings worth changing: **[CONTROLS.md](C
 
 | What you see | What to do |
 |---|---|
-| The skate card never shows | The game is in exclusive fullscreen. Switch to borderless or windowed (Alt+Enter on larp) |
+| The key list or the skate menu never shows | The game is in exclusive fullscreen. Switch to borderless or windowed (Alt+Enter on larp) |
 | **LB** + **D-pad left** does nothing | Get out of the car, let the cutscene finish, and try when you can walk freely |
-| Clothes, hair or hats stay in the standing pose while the body skates | Not fixed yet. Skate menu (**LB** + **Back**) > Settings > "Hide hat / props" may help with hats |
+| Clothes, hair or hats stay in the standing pose while the body skates | Not fixed yet. Skate menu (**LB** + **D-pad right**) > Settings > "Hide hat / props" may help with hats |
 | After you stop skating you are frozen, or walk through things | Start skating and stop again (**LB** + **D-pad left** twice) |
 | You fall through the ground | Rare. You are put back on the last safe spot by yourself |
 | The phone won't open | It is blocked while **LB** is held, while the card is up, and for 2 seconds after you stop skating. Let go of LB and of **D-pad up**, wait, try again |
 | Pushing or braking doesn't work | You are holding **LB** (with it, face buttons are boosts and gun mode), or the skate menu is open. Let go of LB / close the menu |
-| Can't find Boards / Teleport / Ramps | They are in the skate menu: **LB** + **Back** |
+| Can't find Boards / Teleport | They are in the skate menu: **LB** + **D-pad right** |
 | Some boards in the Jokes and Weapons groups don't appear | Pick one from the Boards group |
 | Some rails and ledges can't be grinded | No fix yet |
 | On the drawbridge the board may dip near the middle gap | No fix yet |

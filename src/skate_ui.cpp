@@ -514,7 +514,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
                 ++i;
             }
     }
-    logf("menu", VISE_LOG_INFO, "settings: marker_hint=%d, skate_menu=%d (Back + LB), park_pos=(%.1f, %.1f, %.2f) "
+    logf("menu", VISE_LOG_INFO, "settings: marker_hint=%d, skate_menu=%d (LB + d-pad right), park_pos=(%.1f, %.1f, %.2f) "
                                 "park_heading=%.1f deg, park_wait_ms=%d",
          s.hint_on ? 1 : 0, s.menu_on ? 1 : 0, s.park[0], s.park[1], s.park[2], s.park_heading_deg, s.park_wait_ms);
 }
@@ -609,7 +609,7 @@ Pick menu_tick(const SvPad& pad, bool can_open, bool skating) {
     State& s = S();
     const uint16_t b = pad.buttons, pb = s.prev_buttons;
     s.prev_buttons = b;
-    // 2026-12-11 menu-cleanup: plugin_entry.cpp detects the skate menu chord (LB + Back, LB + d-pad) and asks here
+    // 2026-12-11 menu-cleanup: plugin_entry.cpp detects the skate menu chord (LB + d-pad) and asks here
     // only when the card can't be the menu (no overlay / pad_menu=0): this list is the fallback.
     const bool chord_edge = s.open_req;
     s.open_req = false;
@@ -622,12 +622,12 @@ Pick menu_tick(const SvPad& pad, bool can_open, bool skating) {
         if (!chord_edge) return Pick::none;
         if (!s.menu_on || s.menu_dead) {
             if (!s.refused_logged)
-                logf("menu", VISE_LOG_INFO, "Back + LB: skate menu %s", s.menu_dead ? "is off for this session" : "off (ini skate_menu=0)");
+                logf("menu", VISE_LOG_INFO, "LB + d-pad right: skate menu %s", s.menu_dead ? "is off for this session" : "off (ini skate_menu=0)");
             s.refused_logged = true;
             return Pick::none;
         }
         if (!can_open) {
-            logf("menu", VISE_LOG_INFO, "Back + LB: not now (player not on foot / blocked)");
+            logf("menu", VISE_LOG_INFO, "LB + d-pad right: not now (player not on foot / blocked)");
             return Pick::none;
         }
         hint_clear("menu opens");

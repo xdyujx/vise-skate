@@ -6,7 +6,7 @@ after a change. A reinstall keeps your edits: to get a newer version's keys and 
 `install.ps1 -All`, which backs up the old one and lists the changed keys) and install again. The keys most players change are listed in
 [CONTROLS.md](../CONTROLS.md#settings-vise-skateini).
 
-In game: hold LB for the skate card, LB + Back for the skate menu (VISE Menu > Skate is a small fallback).
+In game: hold LB for the key list, LB + D-pad right for the skate menu (VISE Menu > Skate is a small fallback).
 
 ## Collision switches
 
