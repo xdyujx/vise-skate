@@ -343,7 +343,7 @@ worth changing:
 | `pad_menu_start_dpad` | `left` | `right` swaps the start/stop and next-page D-pad directions |
 | `audio`, `audio_volume` | `1`, `1.0` | Skate 3 sounds on / off, volume |
 | `react_peds`, `react_cars`, `react_rumble` | `1` | Hit reactions for people, cars, controller rumble |
-| `boost_speed_mps`, `boost_jump_mps` | `6`, `5` | Strength of the speed and jump boosts |
+| `boost_speed_mps`, `boost_jump_mps` | `6`, `25` | Strength of the speed and jump boosts |
 | `boost_speed_cooldown_ms`, `boost_jump_cooldown_ms` | `0` | Wait between boosts |
 | `gun_damage`, `gun_interval_ms`, `gun_reload_ms` | `40`, `160`, `1500` | Gun mode damage, time between shots, reload time |
 | `gun_drop_board` | `1` | Aiming while standing drops the board |

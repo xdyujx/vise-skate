@@ -58,7 +58,7 @@ struct State {
     SpeedMethod speed_method = SpeedMethod::auto_;
     JumpMethod jump_method = JumpMethod::auto_;
     int speed_ms = 1500, speed_cd_ms = 3000, push_taps = 3, base_difficulty = 0;
-    float speed_mps = 6.0f, jump_mps = 5.0f;
+    float speed_mps = 6.0f, jump_mps = 25.0f;
     int jump_cd_ms = 1500, flick_crouch_ms = 160, flick_pop_ms = 70, readback_ms = 2000;
     // runtime exports (resolved per module)
     HMODULE mod = nullptr;
@@ -338,7 +338,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     s.speed_mps = std::clamp(static_cast<float>(ini_num(ini, L"boost_speed_mps", 6)), 0.5f, 30.0f);
     s.base_difficulty = std::clamp(static_cast<int>(ini_num(ini, L"boost_base_difficulty", 0)), 0, 2);
     s.push_taps = std::clamp(static_cast<int>(ini_num(ini, L"boost_push_taps", 3)), 1, 10);
-    s.jump_mps = std::clamp(static_cast<float>(ini_num(ini, L"boost_jump_mps", 5)), 0.5f, 20.0f);
+    s.jump_mps = std::clamp(static_cast<float>(ini_num(ini, L"boost_jump_mps", 25)), 0.5f, 40.0f);
     s.jump_cd_ms = std::clamp(static_cast<int>(ini_num(ini, L"boost_jump_cooldown_ms", 0)), 0, 60000);
     s.flick_crouch_ms = std::clamp(static_cast<int>(ini_num(ini, L"boost_flick_crouch_ms", 160)), 30, 1000);
     s.flick_pop_ms = std::clamp(static_cast<int>(ini_num(ini, L"boost_flick_pop_ms", 70)), 20, 500);
