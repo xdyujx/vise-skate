@@ -58,6 +58,8 @@ const MAX_RAILS: usize = u16::MAX as usize;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RailCensus {
+    /// Candidate edges probed by this build: all of them from scratch, only
+    /// those near a change when reusing (`find_metres_reusing`).
     pub candidates: usize,
     pub lips: usize,
     pub runs: usize,
@@ -66,28 +68,31 @@ pub struct RailCensus {
     pub duplicates: usize,
 }
 
-/// The lips each candidate edge gave last build (`reuse`), by edge identity:
-/// its key and the face that defines it (the first upward face naming it).
+/// The lips of each candidate edge that gave some last build (`reuse`), with
+/// the edge's ends (map units), in key order: the order a full build finds
+/// them in.
 #[derive(Default)]
 pub struct RailCache {
-    edges: HashMap<u64, (u32, u32)>,
-    lips: Vec<(Vec3, Vec3)>,
+    edges: std::collections::BTreeMap<([i32; 3], [i32; 3]), (Vec3, Vec3, Vec<(Vec3, Vec3)>)>,
 }
 
 /// The probes reach this far (metres) from an edge: past it, nothing a lip
 /// test reads (`reuse::Dirty` pad).
-const REUSE_PAD: f32 = 0.5;
+pub const REUSE_PAD: f32 = 0.5;
 
 /// Rails over GTA-space triangles in metres (Z up), as polylines in metres.
 pub fn find_metres(tris: &[[Vec3; 3]]) -> (Vec<Vec<Vec3>>, RailCensus) {
-    find_metres_reusing(tris, &crate::reuse::Dirty::everything(), &mut RailCache::default())
+    find_metres_reusing(tris, &crate::reuse::Dirty::everything(), &crate::grid::XyGrid::default(), &mut RailCache::default())
 }
 
-/// As `find_metres`, keeping the lips of edges `dirty` leaves untouched from
-/// `cache`, which then holds this build's.
-pub fn find_metres_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, cache: &mut RailCache) -> (Vec<Vec<Vec3>>, RailCensus) {
-    let inches: Vec<[Vec3; 3]> = tris.iter().map(|t| t.map(|v| v / INCH)).collect();
-    let (rails, census) = find_reusing(&inches, dirty, INCH, cache);
+/// As `find_metres`, probing only the edges of faces within `REUSE_PAD` of
+/// what `dirty` marks (on the triangles they read, found with `grid`: `tris`
+/// in XY cells); the others keep their lips from `cache`, which then holds
+/// this build's.
+pub fn find_metres_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, grid: &crate::grid::XyGrid, cache: &mut RailCache) -> (Vec<Vec<Vec3>>, RailCensus) {
+    let (seed, near) = dirty.reach(tris, grid, REUSE_PAD);
+    let inches: Vec<[Vec3; 3]> = near.iter().map(|&i| tris[i].map(|v| v / INCH)).collect();
+    let (rails, census) = find_reusing(&inches, |t| seed[near[t]], dirty, INCH, cache);
     (
         rails
             .into_iter()
@@ -99,11 +104,18 @@ pub fn find_metres_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, cach
 
 /// Rails over `tris` (map units, z up), each a polyline of two or more points.
 pub fn find(tris: &[[Vec3; 3]]) -> (Vec<Vec<Vec3>>, RailCensus) {
-    find_reusing(tris, &crate::reuse::Dirty::everything(), 1.0, &mut RailCache::default())
+    find_reusing(tris, |_| true, &crate::reuse::Dirty::everything(), 1.0, &mut RailCache::default())
 }
 
-/// As `find`; `metres` converts map units to `dirty`'s metres.
-fn find_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, metres: f32, cache: &mut RailCache) -> (Vec<Vec<Vec3>>, RailCensus) {
+/// As `find`, probing only edges named by a face that is `fresh` (the rest
+/// keep their lips in `cache`); `metres` converts map units to `dirty`'s
+/// metres.
+fn find_reusing(tris: &[[Vec3; 3]], fresh: impl Fn(usize) -> bool, dirty: &crate::reuse::Dirty, metres: f32, cache: &mut RailCache) -> (Vec<Vec<Vec3>>, RailCensus) {
+    if dirty.compared() {
+        cache.edges.retain(|_, (a, b, _)| !dirty.touches(a.min(*b) * metres, a.max(*b) * metres, REUSE_PAD));
+    } else {
+        cache.edges.clear();
+    }
     let grid = Grid::build(tris);
     let mut probe = Probe {
         tris,
@@ -119,28 +131,31 @@ fn find_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, metres: f32, ca
         let (ka, kb) = (key(a), key(b));
         if ka < kb { (ka, kb) } else { (kb, ka) }
     };
-    // Every edge of a walkable face (the first face to name it), in key
-    // order so the rails come out the same on every run.
+    // Every edge of a walkable face, defined by its walkable face with the
+    // lowest key (the same face in any triangle order), and whether a fresh
+    // face names it.
     let mut slot: HashMap<([i32; 3], [i32; 3]), u32> = HashMap::default();
-    let mut edges: Vec<(([i32; 3], [i32; 3]), (Vec3, Vec3, Vec3, Vec3))> = Vec::new();
-    for tri in tris {
+    let mut edges: Vec<(([i32; 3], [i32; 3]), (Vec3, Vec3, Vec3, Vec3), u64, bool)> = Vec::new();
+    for (t, tri) in tris.iter().enumerate() {
         let normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
         if normal.z <= UPWARD_Z {
             continue;
         }
         let centroid = (tri[0] + tri[1] + tri[2]) / 3.;
+        let rank = crate::reuse::tri_key(tri);
         for i in 0..3 {
             let (a, b) = (tri[i], tri[(i + 1) % 3]);
             let k = edge_key(a, b);
-            slot.entry(k).or_insert_with(|| {
-                edges.push((k, (a, b, normal, centroid)));
+            let e = *slot.entry(k).or_insert_with(|| {
+                edges.push((k, (a, b, normal, centroid), rank, false));
                 edges.len() as u32 - 1
             });
+            let edge = &mut edges[e as usize];
+            if rank < edge.2 {
+                (edge.1, edge.2) = ((a, b, normal, centroid), rank);
+            }
+            edge.3 |= fresh(t);
         }
-    }
-    edges.sort_unstable_by_key(|e| e.0);
-    for (i, (k, _)) in edges.iter().enumerate() {
-        slot.insert(*k, i as u32);
     }
     // SkateV: every face across each candidate edge and its far vertex, for
     // the convexity gate and the lip probes below (per edge, a list threaded
@@ -160,25 +175,15 @@ fn find_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, metres: f32, ca
             .map(|f| (fars[f as usize].0, fars[f as usize].1))
     };
     let mut faces = Vec::new();
-    let candidates = edges.len();
+    let mut candidates = 0;
 
-    let mut lips = Vec::new();
-    let mut next = RailCache::default();
-    next.edges.reserve(edges.len());
-    for (e, &(k, (a, b, normal, centroid))) in edges.iter().enumerate() {
-        let id = k.0.iter().chain(&k.1).map(|&x| x as u32)
-            .chain([a, b, normal, centroid].iter().flat_map(|v| v.to_array()).map(f32::to_bits))
-            .fold(0u64, |h, x| crate::reuse::mix(h ^ x as u64));
-        let start = lips.len();
-        let reused = (!dirty.touches(a.min(b) * metres, a.max(b) * metres, REUSE_PAD))
-            .then(|| cache.edges.get(&id))
-            .flatten()
-            .map(|&(s, n)| lips.extend_from_slice(&cache.lips[s as usize..(s + n) as usize]))
-            .is_some();
+    for (e, &(k, (a, b, normal, centroid), _, fresh)) in edges.iter().enumerate() {
+        if !fresh {
+            continue;
+        }
+        candidates += 1;
+        let mut lips = Vec::new();
         'probe: {
-            if reused {
-                break 'probe;
-            }
             let along = b - a;
             let len = along.length();
             if len < 1. || along.z.abs() > MAX_SLOPE * len {
@@ -225,10 +230,13 @@ fn find_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, metres: f32, ca
                 lips.extend(probe.unburied(a, b));
             }
         }
-        next.edges.insert(id, (next.lips.len() as u32, (lips.len() - start) as u32));
-        next.lips.extend_from_slice(&lips[start..]);
+        if lips.is_empty() {
+            cache.edges.remove(&k);
+        } else {
+            cache.edges.insert(k, (a, b, lips));
+        }
     }
-    *cache = next;
+    let lips: Vec<(Vec3, Vec3)> = cache.edges.values().flat_map(|(_, _, l)| l.iter().copied()).collect();
     let lip_count = lips.len();
 
     let runs = merge_collinear(lips);

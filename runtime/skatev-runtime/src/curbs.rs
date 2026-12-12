@@ -186,101 +186,107 @@ pub struct Bevels {
     pub census: BevelCensus,
 }
 
-/// What each top edge gave last build (`reuse`): its bevel triangles and
-/// covers, and how it counted (bevel pieces, slopes, curbs).
+/// What each bevelling top edge gave last build (`reuse`), in key order (a
+/// full build's order): its ends, its source top's key, its bevel triangles
+/// and covers, and how it counted (bevel pieces, slopes, curbs).
 #[derive(Default)]
 pub struct CurbCache {
-    edges: HashMap<u64, Gave>,
-    triangles: Vec<[Vec3; 3]>,
-    covers: Vec<Cover>,
+    edges: std::collections::BTreeMap<([i32; 3], [i32; 3]), Gave>,
 }
 
-#[derive(Clone, Copy)]
 struct Gave {
-    triangles: (u32, u32),
-    covers: (u32, u32),
+    ends: (Vec3, Vec3),
+    /// The source top's key, and its index in this build's triangles.
+    source: (u64, usize),
+    triangles: Vec<[Vec3; 3]>,
+    covers: Vec<Cover>,
     counts: [u32; 3],
 }
 
 /// The ground probes reach this far (metres) from an edge (`reuse::Dirty`).
-const REUSE_PAD: f32 = 0.5;
+pub const REUSE_PAD: f32 = 0.5;
 
 /// Bevels (GTA space, metres, Z up, counterclockwise from above), their
-/// source tops, and the triangles they bury. `grid`: `tris` in `CELL` cells.
-pub fn bevels_with_sources(tris: &[[Vec3; 3]], grid: &XyGrid) -> Bevels {
-    bevels_reusing(tris, grid, &crate::reuse::Dirty::everything(), &mut CurbCache::default())
+/// source tops, and the triangles they bury.
+pub fn bevels_with_sources(tris: &[[Vec3; 3]]) -> Bevels {
+    bevels_reusing(tris, &crate::reuse::Dirty::everything(), &XyGrid::default(), |_| unreachable!("nothing reused"), &mut CurbCache::default())
 }
 
-/// As `bevels_with_sources`, keeping what edges `dirty` leaves untouched gave
-/// last build (`cache`, which then holds this build's).
-pub fn bevels_reusing(tris: &[[Vec3; 3]], grid: &XyGrid, dirty: &crate::reuse::Dirty, cache: &mut CurbCache) -> Bevels {
+/// As `bevels_with_sources`, redoing only the edges of tops within
+/// `REUSE_PAD` of what `dirty` marks (on the triangles they read, found with
+/// `grid`: `tris` in `CELL` cells); the others keep what they gave last build
+/// (`cache`, which then holds this build's). `index(key)`: the index in
+/// `tris` of the triangle with `reuse::tri_key` `key` (its first copy).
+pub fn bevels_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, grid: &XyGrid, index: impl Fn(u64) -> usize, cache: &mut CurbCache) -> Bevels {
     // Diagnostic A/B switch (harness and in-game): SKATEV_CURB_BEVELS=0.
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *OFF.get_or_init(|| std::env::var("SKATEV_CURB_BEVELS").is_ok_and(|v| v == "0")) {
         return Bevels { triangles: Vec::new(), sources: Vec::new(), buried: Vec::new(), census: BevelCensus::default() };
     }
-    let floors = Floors::new(tris);
+    if dirty.compared() {
+        cache.edges.retain(|_, g| {
+            let kept = !dirty.touches(g.ends.0.min(g.ends.1), g.ends.0.max(g.ends.1), REUSE_PAD);
+            if kept {
+                g.source.1 = index(g.source.0);
+            }
+            kept
+        });
+    } else {
+        cache.edges.clear();
+    }
+    let (seed, near) = dirty.reach(tris, grid, REUSE_PAD);
+    let sub: Vec<[Vec3; 3]> = near.iter().map(|&i| tris[i]).collect();
+    let sub_grid = XyGrid::triangles(CELL, &sub);
+    let floors = Floors::new(&sub);
     let key = |v: Vec3| v.to_array().map(|x| (x * 200.0).round() as i32);
-    // Edges of flat tops, once (an edge shared by two tops is interior).
-    let mut edges: HashMap<([i32; 3], [i32; 3]), (Vec3, Vec3, Vec3, u32, usize)> = HashMap::default();
-    for (source, t) in tris.iter().enumerate() {
+    // Edges of flat tops, once (an edge shared by two tops is interior), each
+    // from its top with the lowest key (the same top in any triangle order),
+    // and whether a top on it is near a change.
+    let mut edges: HashMap<([i32; 3], [i32; 3]), (Vec3, Vec3, Vec3, u32, usize, u64, bool)> = HashMap::default();
+    for (source, t) in sub.iter().enumerate() {
         let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
         if n.z < TOP_NORMAL_Z {
             continue;
         }
         let centroid = (t[0] + t[1] + t[2]) / 3.0;
+        let rank = crate::reuse::tri_key(t);
         for i in 0..3 {
             let (a, b) = (t[i], t[(i + 1) % 3]);
             let (ka, kb) = (key(a), key(b));
             let k = if ka < kb { (ka, kb) } else { (kb, ka) };
-            edges.entry(k).or_insert((a, b, centroid, 0, source)).3 += 1;
+            let e = edges.entry(k).or_insert((a, b, centroid, 0, source, rank, false));
+            if rank < e.5 {
+                (e.0, e.1, e.2, e.4, e.5) = (a, b, centroid, source, rank);
+            }
+            e.3 += 1;
+            e.6 |= seed[near[source]];
         }
     }
-    let mut census = BevelCensus::default();
-    let mut out = Vec::new();
-    let mut sources = Vec::new();
-    let mut covers: Vec<Cover> = Vec::new();
-    // In key order, so the bevels come out the same on every run.
-    let mut edges: Vec<_> = edges.into_iter().collect();
-    edges.sort_unstable_by_key(|(k, _)| *k);
-    let mut next = CurbCache::default();
-    for (k, (a, b, centroid, uses, source)) in edges {
-        if uses != 1 {
+    for (k, (a, b, centroid, uses, source, rank, fresh)) in edges {
+        if !fresh {
             continue;
         }
+        cache.edges.remove(&k);
         let along = b - a;
         let len = along.truncate().length();
-        if len < 0.05 || (b.z - a.z).abs() > 0.3 * len {
+        if uses != 1 || len < 0.05 || (b.z - a.z).abs() > 0.3 * len {
             continue;
         }
-        census.edges += 1;
-        let id = k.0.iter().chain(&k.1).map(|&x| x as u64)
-            .chain([a, b, centroid].iter().flat_map(|v| v.to_array()).map(|x| x.to_bits() as u64))
-            .chain([crate::reuse::tri_key(&tris[source])])
-            .fold(0u64, |h, x| crate::reuse::mix(h ^ x));
-        let (t0, c0) = (out.len(), covers.len());
-        let before = [census.bevels, census.slopes, census.curbs];
-        let old = (!dirty.touches(a.min(b), a.max(b), REUSE_PAD)).then(|| cache.edges.get(&id).copied()).flatten();
-        if let Some(g) = old {
-            let (ts, tn) = g.triangles;
-            out.extend_from_slice(&cache.triangles[ts as usize..(ts + tn) as usize]);
-            sources.extend(std::iter::repeat_n(source, tn as usize));
-            covers.extend_from_slice(&cache.covers[g.covers.0 as usize..(g.covers.0 + g.covers.1) as usize]);
-            census.bevels += g.counts[0] as usize;
-            census.slopes += g.counts[1] as usize;
-            census.curbs += g.counts[2] as usize;
-        } else {
-            bevel_edge(tris, grid, &floors, a, b, centroid, source, &mut out, &mut sources, &mut covers, &mut census);
-        }
-        next.edges.insert(id, Gave {
-            triangles: (next.triangles.len() as u32, (out.len() - t0) as u32),
-            covers: (next.covers.len() as u32, (covers.len() - c0) as u32),
-            counts: [census.bevels - before[0], census.slopes - before[1], census.curbs - before[2]].map(|n| n as u32),
-        });
-        next.triangles.extend_from_slice(&out[t0..]);
-        next.covers.extend_from_slice(&covers[c0..]);
+        let (mut triangles, mut covers, mut census) = (Vec::new(), Vec::new(), BevelCensus::default());
+        bevel_edge(&sub, &sub_grid, &floors, a, b, centroid, source, &mut triangles, &mut Vec::new(), &mut covers, &mut census);
+        let counts = [census.bevels, census.slopes, census.curbs].map(|n| n as u32);
+        cache.edges.insert(k, Gave { ends: (a, b), source: (rank, near[source]), triangles, covers, counts });
     }
-    *cache = next;
+    let mut census = BevelCensus { edges: cache.edges.len(), ..Default::default() };
+    let (mut out, mut sources, mut covers) = (Vec::new(), Vec::new(), Vec::new());
+    for g in cache.edges.values() {
+        out.extend_from_slice(&g.triangles);
+        sources.extend(std::iter::repeat_n(g.source.1, g.triangles.len()));
+        covers.extend_from_slice(&g.covers);
+        census.bevels += g.counts[0] as usize;
+        census.slopes += g.counts[1] as usize;
+        census.curbs += g.counts[2] as usize;
+    }
     finish(tris, out, sources, covers, census)
 }
 
@@ -445,7 +451,7 @@ mod tests {
     use super::*;
 
     fn bevels(tris: &[[Vec3; 3]]) -> Bevels {
-        bevels_with_sources(tris, &XyGrid::triangles(CELL, tris))
+        bevels_with_sources(tris)
     }
 
     fn quad(z: f32, x0: f32, x1: f32) -> [[Vec3; 3]; 2] {

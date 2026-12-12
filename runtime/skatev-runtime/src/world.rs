@@ -345,20 +345,23 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
     mark("input");
     let (dirty, keys) = cache.diff(&gta);
     mark("diff");
-    let (found, census) = rails::find_metres_reusing(&gta, &dirty, &mut cache.rails);
-    mark("rails");
+    // Every stage redoes only what lies near a change (`reuse::Dirty::reach`), found with this grid.
     let grid = crate::grid::XyGrid::triangles(curbs::CELL, &gta);
     mark("grid");
-    let curbs::Bevels { triangles: bevel_tris, sources, buried, census: bevels } = curbs::bevels_reusing(&gta, &grid, &dirty, &mut cache.curbs);
+    let (found, census) = rails::find_metres_reusing(&gta, &dirty, &grid, &mut cache.rails);
+    mark("rails");
+    let boxes = &cache.boxes;
+    let index = |k| boxes[&k].2;
+    let curbs::Bevels { triangles: bevel_tris, sources, buried, census: bevels } = curbs::bevels_reusing(&gta, &dirty, &grid, index, &mut cache.curbs);
     mark("curbs");
-    // The ply filters' answers, and the keys of what they dropped for the next build.
-    let set = |found: &[usize]| found.iter().map(|&i| keys[i]).collect::<rustc_hash::FxHashSet<u64>>();
-    let interior = crate::plies::interior_reusing(&gta, &grid, |i, pad| dirty.kept(&gta[i], keys[i], pad, &cache.interior));
-    cache.interior = set(&interior);
-    let caps = crate::plies::abutting_caps_reusing(&gta, |i, pad| dirty.kept(&gta[i], keys[i], pad, &cache.caps));
-    cache.caps = set(&caps);
-    let solids = crate::plies::buried_faces_reusing(&gta, |i, pad| dirty.kept(&gta[i], keys[i], pad, &cache.buried));
-    cache.buried = set(&solids);
+    // The ply filters, each with the reach its `kept` pads name (0.1, 2.5, SOLID_SPAN + 1 m).
+    type Filter<'a> = &'a dyn Fn(&[[Vec3; 3]], &dyn Fn(usize, f32) -> bool) -> Vec<usize>;
+    let near = |pad, prev: &mut _, filter: Filter| crate::reuse::filter_near(&gta, &keys, &dirty, &grid, pad, prev, filter);
+    let interior = near(0.1, &mut cache.interior, &|sub, fresh| {
+        crate::plies::interior_reusing(sub, &crate::grid::XyGrid::triangles(curbs::CELL, sub), |i, pad| (!fresh(i, pad)).then_some(false))
+    });
+    let caps = near(2.5, &mut cache.caps, &|sub, fresh| crate::plies::abutting_caps_reusing(sub, |i, pad| (!fresh(i, pad)).then_some(false)));
+    let solids = near(13.0, &mut cache.buried, &|sub, fresh| crate::plies::buried_faces_reusing(sub, |i, pad| (!fresh(i, pad)).then_some(false)));
     mark("plies");
     // Rails were found on the full GTA set; buried risers then leave the
     // collision (their bevels cover them).
@@ -659,9 +662,75 @@ mod tests {
         }
     }
 
+    /// A reusing build gives what a build from scratch gives.
+    fn assert_same(a: &Area, full: &Area, what: &str) {
+        assert_eq!(a.triangles, full.triangles, "{what}: triangles");
+        assert_eq!(a.tags, full.tags, "{what}: tags");
+        assert_eq!(a.rails, full.rails, "{what}: rails");
+        let census = |b: &curbs::BevelCensus| [b.edges, b.bevels, b.buried, b.slopes, b.curbs];
+        assert_eq!(census(&a.bevels), census(&full.bevels), "{what}: bevel census");
+        assert_eq!((a.census.lips, a.census.runs, a.census.rails), (full.census.lips, full.census.runs, full.census.rails), "{what}: rail census");
+    }
+
+    /// Boxes (ledges and kerbs: rails, bevels) on stacked thin plies (interior faces), with abutting bars (caps), on a
+    /// ground sheet: every reuse stage finds something.
+    fn reuse_scene(moved: f32, extra: bool) -> Vec<([[f32; 3]; 3], u32)> {
+        let mut out = Vec::new();
+        let mut quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3], tag: u32| {
+            out.push(([a, b, c], tag));
+            out.push(([a, c, d], tag));
+        };
+        let mut cuboid = |lo: [f32; 3], hi: [f32; 3], tag: u32| {
+            let [x0, y0, z0] = lo;
+            let [x1, y1, z1] = hi;
+            quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], tag); // top
+            quad([x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0], tag); // bottom
+            quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], tag);
+            quad([x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1], tag);
+            quad([x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], tag);
+            quad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1], tag);
+        };
+        for i in 0..12 {
+            for j in 0..12 {
+                let (x, y) = (i as f32 * 9.0, j as f32 * 9.0);
+                let dz = if i == 3 && j == 4 { moved } else { 0.0 };
+                cuboid([x, y, 0.0], [x + 4.0, y + 0.8, 0.5 + dz], i as u32); // ledge
+                cuboid([x, y + 2.0, 0.0], [x + 3.0, y + 2.6, 0.1], 7); // kerb
+                cuboid([x + 5.0, y, 0.0], [x + 7.0, y + 2.0, 0.3], 8); // ply under a sheet
+                cuboid([x + 4.9, y - 0.1, 0.3], [x + 7.1, y + 2.1, 0.32], 9);
+                cuboid([x, y + 4.0, 0.6], [x + 1.0, y + 4.1, 0.7], 10); // two bars abutting
+                cuboid([x + 1.0, y + 4.0, 0.6], [x + 2.0, y + 4.1, 0.7], 10);
+            }
+        }
+        if extra {
+            cuboid([50.0, 50.0, 0.0], [56.0, 51.0, 0.6], 11);
+        }
+        out.push(([[-10.0, -10.0, 0.0], [120.0, -10.0, 0.0], [120.0, 120.0, 0.0]], 1));
+        out.push(([[-10.0, -10.0, 0.0], [120.0, 120.0, 0.0], [-10.0, 120.0, 0.0]], 1));
+        out.extend(out[..12].to_vec()); // duplicates, as GTA sets have them
+        out
+    }
+
+    #[test]
+    fn reusing_builds_match_builds_from_scratch() {
+        let c = Vec3::new(50.0, 50.0, 0.0);
+        let mut cache = crate::reuse::AreaCache::default();
+        for (what, moved, extra) in [("first", 0.0, false), ("same", 0.0, false), ("one ledge raised", 0.2, false), ("a box added", 0.2, true), ("both undone", 0.0, false)] {
+            let tris = reuse_scene(moved, extra);
+            let a = build_area_reusing(c, tris.iter().copied(), &mut cache);
+            let full = build_area_tagged(c, tris.iter().copied());
+            assert!(!full.rails.is_empty() && full.bevels.curbs > 0, "the scene exercises rails and curbs: {:?} {:?}", full.census, full.bevels);
+            assert_same(&a, &full, what);
+            if what == "same" {
+                assert_eq!(a.changed, Some(0), "duplicates are not changes");
+            }
+        }
+    }
+
     /// Stage split of a real area build (2026-12-11 rebuild cost). SKATEV_BENCH_TRIS = a triangle file (40-byte
     /// SvHostTri records, e.g. the park census `park_structures.bin` or a "Rails: dump host world" file; game-derived,
-    /// not in the repo). Builds it from scratch, then again with 240 triangles moved (a typical asked rebuild).
+    /// not in the repo). Builds it from scratch, then again after typical changes, each checked against a build from
+    /// scratch (`assert_same`).
     /// cargo test --release -p skatev-runtime area_build_stage_split -- --ignored --nocapture
     #[test]
     #[ignore = "needs SKATEV_BENCH_TRIS"]
@@ -670,14 +739,35 @@ mod tests {
         let f = |o: usize| f32::from_le_bytes(b[o..o + 4].try_into().unwrap());
         let mut tris: Vec<([[f32; 3]; 3], u32)> =
             (0..b.len() / 40).map(|i| (std::array::from_fn(|v| std::array::from_fn(|k| f(i * 40 + v * 12 + k * 4))), 0)).collect();
+        // SKATEV_BENCH_COPIES = n: n copies side by side, 300 m apart (a 400k area from the 128k park: 3).
+        let copies: usize = std::env::var("SKATEV_BENCH_COPIES").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let one = tris.clone();
+        for k in 1..copies {
+            tris.extend(one.iter().map(|(t, s)| (t.map(|v| [v[0] + 300.0 * k as f32, v[1], v[2]]), *s)));
+        }
         let c = Vec3::from_array(tris[0].0[0]);
+        // A prop's worth of triangles nearest one spot (what a streamed piece changes).
+        let mut near: Vec<usize> = (0..tris.len()).collect();
+        near.sort_by(|&a, &b| Vec3::from_array(tris[a].0[0]).distance(c).total_cmp(&Vec3::from_array(tris[b].0[0]).distance(c)));
+        near.truncate(240);
+        // The area moving on: the west 64 m strip leaves, as if recentred 64 m east of the set's west edge.
+        let west = tris.iter().map(|t| t.0[0][0]).fold(f32::MAX, f32::min);
         let mut cache = crate::reuse::AreaCache::default();
-        for round in 0..3 {
+        let rounds =
+            ["cold", "nothing changed", "240 near one spot moved", "the same moved back", "first 240 in file order moved", "west 64 m strip gone", "west strip back"];
+        for round in rounds {
+            match round {
+                "240 near one spot moved" | "the same moved back" => near.iter().for_each(|&i| tris[i].0[0][2] += if round.ends_with("back") { -0.01 } else { 0.01 }),
+                "first 240 in file order moved" => tris.iter_mut().take(240).for_each(|t| t.0[0][2] += 0.01),
+                _ => {}
+            }
+            let input: Vec<_> = tris.iter().copied().filter(|t| round != "west 64 m strip gone" || t.0.iter().all(|v| v[0] > west + 64.0)).collect();
             let t = std::time::Instant::now();
-            let a = build_area_reusing(c, tris.iter().copied(), &mut cache);
-            println!("round {round}: {} triangles in, {} out, {:?} changed, {} ms total; {}", tris.len(), a.triangles.len(), a.changed, t.elapsed().as_millis(), a.note);
-            for t in tris.iter_mut().take(240) {
-                t.0[0][2] += 0.01;
+            let a = build_area_reusing(c, input.iter().copied(), &mut cache);
+            println!("{round}: {} triangles in, {} out, {:?} changed, {} ms total; {}", input.len(), a.triangles.len(), a.changed, t.elapsed().as_millis(), a.note);
+            if std::env::var("SKATEV_BENCH_CHECK").is_ok_and(|v| v != "0") {
+                assert_same(&a, &build_area_tagged(c, input.iter().copied()), round);
+                println!("  = a build from scratch");
             }
         }
     }
