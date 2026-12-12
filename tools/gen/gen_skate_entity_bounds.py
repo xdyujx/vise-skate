@@ -587,6 +587,8 @@ def material_for(name, cls):
         return 1   # smooth mineral
     if 'wood' in n or 'sawhorse' in n:
         return 53  # wood
+    if n.startswith('prefab_am_bridge_'):  # a drawbridge leaf is road, not metal (one material per model)
+        return 4   # smooth asphalt
     return 55
 
 
