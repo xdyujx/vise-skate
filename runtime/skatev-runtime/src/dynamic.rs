@@ -286,7 +286,7 @@ impl Templates {
                 let material = self.models.get(&model).and_then(|o| o.as_ref()).and_then(|v| v.first()).map_or(0, |(t, _)| t.material);
                 let tris = s.tris.iter().map(|&v| svwc::Tri { v, material }).collect();
                 self.misses.remove(&key);
-                let source = format!("bound triangles of one damaged object of model {model:08x} from GTA memory ({} of {} children)", s.kids.0, s.kids.1);
+                let source = format!("bound triangles of one object of model {model:08x} at its live pose from GTA memory ({} of {} children)", s.kids.0, s.kids.1);
                 self.install(key, tris, &source, &mut messages);
             }
             if !self.live.compared.is_empty() && self.live.summary_at.is_none_or(|t| t.elapsed() >= SUMMARY) {
