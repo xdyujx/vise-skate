@@ -67,6 +67,7 @@
 
 #include "audio_out.hpp"  // 2026-12-08: Skate 3 sounds through our own WASAPI / XAudio2 output
 #include "board.hpp"
+#include "fall_guard_core.hpp"  // 2026-12-11: the fall guard's per-tick decision (tests/fall_guard_test.cpp)
 #include "camera.hpp"    // 2026-12-08: skate camera (runtime / host chase)
 #include "controls.hpp"  // 2026-12-08: control suppression set
 #include "skeleton.hpp"
@@ -747,15 +748,11 @@ struct Hold {
 enum class SkateState { off, activating, active };
 
 // 0.6.0 (2026-12-08) fall guard: last safe grounded spot + fall detection while ACTIVE.
-struct Guard {
+struct Guard : fallguard::Timers {  // below_s, nofloor_s, prev_z, top_z, falling (fall_guard_core.hpp)
     bool have_safe = false;
     vise::Vec3 safe{};       // ground point
     float safe_heading = 0;  // degrees (Skate heading)
     ULONGLONG next_safe = 0, cooldown_until = 0;
-    float below_s = 0, nofloor_s = 0;
-    float prev_z = NAN;
-    float top_z = NAN;       // highest skater z since the last safe spot (fall_guard_tick)
-    bool falling = false;    // sampler / fine grid: don't recentre on this position
     uint32_t respawns = 0;
     // 0.7.1: after a respawn, wait until the world under the spot is valid (coarse cell, fine cell, runtime
     // sv_ground_at) before restarting; give up after fall_guard_restart_s (the player stays on foot)
@@ -2259,7 +2256,7 @@ void start_skating(const char* why = "user", bool on_board = false) {
 // 0.6.0 (2026-12-08) fall guard. While ACTIVE: every safe_every_s, a grounded state ("...Ground", not a wipeout) with
 // the skater within 0.8 m of the ground under it stores a safe spot. Fell through = the skater more than
 // fall_guard_depth_m below the ground probed from above (for 0.25 s), or falling (> 2 m/s down) with no ground within
-// 3 m below for fall_guard_s. Then: stop (sv_deactivate), place the ped at the safe spot, resample there, and start
+// 3 m below for fall_guard_s once under the safe spot's floor (2026-12-11; rules in fall_guard_core.hpp). Then: stop (sv_deactivate), place the ped at the safe spot, resample there, and start
 // again a few ticks later (the same start path as the menu: sv_request_activate on the ground under the player).
 void world_wait_begin(const vise::Vec3& spot, const char* who);
 const char* g_active_note = nullptr;  // 2026-12-11 teleport: log the arrival state on the next runtime ACTIVE
@@ -2289,19 +2286,10 @@ void fall_guard_tick(const SvOutput& o, float dt) {
     // skater (a ceiling / bridge deck above a skater on a real floor is not a fall).
     const float from = std::max(p.z, gd.have_safe ? gd.safe.z : p.z) + 3.0f;
     float above = NAN;
-    gd.top_z = std::isfinite(gd.top_z) ? std::max(gd.top_z, p.z) : gd.top_z;
-    // 2026-12-11: a surface the skater has not been above since the last safe spot is a ceiling, not the ground they
-    // fell through (park, -970.4 122.9: airborne at z 7.05 under a deck at 9.72, no floor within 3 m -> false respawn)
-    const bool below = !floor_near && ground_probe(p.x, p.y, from, above, nullptr) &&
-                       p.z < above - g->cfg.fall_depth && !(gd.top_z < above - 1.0f);
-    gd.below_s = below ? gd.below_s + dt : 0.0f;
-    // Falling with nothing under the skater.
-    const float vz = std::isfinite(gd.prev_z) ? (p.z - gd.prev_z) / dt : 0.0f;
-    gd.prev_z = p.z;
-    gd.nofloor_s = (vz < -2.0f && !floor_near) ? gd.nofloor_s + dt : 0.0f;
-    gd.falling = gd.below_s > 0.1f || gd.nofloor_s > 0.3f;
+    if (floor_near || !ground_probe(p.x, p.y, from, above, nullptr)) above = NAN;
+    const bool fire = fallguard::step(gd, p.z, dt, floor_near, above, gd.have_safe ? gd.safe.z : NAN,
+                                      g->cfg.fall_depth, g->cfg.fall_s);
     if (now < gd.cooldown_until || gd.wait) return;
-    const bool fire = gd.below_s > 0.25f || gd.nofloor_s > g->cfg.fall_s;
     if (!fire) return;
     if (!gd.have_safe) {
         static ULONGLONG next = 0;

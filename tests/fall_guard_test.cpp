@@ -1,0 +1,91 @@
+// 2026-12-11: sim of fall_guard_core.hpp (the fall guard's per-tick decision) against a simple world: one floor height
+// under the skater (or none), an optional ceiling. No VISE, no game.
+#include "../src/fall_guard_core.hpp"
+
+#include <cmath>
+#include <cstdio>
+
+static int g_fail = 0;
+#define CHECK(c)                                                     \
+    do {                                                             \
+        if (!(c)) {                                                  \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
+            ++g_fail;                                                \
+        }                                                            \
+    } while (0)
+
+namespace {
+
+constexpr float kDt = 1.0f / 60.0f, kG = 9.81f, kDepth = 2.5f, kFallS = 1.5f;  // ini defaults
+
+struct World {
+    float floor = 0;        // GTA ground under the skater (NaN = none)
+    float ceiling = NAN;    // a GTA surface over the skater (deck, canopy)
+    bool solid_runtime = true;  // false: the runtime has no floor (the skater sinks through GTA's)
+};
+
+// GTA's ground probed down from `from` at the skater: the highest surface at or below it.
+float probe(const World& w, float from) {
+    if (std::isfinite(w.ceiling) && w.ceiling <= from) return w.ceiling;
+    return std::isfinite(w.floor) && w.floor <= from ? w.floor : NAN;
+}
+
+// Runs a skater from z0 with vertical speed vz0 (safe spot on ground safe_z) for at most `secs`; lands on the runtime
+// floor when it has one. Returns the time the guard fired, or -1.
+float run(const World& w, float z0, float vz0, float safe_z, float secs) {
+    fallguard::Timers t;
+    t.top_z = z0;  // a safe spot was just stored here
+    float z = z0, vz = vz0;
+    for (float s = 0; s < secs; s += kDt) {
+        vz -= kG * kDt;
+        z += vz * kDt;
+        if (w.solid_runtime && std::isfinite(w.floor) && z <= w.floor + 0.3f && vz < 0) {
+            z = w.floor + 0.3f;
+            vz = 0;
+        }
+        const float under = probe(w, z + 0.5f);
+        // the plugin: a floor under the skater only counts within 3 m; a ceiling is under z + 0.5 only when touching
+        const bool floor_near = std::isfinite(under) && under > z - 3.0f;
+        const float above = floor_near ? NAN : probe(w, std::max(z, safe_z) + 3.0f);
+        if (fallguard::step(t, z, kDt, floor_near, above, safe_z, kDepth, kFallS)) return s;
+    }
+    return -1;
+}
+
+}  // namespace
+
+int main() {
+    const World open{};  // flat floor at 0, nothing above
+    // boosted jumps from the floor (boost_jump_mps 25 default, 40 clamp): 32 / 82 m up, 5 / 8 s in the air
+    CHECK(run(open, 0.3f, 25.0f, 0.0f, 8.0f) < 0);
+    CHECK(run(open, 0.3f, 40.0f, 0.0f, 12.0f) < 0);
+    // the old rule (no takeoff floor known) fired on the same jump: the test can see the difference
+    CHECK(run(open, 0.3f, 25.0f, NAN, 8.0f) >= 0);
+    // a boosted jump off a 10 m ledge, down to the street at 0 (the skater left the ledge at once)
+    CHECK(run(open, 10.3f, 25.0f, 10.0f, 8.0f) < 0);
+    CHECK(run(open, 10.3f, 40.0f, 10.0f, 12.0f) < 0);
+    // the build-b park "fall": airborne to z 7.05 from floor 1.27 under a deck at 9.72
+    World park{};
+    park.floor = 1.27f, park.ceiling = 9.72f;
+    CHECK(run(park, 1.57f, std::sqrt(2.0f * kG * 5.48f), 1.27f, 4.0f) < 0);
+    // real fall-throughs still fire: the runtime has no floor and the skater sinks under GTA's ground at 0 ...
+    World hole{};
+    hole.solid_runtime = false;
+    const float sink = run(hole, 0.3f, 0.0f, 0.0f, 5.0f);
+    CHECK(sink > 0 && sink < 1.5f);
+    // ... also after a boosted jump comes back down there
+    const float sink_jump = run(hole, 0.3f, 25.0f, 0.0f, 12.0f);
+    CHECK(sink_jump > 5.0f && sink_jump < 7.0f);
+    // ... and into a void (no GTA ground at all): the free-fall timer, once under the takeoff floor
+    World voidw{};
+    voidw.floor = NAN;
+    const float fall = run(voidw, 0.3f, 0.0f, 0.0f, 5.0f);
+    CHECK(fall > 1.5f && fall < 2.5f);
+    std::printf("fall_guard_test: sink %.2f s, sink after a 25 m/s jump %.2f s, void %.2f s\n", sink, sink_jump, fall);
+    if (g_fail) {
+        std::printf("fall_guard_test: %d FAILED\n", g_fail);
+        return 1;
+    }
+    std::printf("fall_guard_test: all passed\n");
+    return 0;
+}
