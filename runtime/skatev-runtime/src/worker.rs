@@ -1316,8 +1316,7 @@ fn run(
                 // Only moved areas time the lead: a rebuild in place reuses
                 // most of the last one and runs faster.
                 if pending_centre.take().is_some() && centre.truncate() != built_at.truncate() {
-                    let took = requested_at.elapsed().as_secs_f32().clamp(0.2, 15.0);
-                    build_secs = build_secs * 0.6 + took * 0.4;
+                    build_secs = world::next_build_secs(build_secs, requested_at.elapsed().as_secs_f32());
                 }
                 match result {
                     // A build the player has already left (driving on, or

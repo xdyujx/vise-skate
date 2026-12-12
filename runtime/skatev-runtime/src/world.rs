@@ -527,10 +527,12 @@ pub fn needs_recentre(built: Vec3, skater: Vec3) -> bool {
 /// before the next one is requested and placed.
 const BUILD_LEAD: f32 = 1.3;
 /// The next area's centre leads the skater by at most this much, so it
-/// still covers the skater with room behind if they stop or turn.
-const MAX_LEAD: f32 = RADIUS * 0.6;
-/// A moving skater is rebuilt for while still this far inside the area.
-const COVER: f32 = RADIUS * 0.85;
+/// still covers the skater with room behind if they stop or turn. Sized
+/// from the live floor (LIVE_HALF), not RADIUS: beyond it an area has only
+/// the tiles the host happened to push (none in config A).
+const MAX_LEAD: f32 = crate::static_bounds::LIVE_HALF * 0.75;
+/// A moving skater is rebuilt for while still this far inside the live floor.
+const COVER: f32 = crate::static_bounds::LIVE_HALF * 0.85;
 
 /// As `needs_recentre`, for a skater moving at `velocity` (GTA m/s) while
 /// builds take `build_secs`: at speed the next area is requested while the
@@ -546,6 +548,14 @@ pub fn needs_recentre_moving(built: Vec3, skater: Vec3, velocity: Vec3, build_se
 pub fn lead_centre(skater: Vec3, velocity: Vec3, build_secs: f32) -> Vec3 {
     let ahead = Vec3::new(velocity.x, velocity.y, 0.) * (build_secs * BUILD_LEAD);
     skater + ahead.clamp_length_max(MAX_LEAD)
+}
+
+/// The build-time estimate after a moved build took `took` s: a longer build counts at once, a shorter one eases it
+/// down, never below 2 s. Eased both ways from 0.2 s, it sat at the drawbridge's 0.1-0.2 s builds while the next
+/// areas took 1.4-2.4 s: requests came a build late and skaters at 34-52 m/s ran off the area (2026-12-11 falls).
+pub fn next_build_secs(est: f32, took: f32) -> f32 {
+    let took = took.clamp(2.0, 15.0);
+    if took > est { took } else { est * 0.6 + took * 0.4 }
 }
 
 /// Whether a finished build centred at `built` should replace the installed
@@ -584,6 +594,37 @@ mod tests {
             assert!((at - installed).truncate().length() < RADIUS, "ran off the area at {at}");
             assert!(worth_installing(centre, installed, at));
             installed = centre;
+        }
+        // The worker's loop at the speeds / build times of the 2026-12-11 road falls ((881,1378) 34 m/s 2.4 s,
+        // (1681,502) 40 m/s 1.8 s, (1758,927) 52 m/s 1.4 s), starting from a cheap area's estimate: one build at a
+        // time, a rebuild asked whenever the builder is idle (at speed pieces near the skater always change). The
+        // skater stays on the live floor (LIVE_HALF square; beyond it only tiles the host happened to push).
+        // shortcut: speed x build time above ~84 m (e.g. 36 m/s with 2.5 s builds) still outruns it; faster builds
+        // or a larger LIVE_HALF if that shows up in game.
+        let floor = crate::static_bounds::LIVE_HALF;
+        for (speed, build) in [(34.0, 2.4), (40.0, 1.8), (52.0, 1.4)] {
+            let v = Vec3::new(speed, 0.0, 0.0);
+            let (mut installed, mut at, mut pending) = (Vec3::ZERO, Vec3::ZERO, None::<(Vec3, f32)>);
+            let mut est = (0..10).fold(3.0, |e, _| next_build_secs(e, 0.15)); // after a run of 0.15 s builds
+            for _ in 0..60 * 60 {
+                at += v / 60.0;
+                pending = match pending {
+                    Some((c, left)) if left <= 0.0 => {
+                        if c.truncate() != installed.truncate() {
+                            est = next_build_secs(est, build);
+                        }
+                        if worth_installing(c, installed, at) {
+                            installed = c;
+                        }
+                        None
+                    }
+                    Some((c, left)) => Some((c, left - 1.0 / 60.0)),
+                    // the worker's centre choice (worker.rs, builder request)
+                    None if needs_recentre_moving(installed, at, v, est) => Some((lead_centre(at, v, est), build)),
+                    None => Some((Vec3::new(installed.x, installed.y, at.z), build)),
+                };
+                assert!((at - installed).x.abs() < floor, "{speed} m/s, {build} s: ran off the floor at {at}");
+            }
         }
     }
 
