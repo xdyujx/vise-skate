@@ -1315,9 +1315,7 @@ fn run(
             if let Ok((centre, result)) = built.try_recv() {
                 // Only moved areas time the lead: a rebuild in place reuses
                 // most of the last one and runs faster.
-                if pending_centre.take().is_some() && centre.truncate() != built_at.truncate() {
-                    build_secs = world::next_build_secs(build_secs, requested_at.elapsed().as_secs_f32());
-                }
+                let moved = pending_centre.take().is_some() && centre.truncate() != built_at.truncate();
                 match result {
                     // A build the player has already left (driving on, or
                     // an activation elsewhere) is dropped; the next request
@@ -1338,6 +1336,11 @@ fn run(
                         perf.install(t.elapsed());
                         crate::stats::install(t.elapsed(), n, r); // 2026-12-11 live stats
                         let first = built_at == PRELOAD_AT;
+                        // installed moved builds only: a slow preload or superseded build would make every
+                        // later request lead (back-to-back moved builds at low speed)
+                        if moved && !first {
+                            build_secs = world::next_build_secs(build_secs, requested_at.elapsed().as_secs_f32());
+                        }
                         built_at = centre;
                         installed_bounds = Arc::new(bounds);
                         stream_failed_at = None;
@@ -1357,11 +1360,12 @@ fn run(
                         }
                         if verbose() {
                             log(&format!(
-                                "collision streamed around ({:.0}, {:.0}){}: {n} triangles, {r} rails, {}ms after the request",
+                                "collision streamed around ({:.0}, {:.0}){}: {n} triangles, {r} rails, {}ms after the request, build_secs {:.2}",
                                 centre.x,
                                 centre.y,
                                 if active { "" } else { " while inactive" },
-                                requested_at.elapsed().as_millis()
+                                requested_at.elapsed().as_millis(),
+                                build_secs
                             ));
                         }
                     }
