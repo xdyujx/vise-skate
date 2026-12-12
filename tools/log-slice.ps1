@@ -6,8 +6,9 @@
 #   -VisePath <dir> / -Config <file>          VISE folder (default VisePath of setup.config.ps1, as install.ps1)
 # Logs (under the VISE folder): vise.log, plugins\skate\skatev-runtime.log, plugins\skate\skate-stats.jsonl,
 # plugins\skate\test-phases.log (one line per real install.ps1 copy: time, phase number, sha+branch, files).
-# Bookmarks: <parent of -Out>\bookmarks.json, per VISE folder + file: byte offset, creation time, hash of the first
-# 256 bytes. A file that shrank, was recreated or starts differently (a game start rewrites the logs) restarts at 0.
+# Bookmarks: <parent of -Out>\bookmarks.json, per VISE folder + file: byte offset, creation time, hash of the first and
+# of the last 4 KiB before the offset. A file that shrank, was recreated or was rewritten under the same name (a game
+# start rewrites vise.log and Windows keeps its creation time) restarts at 0; append-only logs keep their offset.
 # Only whole lines are copied (up to the last LF); a half-written last line waits for the next slice. The logs are
 # opened with FileShare ReadWrite|Delete, so a running game is never disturbed. Output files are appended to.
 param([string]$Out = '', [switch]$All, [switch]$Peek, [string]$VisePath = '', [string]$Config = '')
@@ -26,10 +27,15 @@ $bm = @{}
 if ($bmFile -and (Test-Path $bmFile)) { foreach ($p in (Get-Content $bmFile -Raw | ConvertFrom-Json).PSObject.Properties) { $bm[$p.Name] = $p.Value } }
 
 
-function Get-HeadHash($fs, [long]$n) {  # SHA-256 of the first min(n,256) bytes
-    $k = [int][Math]::Min($n, 256); $b = New-Object byte[] $k; $fs.Position = 0
-    $r = 0; while ($r -lt $k) { $m = $fs.Read($b, $r, $k - $r); if ($m -le 0) { break }; $r += $m }
-    [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b, 0, $r))
+function Get-HeadHash($fs, [long]$n) {  # SHA-256 of the first and the last min(n,4096) bytes before offset n
+    # Every run starts with the same banner lines, so the head alone cannot tell a rewritten file from the old one; the tail can.
+    $k = [int][Math]::Min($n, 4096); $b = New-Object byte[] (2 * $k); $t = 0
+    foreach ($pos in 0, ($n - $k)) {
+        $fs.Position = $pos; $r = 0
+        while ($r -lt $k) { $m = $fs.Read($b, $t + $r, $k - $r); if ($m -le 0) { break }; $r += $m }
+        $t += $r
+    }
+    [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b, 0, $t))
 }
 
 foreach ($rel in $logs) {
@@ -40,7 +46,7 @@ foreach ($rel in $logs) {
     try {
         $len = $fs.Length; $created = (Get-Item $path).CreationTimeUtc.Ticks
         $start = 0L; $b = $bm[$key]
-        if ($b -and -not $All -and $b.created -eq $created -and $b.offset -le $len -and $b.head -eq (Get-HeadHash $fs ([Math]::Min($b.offset, 256)))) { $start = [long]$b.offset }
+        if ($b -and -not $All -and $b.created -eq $created -and $b.offset -le $len -and $b.head -eq (Get-HeadHash $fs $b.offset)) { $start = [long]$b.offset }
         $buf = New-Object byte[] ($len - $start); $fs.Position = $start
         $r = 0; while ($r -lt $buf.Length) { $m = $fs.Read($buf, $r, $buf.Length - $r); if ($m -le 0) { break }; $r += $m }
         $n = [Array]::LastIndexOf($buf, [byte]10, [Math]::Max($r - 1, 0)); $n = if ($r -gt 0 -and $n -ge 0) { $n + 1 } else { 0 }

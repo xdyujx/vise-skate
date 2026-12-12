@@ -19,7 +19,13 @@ try {
     Slice; Check ((Got).EndsWith("new game`n")) 'shrunk file restarts from 0'
     [IO.File]::WriteAllText($log, ("Y" * 400) + "`n")   # same creation time, longer, different start
     Slice; Check ((Got).EndsWith(("Y" * 400) + "`n")) 'rewritten (not shrunk) file restarts from 0'
-    Slice -All; Check ((Got).EndsWith(("Y" * 400) + "`n")) '-All copies the whole file again'
+    # same name, same creation time, same size and same first 4 KiB, longer than the bookmark: only the tail differs
+    $hdr = ('H' * 5000) + "`n"; [IO.File]::WriteAllText($log, $hdr + ('a' * 300) + "`n"); Slice
+    [IO.File]::WriteAllText($log, $hdr + ('b' * 300) + "`nmore`n"); Slice
+    Check ((Got).EndsWith(($hdr + ('b' * 300) + "`nmore`n"))) 'rewritten same-name file with an identical header restarts from 0'
+    $n = (Got).Length; Add-Content $log "appended`n" -NoNewline; Slice
+    Check ((Got).Length -eq $n + 9) 'append-only file keeps its offset (copies only the appended line)'
+    Slice -All; Check ((Got).EndsWith([IO.File]::ReadAllText($log))) '-All copies the whole file again'
     Check (Test-Path "$t\out\bookmarks.json") 'bookmark file sits next to the output root'
 }
 finally { Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue }
