@@ -538,12 +538,33 @@ const MAX_LEAD: f32 = crate::static_bounds::LIVE_HALF * 0.75;
 const COVER: f32 = crate::static_bounds::LIVE_HALF * 0.85;
 
 /// As `needs_recentre`, for a skater moving at `velocity` (GTA m/s) while
-/// builds take `build_secs`: at speed the next area is requested while the
-/// current one still covers the distance travelled during the build (a
-/// Backwards Man launch at ~36 m/s ran off every area).
+/// builds take `build_secs`: the next area is requested once the point the
+/// skater will reach while it builds leaves the covered square (a Backwards
+/// Man launch at ~36 m/s ran off every area). Standing: drift beyond
+/// RECENTRE. Moving: the predicted point, not the distance, so a skater
+/// still behind a centre that leads them (up to MAX_LEAD) is not due: the
+/// distance form was due right after every install at speed (69-77 builds
+/// a minute on the 2026-12-11 roads).
 pub fn needs_recentre_moving(built: Vec3, skater: Vec3, velocity: Vec3, build_secs: f32) -> bool {
-    let d = (skater - built).truncate().length();
-    d > RECENTRE || d + velocity.truncate().length() * build_secs * BUILD_LEAD > COVER
+    let ahead = velocity.truncate() * (build_secs * BUILD_LEAD);
+    let d = (skater - built).truncate();
+    if ahead.length() < 1.0 { d.length() > RECENTRE } else { (d + ahead).length() > COVER }
+}
+
+/// A recentre whose new centre lands this close to the installed one rebuilds the same area: skipped (a stale
+/// velocity on a skater lying still after a wipeout rebuilt one centre 15 times in 3 s, 2026-12-11).
+const MIN_STEP: f32 = 8.0;
+
+/// The next build's centre, or None. A due recentre leads the skater (`lead_centre`) unless that lands within
+/// MIN_STEP of the installed centre; an asked rebuild (GTA streamed collision) rebuilds in place, reusing the rest.
+pub fn request_centre(built: Vec3, skater: Vec3, velocity: Vec3, build_secs: f32, asked: bool) -> Option<Vec3> {
+    if needs_recentre_moving(built, skater, velocity, build_secs) {
+        let c = lead_centre(skater, velocity, build_secs);
+        if (c - built).truncate().length() >= MIN_STEP {
+            return Some(c);
+        }
+    }
+    asked.then(|| Vec3::new(built.x, built.y, skater.z))
 }
 
 /// Where to centre the next area: ahead of the skater by the distance they
@@ -585,6 +606,14 @@ mod tests {
         let c = lead_centre(Vec3::ZERO, v, 2.5);
         assert!((c.x - MAX_LEAD).abs() < 1e-3 && c.y == 0.0);
         assert_eq!(lead_centre(Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO, 2.5), Vec3::new(1.0, 2.0, 3.0));
+        // Behind a centre that leads them: not due (the distance form was).
+        assert!(!needs_recentre_moving(Vec3::new(70.0, 0.0, 0.0), Vec3::ZERO, v, 1.0));
+        // Loop guard: a stale 70 m/s on a skater lying still keeps "due", but the lead lands on the installed centre.
+        let (still, stale) = (Vec3::ZERO, Vec3::new(70.0, 0.0, 0.0));
+        let c = lead_centre(still, stale, 2.0);
+        assert!(needs_recentre_moving(c, still, stale, 2.0));
+        assert_eq!(request_centre(c, still, stale, 2.0, false), None);
+        assert_eq!(request_centre(c, still, stale, 2.0, true), Some(c)); // an asked rebuild still runs, in place
         // Steady state at 36 m/s: each build lands before the skater leaves
         // the installed area.
         let (mut installed, mut at, build) = (Vec3::ZERO, Vec3::ZERO, 2.5);
@@ -622,11 +651,79 @@ mod tests {
                         None
                     }
                     Some((c, left)) => Some((c, left - 1.0 / 60.0)),
-                    // the worker's centre choice (worker.rs, builder request)
-                    None if needs_recentre_moving(installed, at, v, est) => Some((lead_centre(at, v, est), build)),
-                    None => Some((Vec3::new(installed.x, installed.y, at.z), build)),
+                    // the worker's request (worker.rs), a rebuild asked whenever idle
+                    None => request_centre(installed, at, v, est, true).map(|c| (c, build)),
                 };
                 assert!((at - installed).x.abs() < floor, "{speed} m/s, {build} s: ran off the floor at {at}");
+            }
+        }
+    }
+
+    /// The worker's request loop over a skater path (t s, x, y; linear between samples), builds of `build` s:
+    /// (builds, worst square distance from the installed centre). `rule` = request_centre or a stand-in.
+    fn replay(path: &[(f32, f32, f32)], build: f32, rule: &dyn Fn(Vec3, Vec3, Vec3, f32) -> Option<Vec3>) -> (u32, f32) {
+        let (t0, t1) = (path[0].0, path[path.len() - 1].0);
+        let at = |t: f32| {
+            let i = path.partition_point(|p| p.0 <= t).clamp(1, path.len() - 1);
+            let (a, b) = (path[i - 1], path[i]);
+            let f = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+            let p = Vec3::new(a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f, 0.0);
+            (p, Vec3::new(b.1 - a.1, b.2 - a.2, 0.0) / (b.0 - a.0))
+        };
+        let (mut installed, mut pending, mut est, mut builds, mut worst) = (at(t0).0, None::<(Vec3, f32)>, 2.0, 0, 0.0f32);
+        let mut t = t0;
+        while t < t1 {
+            let (p, v) = at(t);
+            pending = match pending {
+                Some((c, done)) if t >= done => {
+                    est = next_build_secs(est, build);
+                    installed = c;
+                    None
+                }
+                Some(x) => Some(x),
+                None => rule(installed, p, v, est).map(|c| {
+                    builds += 1;
+                    (c, t + build)
+                }),
+            };
+            worst = worst.max((p - installed).x.abs().max((p - installed).y.abs()));
+            t += 1.0 / 60.0;
+        }
+        (builds, worst)
+    }
+
+    /// The 2026-12-11 combined-test roads (rt 305-340 south road, 593-873 six passes at 30-66 m/s, positions every
+    /// 2 s from run.log): SKATEV_REPLAY_TSV=extracted/_analysis/2026-12-11-road-builds/trajectory.tsv
+    #[test]
+    #[ignore = "needs SKATEV_REPLAY_TSV"]
+    fn replay_of_a_logged_ride() {
+        let Ok(f) = std::env::var("SKATEV_REPLAY_TSV") else { return };
+        let all: Vec<(f32, f32, f32)> = std::fs::read_to_string(f)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let c: Vec<f32> = l.split('\t').filter_map(|s| s.parse().ok()).collect();
+                (c.len() >= 3).then(|| (c[0], c[1], c[2]))
+            })
+            .collect();
+        // the rule before: distance + travel during a build, recentre-or-in-place, no loop guard
+        let old = |b: Vec3, s: Vec3, v: Vec3, e: f32| {
+            let d = (s - b).truncate().length();
+            (d > RECENTRE || d + v.truncate().length() * e * BUILD_LEAD > COVER).then(|| lead_centre(s, v, e))
+        };
+        let new = |b: Vec3, s: Vec3, v: Vec3, e: f32| request_centre(b, s, v, e, false);
+        for (name, a, z) in [("south road", 305.0, 340.0), ("y 1540 road", 593.0, 873.0)] {
+            let seg: Vec<_> = all.iter().copied().filter(|p| p.0 >= a && p.0 <= z).collect();
+            let min = (z - a) / 60.0;
+            for build in [0.6, 1.0] {
+                let (bo, wo) = replay(&seg, build, &old);
+                let (bn, wn) = replay(&seg, build, &new);
+                eprintln!(
+                    "{name}, {build} s builds: before {:.0} builds/min (worst {wo:.0} m), now {:.0}/min (worst {wn:.0} m)",
+                    bo as f32 / min,
+                    bn as f32 / min
+                );
+                assert!(wn < crate::static_bounds::LIVE_HALF, "{name}: off the floor ({wn:.0} m)");
             }
         }
     }
