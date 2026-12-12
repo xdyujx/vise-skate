@@ -1,5 +1,5 @@
 // vise-skate.asi -- EXPERIMENTAL GTA VI host layer for SK8V's skate runtime (GTA VI Xbox 1.0.2.1 under larp,
-// VISE ABI 1.1). 0.5.0-exp (2026-12-08: + session-marker tile / teleport follow (marker.cpp), marker hint + Back+LB skate
+// VISE ABI 1.1). 0.5.0-exp (2026-12-08: + session-marker tile / teleport follow (marker.cpp), marker hint + skate
 // list menu + skate park teleport (skate_ui.cpp); 0.4.0: walls / cars / peds).
 // Design, cell layouts, test plan: code/brain/world/skate/PORT.md (section 14 for 0.5.0).
 // 0.7.0-exp (2026-12-08, PORT.md section 17): d-pad legend overlay window (hud_overlay.cpp), LB + d-pad right =
@@ -85,7 +85,7 @@
 #include "ainj.hpp"           // 2026-12-09 anim-inject: placement vs the anim batch (diag, hook / matrix placement)
 #include "garments.hpp"       // 2026-12-09 garments: cloth job feed, garm_diag
 #include "bonewatch.hpp"      // 2026-12-09 bone watch: hardware watchpoints on a garment bone (debug row)
-#include "skate_ui.hpp"       // 0.5.0: marker hint, Back+LB list menu, skate park teleport
+#include "skate_ui.hpp"       // 0.5.0: marker hint, LB + d-pad list menu, skate park teleport
 #include "teleports.hpp"      // 2026-12-10 (user): saved teleports
 #include "hud_overlay.hpp"    // 0.7.0: d-pad legend window
 #include "quickmenu.hpp"      // 2026-12-09 quickmenu: hold-LB quick menu + boosts
@@ -4675,7 +4675,7 @@ void VISE_CALL on_action(void* user) {
     if (g) g->reqs.fetch_or(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(user)));
 }
 
-// 2026-12-11 menu-cleanup (user): the skate menu (pad_menu.cpp, LB + Back) is the home of every option; VISE Menu
+// 2026-12-11 menu-cleanup (user): the skate menu (pad_menu.cpp, LB + d-pad right) is the home of every option; VISE Menu
 // keeps one small fallback page: Start, Stop, Open skate menu, Status. Gone from VISE Menu: the pages Skate: debug /
 // bake / bake detail / size / radius / rails editor / card position. Their rows live in the skate menu (Settings,
 // Rails editor, Debug), except the ones removed for good: A/B Keep cars, the three input probes, Sample ground now,
@@ -4702,8 +4702,8 @@ void try_attach_menu() {
     // review M2: the card ignores the pad while VISE Menu is open; without is_menu_open (ABI 1.0) the row is left out
     const bool has_open = ext->size >= sizeof(MenuExtV1) && ext->is_menu_open;
     if (ext->register_submenu(kPageId, "Skate",
-                              "Skate 3 skating. Everything else is in the skate menu: LB + Back on the pad (Board, "
-                              "Teleport, Ramps, Park editor, Free camera, Settings, Rails editor, Debug). Log: [skate].",
+                              "Skate 3 skating. Everything else is in the skate menu: LB + d-pad right (default) on the pad (Board, "
+                              "Teleport, Settings, Park editor, Debug). Log: [skate].",
                               &p.page) != VISE_OK)
         return;
     const bool sl = pad_menu::start_left();  // 2026-12-09 cardstyle2: the chord's side follows pad_menu_start_dpad
@@ -4716,7 +4716,9 @@ void try_attach_menu() {
                              : "Starts skating where you stand (also: LB + d-pad right).", kRStart},
         {"Stop skating", sl ? "Stops skating (also: LB + d-pad left while riding), restores the camera and player."
                             : "Stops skating (also: LB + d-pad right while riding), restores the camera and player.", kRStop},
-        {"Open skate menu", "Opens / closes the skate menu (also: LB + Back). It takes the pad once VISE Menu is closed.", kRMenu},
+        {"Open skate menu", sl ? "Opens / closes the skate menu (also: LB + d-pad right). It takes the pad once VISE Menu is closed."
+                               : "Opens / closes the skate menu (also: LB + d-pad left). It takes the pad once VISE Menu is closed.",
+         kRMenu},
         {"Status (logged)", "Logs the full status ([skate] in the log).", kRStatus},
     };
     for (const auto& row : rows) {
@@ -4935,11 +4937,9 @@ void tick_body() {
             latched |= static_cast<uint16_t>(b & (kXDpadLeft | kXDpadRight));
         }
         lr_mask = latched;
-        // 2026-12-11 menu-cleanup: LB + Back (either pressed last), LB + the other d-pad side, or VISE Menu "Open skate
+        // 2026-12-11 lb-menu: LB + d-pad right (the other side from start / stop; set above) or VISE Menu "Open skate
         // menu" = the skate menu: the card as a static menu (pad_menu.cpp) when the overlay can draw, else the game's
-        // list menu (skate_ui.cpp).
-        constexpr uint16_t kMenuChord = kXBack | kXLShoulder;
-        if ((b & kMenuChord) == kMenuChord && (rise & kMenuChord)) menu_chord = "Back";
+        // list menu (skate_ui.cpp). LB + Back no longer does anything.
         if (r & kRMenu) menu_chord = "(VISE Menu row)";
         if (menu_chord) {
             const bool card = pad_menu::takes_menu() && !skate_ui::menu_open();
@@ -4960,7 +4960,7 @@ void tick_body() {
             hard_end = 0;
         }
     }
-    {  // 0.5.0 skate list menu (Back + LB; 0.7.0 also LB + d-pad left): opening needs a free (or skating) player on foot
+    {  // 0.5.0 skate list menu (LB + d-pad right; 2026-12-11: LB + Back removed): opening needs a free (or skating) player on foot
         bool can_open = false;
         if (lb_left_edge || skate_ui::menu_open())
             can_open = !skate_ui::park_busy() && blocked(player_ped()) == nullptr;

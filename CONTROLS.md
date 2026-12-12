@@ -2,16 +2,16 @@
 
 How to ride, find your way around and build with vise-skate (Skate 3 skating in GTA VI). Everything here works with a
 controller. Button names are the ones printed on an Xbox pad: **LB / RB** (bumpers), **LT / RT** (triggers),
-**A B X Y**, **D-pad**, **L3 / R3** (click a stick), **Back** (the View button). Skating itself has no keyboard
+**A B X Y**, **D-pad**, **L3 / R3** (click a stick), **Back** (the View button; only the park editor uses it). Skating itself has no keyboard
 controls; keyboard keys are listed only where they exist.
 
-Almost everything starts from **LB**. Hold it and a card with buttons and pages appears at the bottom of the screen.
+Almost everything starts from **LB**. Hold it while the board is out and the buttons you can use are listed at the bottom right of the screen.
 
 ## Contents
 
 - [Cheat sheet](#cheat-sheet)
 - [Your first ride (1 minute)](#your-first-ride-1-minute)
-- [The LB card](#the-lb-card)
+- [The LB key list](#the-lb-key-list)
 - [The skate menu](#the-skate-menu)
 - [Riding](#riding)
 - [I want to...](#i-want-to)
@@ -37,10 +37,10 @@ Almost everything starts from **LB**. Hold it and a card with buttons and pages 
 | **Right stick** flick | Ollie and flip tricks (Skate 3's flick-it) |
 | **LT / RT** in the air | Grab |
 | **B** | Brake |
-| Hold **LB** | Show the skate card |
-| **LB** + **Back** | Open / close the skate menu (boards, teleports, ramps, park editor, settings, ...) |
-| **LB** + **A** / **LB** + **X** | Speed boost / jump boost |
-| **LB** + **B** | Gun mode on / off |
+| Hold **LB** | Show the key list |
+| **LB** + **D-pad right** | Open / close the skate menu (boards, teleports, settings, park editor, debug) |
+| **LB** + **A** / **LB** + **X** | Speed / jump boost |
+| **LB** + **B** | Aim gun: gun mode on / off |
 
 ## Your first ride (1 minute)
 
@@ -52,36 +52,40 @@ Almost everything starts from **LB**. Hold it and a card with buttons and pages 
 6. Press **B** to slow down.
 7. To finish, hold **LB** and press **D-pad left** again. The board is put away.
 
-## The LB card
+## The LB key list
 
-Hold **LB** to show the card; let go to hide it. It has one page: the quick actions.
+With the board out (skating, or standing with the board in hand), hold **LB** and the buttons you can use are listed as plain text at the bottom right of the screen (no card, no
+background; description on the left, the button icon on the right); let go to hide it. It is the same list on foot and while riding. A line is **white** when it works right
+now and **grey** when it doesn't (for example **Speed** and **Jump** are grey on foot, **Aim gun** is white only while
+gun mode is on, **Start / stop skating** is white while you skate).
 
 | Press (while holding LB) | Does |
 |---|---|
-| **D-pad left** | Start or stop skating |
+| **A** | Speed boost (riding) |
+| **X** | Jump boost (riding) |
+| **B** | Aim gun: gun mode on / off (riding) |
+| **L3** | Camera high / low (riding) |
+| **R3** | Stance regular / goofy (riding) |
+| **D-pad up** (tap) | Go to the marker (riding) |
 | **D-pad down** | Place a marker (riding) |
-| **D-pad up** (tap) | Go back to the marker (riding) |
-| **A** / **X** | Speed boost / jump boost |
-| **B** | Gun mode on / off |
-| **L3** / **R3** | Camera high / low; stance regular / goofy |
-| **Back**, or **D-pad right** | Open the skate menu (below) |
+| **D-pad left** | Start or stop skating |
+| **D-pad right** | Open the skate menu (below) |
 
-Good to know:
+Without the board out (before you start skating, or after you put it away), LB shows the game's usual weapon wheel with only a small skate slot, as before.
 
-- On foot, before you start skating, LB shows only a small slot, not the full card. The full card appears once the
-  board is out.
-- The card needs the game in **borderless or windowed** mode. In exclusive fullscreen it is invisible.
+The list needs the game in **borderless or windowed** mode. In exclusive fullscreen it is invisible.
 
 ## The skate menu
 
-**LB** + **Back** opens the skate menu. It stays open: you can let go of LB. It works on foot and while riding.
+**LB** + **D-pad right** opens the skate menu. It stays open: you can let go of LB. It works on foot and while riding.
+It is a list about half the screen wide, to the right of the minimap.
 
 | Press | Does |
 |---|---|
 | **D-pad up / down** | Move through the list (hold to scroll) |
 | **A** | Open / choose / toggle the highlighted row |
 | **B** | Back one list. On the first list: close the menu |
-| **LB** + **Back** again | Close the menu |
+| **LB** + **D-pad right** again | Close the menu |
 
 While the menu is open your D-pad and face buttons go to the menu, not to the skater. On foot, the game's own
 controls pause while it is open. It also closes when you pause, and after a pick that takes you somewhere (teleport,
@@ -91,23 +95,23 @@ park editor, free camera).
 |---|---|---|
 | **Board** | Pick the board model | **A** opens a group (Boards, Jokes, Weapons), **A** picks a board (saved for next time) |
 | **Teleport** | Jump to saved spots | **A**: go there. **X**: save where you stand. **Y**: delete a saved spot (built-in spots can't be deleted) |
-| **Ramps** | Drop ramps in front of you | See [build a skate park](#build-a-skate-park) |
-| **Park editor (free camera)** | Opens the park editor | See [build a skate park](#build-a-skate-park) |
-| **Free camera (World Labels)** | Starts / stops the world label camera | Needs the `world_labels.luau` script, see [label things](#label-things-in-the-world-and-add-them-to-the-park-editor) |
-| **Settings** | Fall mode, Skate 3 sounds, world collision, hit reactions, hide hat / props, **Card position** (move the LB card, save to the ini) | **A** toggles |
-| **Rails editor** | Add your own rails, hide park rails | **A** runs the row |
-| **Debug** | Collision checks and logs | See below |
+| **Settings** | Fall mode, Skate 3 sounds, world collision, hit reactions, hide hat / props, **Card position** (move the menu, save to the ini) | **A** toggles |
+| **Park editor (free camera)** | Opens the park editor (ramps are in its palette) | See [build a skate park](#build-a-skate-park) |
+| **Debug** | Collision checks, logs, the world label camera and the rails editor | See below |
 
 **Debug** has: three collision rows (Skater body, GTA ped, Board deck: **A** shows it, **X** / **B** / **Y** change
 whether it collides while skating / walking / falling; on these three rows **B** does not go back), "Show Skate
 collision" and layer checkboxes (world, static objects, dynamic objects, rails, cars and NPCs), "Mark aimed" (aim at
 an object; **A** = solid, right shape, **X** = solid, wrong shape, **Y** = not solid; the verdict is saved as a note
-and A/X make that model solid), "Show directions", "World cache: exact map collision", and two more lists:
+and A/X make that model solid), "Show directions", "World cache: exact map collision",
+**Free camera (World Labels)** (starts / stops the world label camera; needs the `world_labels.luau` script, see
+[label things](#label-things-in-the-world-and-add-them-to-the-park-editor)), **Rails editor** (add your own rails, hide
+park rails; **A** runs the row), and two more lists:
 **A/B switches** (legend window, wall rays, fine ground probes, rails, rail prop scan, cars / peds bodies, ped body
 shapes, skating pose, use baked cells) and **Logs and tools** (perf profile, runtime verbose log, log panel, status,
 world stats, character report, rail logs, test board). You can ignore all of these for normal riding.
 
-In exclusive fullscreen the card can't draw; **LB** + **Back** then opens the game's own small list menu instead
+In exclusive fullscreen the menu can't draw; **LB** + **D-pad right** then opens the game's own small list menu instead
 (Board, Teleport: skate park, Ramps, Mark aimed object, Start skating).
 
 ## Riding
@@ -162,7 +166,7 @@ the ini (`wipeouts`).
 
 1. On foot, before you start skating, equip a gun.
 2. Start skating.
-3. **LB** + **B**: gun mode on (the card shows "Gun: On (LT aim, RT fire)").
+3. **LB** + **B**: gun mode on (the key list shows "Aim gun: On").
 4. Hold **LT** to aim (the game's camera and crosshair take over; the right stick aims, so no tricks while aiming).
 5. Pull **RT** to fire. An empty clip reloads by itself; **B** while holding LT reloads early.
 6. **LB** + **B** again: gun mode off.
@@ -178,7 +182,7 @@ While riding, on the board, with wheels on the ground:
 | **LB** + **A** | Speed boost (adds speed in the direction you're rolling) |
 | **LB** + **X** | Jump boost (pops you upward) |
 
-Both are refused in the air, while grinding, or off the board; the card says why.
+Both are refused in the air, while grinding, or off the board; the key list says why.
 
 ### change the camera or my stance
 
@@ -196,22 +200,11 @@ once and remembered.
 
 ### build a skate park
 
-Two ways: quick placement from the skate menu, or the park editor (a free camera).
+The park editor is a free camera with a palette (ramps, rails, ledges, bowls, park pieces and more).
 
-**Quick placement** (skate menu > **Ramps**):
+If the palette has no ramps, run Setup again ("Ramp models not generated").
 
-| Row | Does |
-|---|---|
-| **Edit park (free camera) >** | Opens the park editor (below) |
-| **Model: ... >** | Pick what to place. First row "Category" (**A** = next category: Ramps, Rails, Ledges & blocks, Bowls / pipes, Park pieces, Misc) |
-| **Place in front of me** | Places the model 2 m in front of you, facing the way you face |
-| **Rotate nearest** | Turns the nearest placed piece by 45 degrees |
-| **Remove nearest** | Removes the nearest placed piece |
-| **Clear all** | Removes every placed piece |
-
-If the page says "Ramp models not generated: run Setup", run Setup again.
-
-**Park editor.** Open it from the skate menu (**Park editor (free camera)**, also under **Ramps**). If you were
+**Park editor.** Open it from the skate menu (**Park editor (free camera)**). If you were
 skating, skating stops first and starts again when you leave. You are frozen and can't
 be hurt while editing. The card at the bottom always shows the buttons for what you're doing.
 
@@ -274,7 +267,7 @@ palette. *(Park picks: not yet tested in game.)*
 | **A** | Label what you aim at (opens the label menu) |
 | Hold **B** | Leave |
 
-It is also in the skate menu: **LB** + **Back** > **Free camera (World Labels)** (vise-skate presses the script's F8
+It is also in the skate menu: **LB** + **D-pad right** > **Debug** > **Free camera (World Labels)** (vise-skate presses the script's F8
 for you). The script no longer adds a Mods page (F10 / LB + RB) or a VISE Menu entry.
 
 The label menu (**A**):
@@ -305,7 +298,7 @@ everything else is in the [skate menu](#the-skate-menu):
 | Row | Does |
 |---|---|
 | Start skating / Stop skating | Same as **LB** + **D-pad left** |
-| Open skate menu | Same as **LB** + **Back** (close VISE Menu to use it) |
+| Open skate menu | Same as **LB** + **D-pad right** (close VISE Menu to use it) |
 | Status (logged) | Writes the status to the log |
 
 ## Traps and fixes
@@ -313,9 +306,9 @@ everything else is in the [skate menu](#the-skate-menu):
 | Problem | Fix |
 |---|---|
 | Stuck frozen, or walking through things, after you stop skating | Start skating and stop again (**LB** + **D-pad left** twice) |
-| The phone won't open | It is blocked while **LB** is held, while the card is up, and for 2 seconds after you stop skating. Let go of LB and of **D-pad up**, wait, try again |
-| Can't find the Boards / Teleport / Ramps lists | They are in the skate menu: **LB** + **Back** |
-| The LB card doesn't show | Switch the game to borderless or windowed (exclusive fullscreen hides it). On foot it shows only once the board is out |
+| The phone won't open | It is blocked while **LB** is held, while the key list is up, and for 2 seconds after you stop skating. Let go of LB and of **D-pad up**, wait, try again |
+| Can't find the Boards / Teleport lists | They are in the skate menu: **LB** + **D-pad right** |
+| The LB key list or the skate menu doesn't show | Switch the game to borderless or windowed (exclusive fullscreen hides them) |
 | LB + D-pad left does nothing | Get out of the car, finish the cutscene, or wait until you can move freely |
 | Pressing A/X/B with LB held doesn't push/brake | With LB held, face buttons are boosts and gun mode. Let go of LB |
 | Gun mode: LT does nothing | Equip a gun on foot before you start skating |
@@ -352,7 +345,7 @@ worth changing:
 | `deck_coll_skating` | `0` | Board deck collision while skating |
 | `live_static_bounds` | `on` | Use the game's own loaded map collision (experimental) |
 | `live_prop_shapes` | `off` | Read prop and moving-object collision from the game (experimental; `on` covers things like drawbridges and broken objects, not yet tested in game) |
-| `ramps`, `forge` | `1` | Ramps page and park editor on / off |
+| `ramps`, `forge` | `1` | Ramp models in the park editor, and the park editor, on / off |
 | `forge_invert_y` | `0` | Invert look up/down in the park editor |
-| `legend` | `overlay` | The LB card; `hint` uses the game's hint box, `off` hides it |
+| `legend` | `overlay` | The LB key list and skate menu; `hint` uses the game's hint box, `off` hides it |
 | `fall_guard` | `1` | Put you back on a safe spot if you fall through the map |
