@@ -1081,6 +1081,7 @@ Track* obj_new(const ebounds::Obj& o, ULONGLONG now) {
     t.spawn = o.pos;
     t.tier = ebounds::tier(o.model);  // 2026-12-10 (user)
     t.extra = o.extra;                // 2026-12-11 bnd_props_all
+    s.sec.pa_new += o.extra;
     s.by_id[t.id] = key;
     obj_refresh(t, o, now);
     return &t;
@@ -1118,14 +1119,15 @@ void obj_erase(std::map<std::pair<uint64_t, uint64_t>, Track>::iterator it, cons
 }
 
 // 2026-12-09 dynobj2: at bnd_props_max, the farthest tracked prop (not matched by this scan, not knocked) farther than
-// `d` + 2 m gives its slot to a nearer one. True when one was dropped.
-bool obj_evict_farther(float d, const std::vector<const Track*>& taken, ULONGLONG now) {
+// `d` + 2 m gives its slot to a nearer one. True when one was dropped. 2026-12-11 bnd_props_all: `extra` picks the
+// pool: an extra only evicts extras, a listed prop only listed ones (each pool has its own bnd_props_max).
+bool obj_evict_farther(float d, const std::vector<const Track*>& taken, ULONGLONG now, bool extra) {
     State& s = S();
     auto farthest = s.tracks.end();
     float fd = d + 2.0f;
     for (auto it = s.tracks.begin(); it != s.tracks.end(); ++it) {
         const Track& t = it->second;
-        if (!t.obj || now < t.follow_until || t.tier == mover::kMover ||  // 2026-12-10 (user): movers stay
+        if (!t.obj || t.extra != extra || now < t.follow_until || t.tier == mover::kMover ||  // 2026-12-10 (user): movers stay
             std::find(taken.begin(), taken.end(), &t) != taken.end())
             continue;
         if (t.dist > fd) fd = t.dist, farthest = it;
@@ -1234,9 +1236,15 @@ void note_prop(void* rt, const ebounds::Obj& o) {
 int cover_verdict(const ebounds::Obj& o, int& budget) {
     State& s = S();
     if (const auto it = s.pa_cover.find(o.model); it != s.pa_cover.end()) return it->second;
-    if (s.props_off || budget <= 0) return -1;
-    const uintptr_t fn = resolve_fn();
-    if (!fn) return s.props_off = true, -1;
+    const uintptr_t fn = s.props_off ? 0 : resolve_fn();
+    if (!fn) {
+        static bool said = false;
+        if (!said) said = true, DLOGW("bnd_props_all=cover: ResolveEntity is off (signature / earlier fault): no extra "
+                                      "props load in cover mode this session");
+        s.props_off = true;
+        return -1;
+    }
+    if (budget <= 0) return -1;
     --budget;
     const uintptr_t e = seh_resolve(fn, o.h.lo, o.h.hi);
     if (e == UINTPTR_MAX) {
@@ -1247,7 +1255,12 @@ int cover_verdict(const ebounds::Obj& o, int& budget) {
     const uint64_t inst = e ? read_q(e + 0x38) : 0, arch = inst ? read_q(inst + 8) : 0;
     if (!arch) return -1;
     const uint32_t type = static_cast<uint32_t>(read_q(arch + 0x28));
-    const int8_t v = ((type & 0x10) || type == 0x3e) && model_longest(o.model) >= 0.3f ? 1 : 0;
+    const bool flag_solid = (type & 0x10) || type == 0x3e;
+    if (flag_solid && !model_dims(o.model).ok) {  // dims not readable yet (model streaming?): ask again, don't cache
+        S().dims.erase(o.model);
+        return -1;
+    }
+    const int8_t v = flag_solid && model_longest(o.model) >= 0.3f ? 1 : 0;
     s.pa_cover[o.model] = v;
     return v;
 }
@@ -1343,8 +1356,9 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
     s.sec.o_found += static_cast<uint32_t>(objs.size());
     std::sort(objs.begin(), objs.end(),
               [&](const ebounds::Obj& a, const ebounds::Obj& b) { return dist3(a.pos, me) < dist3(b.pos, me); });
-    int count = 0;
-    for (const auto& kv : s.tracks) count += kv.second.obj;
+    int counts[2] = {0, 0};  // 2026-12-11 bnd_props_all: tracked listed props / extras, bnd_props_max each
+    for (const auto& kv : s.tracks)
+        if (kv.second.obj) ++counts[kv.second.extra];
     std::vector<const Track*> taken;
     for (const ebounds::Obj& o : objs) {
         if (ramps::owns_entity(o.h)) continue;  // 2026-12-09 forge: ramps.cpp sends its exact triangles (no double)
@@ -1358,16 +1372,15 @@ void scan_props(const vise::Vec3& me, ULONGLONG now, void* rt) {
         }
         Track* t = obj_match(o, s.cfg.obj_match_m, taken, now);
         if (!t && o.extra && !gate(o.pos, 1.0f)) continue;
-        if (!t && o.extra) ++s.sec.pa_new;
         if (t) {
             (t->h.lo == o.h.lo && t->h.hi == o.h.hi ? s.sec.o_by_handle : s.sec.o_by_place) += 1;
             note_unlisted_move(*t, o, now);  // 2026-12-11 (user): shadow log of non-pattern objects that move
             obj_refresh(*t, o, now);
-        } else if (count < bc.props_max || ebounds::tier(o.model) == mover::kMover) {  // 2026-12-10 (user): movers always
+        } else if (counts[o.extra] < bc.props_max || ebounds::tier(o.model) == mover::kMover) {  // 2026-12-10 (user): movers always
             t = obj_new(o, now);
-            ++count;
+            ++counts[o.extra];
             ++s.sec.o_new;
-        } else if (obj_evict_farther(dist3(o.pos, me), taken, now)) {  // 2026-12-09 dynobj2: nearest props first
+        } else if (obj_evict_farther(dist3(o.pos, me), taken, now, o.extra)) {  // 2026-12-09 dynobj2: nearest props first
             t = obj_new(o, now);
             ++s.sec.o_new;
             ++s.sec.o_evicted;
@@ -2086,8 +2099,13 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
     const bool parts_on = parts_active();
     int taken = 0, posed = 0;    // bodies + peds as parts (dyn_max), peds posed from bones (dyn_ped_bones_max)
     uint32_t ped_body = 0, ped_col = 0, ped_box = 0;
+    // 2026-12-11: sv_set_dynamic_bodies refuses the whole call above 128 bodies. Cars / peds (dyn_max) and movers are
+    // never dropped for it: plain props get what is left (nearest first).
+    int props_left = 128 - s.cfg.max_bodies;
+    for (const Track* t : nearby) props_left -= t->obj && t->tier == mover::kMover;
     for (Track* t : nearby) {
-        if (s.bodies.size() >= 128) break;  // 2026-12-11: sv_set_dynamic_bodies refuses the whole call above 128
+        const bool plain_prop = t->obj && t->tier != mover::kMover;
+        if (plain_prop && props_left <= 0) continue;
         if (!t->obj && taken >= s.cfg.max_bodies) continue;  // 2026-12-09 dynobj: props have their own cap
         SvDynamicBody b{};
         if (t->obj) {  // 2026-12-09 dynobj: live pose, else the last body (stale handle)
@@ -2150,6 +2168,7 @@ bool tick(const vise::NativeHandle& player, bool skating, HMODULE rt_mod, void* 
             }
         }
         objs += t->kind == kKindObject;
+        props_left -= plain_prop;
         if (t->extra) s.sec.pa_sent_sum += 1, s.sec.pa_tris_sum += t->exact ? 0u : 12u;  // a box = 12 triangles
         s.bodies.push_back(b);
         // 2026-12-09 dynobj2: props are keyed by identity, not by handle. The handle here made every lookup through
