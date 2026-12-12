@@ -57,6 +57,7 @@ struct Model {
     std::vector<Rail> rails;     // model space
     float lo[3] = {}, hi[3] = {};
     uint32_t n_tris = 0;
+    uint8_t material = 0;        // 2026-12-11 bridge-static: the file's first record's material (one per model)
     bool copied = false;         // the runtime's <low32>.svwc is in place (exact shape in the runtime)
     bool rejected = false;       // 2026-12-10: sticks out of GET_MODEL_DIMENSIONS by > bnd_mismatch_m: the box is used
 };

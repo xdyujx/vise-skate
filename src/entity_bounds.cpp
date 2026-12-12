@@ -281,6 +281,7 @@ bool load(uint64_t key, const Entry& e) {
     std::vector<char> b;
     if (!read_file(s.dir + L"\\" + key_name(key, L"svwc"), b)) return false;
     const bool raw = parse_svwc(b, m.tris);
+    if (raw) m.material = static_cast<uint8_t>(b[20 + static_cast<size_t>(*reinterpret_cast<const uint32_t*>(&b[12])) * 16 + 36]);
     m.n_tris = raw ? static_cast<uint32_t>(m.tris.size() / 9) : e.tris;
     if (raw) build_edges(m);
     std::ifstream rf(s.dir + L"\\" + key_name(key, L"rails"));

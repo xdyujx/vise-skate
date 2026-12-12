@@ -1436,6 +1436,7 @@ uint64_t hash_tris(const std::vector<SvHostTri>& v) {
 // its job thread (rails_clear_async) the set is out (rails::clear_submit) and push_finish() runs on a later tick
 // (push_poll). What the push's log line needs from the compose part travels in g_pctx.
 std::vector<SvHostTri> g_push_all;
+constexpr uint8_t kStaticMoverKind = 22;  // 2026-12-11 bridge-static: push kind of still movers (collision view: static)
 std::vector<uint8_t> g_push_kinds;
 struct PushCtx {
     const char* why = "";
@@ -1461,7 +1462,8 @@ void push_host_world(const char* why) {
     // rebuild; a 3 s throttle for all of them left new floor behind at speed (falls), so floor sources go at once and
     // only the noisy ones (rails, walls, edges, ramps, object collision, deferred) wait push_min_ms
     static constexpr const char* kFloor[] = {"safeguard respawn check", "sample", "world cache", "baked cells",
-                                             "baked layer", "fine", "bail remount check"};
+                                             "baked layer", "fine", "bail remount check",
+                                             "movers"};  // 2026-12-11 bridge-static: a moving leaf's static copy goes at once
     bool urgent = g->push_count == 0;
     for (const char* f : kFloor) urgent = urgent || std::strcmp(why, f) == 0;
     // 0.8.5 (PORT.md section 27): the collision view asks for one compose when it turns on (not throttled; the set is
@@ -1572,6 +1574,7 @@ void push_host_world(const char* why) {
     kinds.resize(all.size(), 7);
     // 2026-12-09 ramps: placed ramps / ledges / rails replace what was raised over their footprints (kind 10)
     ramps::append(all, kinds);
+    dynamic::append_static(all, kinds, kStaticMoverKind);  // 2026-12-11 bridge-static: still movers (drawbridge leaves)
     orails::append_collision(all, &kinds);  // 2026-12-09 rail-editor: user collision prims (kind 9), cleared like the rest
     // 0.8.2 (PORT.md section 24): every non-rail triangle is clipped out of the emitted rails' acceptance volumes
     PushCtx c;
@@ -4211,6 +4214,7 @@ void view_compose_local() {
     for (uint8_t k : wk) kinds.push_back(static_cast<uint8_t>(2 + k));
     kinds.resize(all.size(), 2);
     ramps::append(all, kinds);  // 2026-12-09 ramps
+    dynamic::append_static(all, kinds, kStaticMoverKind);  // 2026-12-11 bridge-static
     orails::append_collision(all, &kinds);  // 2026-12-09 rail-editor
     rails::append(all, &kinds);
     drop_degenerate(all, kinds);
@@ -5292,6 +5296,7 @@ void tick_body() {
             runtime_fault("sv_set_dynamic_bodies / sv_get_dynamic_hits / sv_get_dynamic_impulses");
             stop_skating("dynamic bodies call faulted");
         }
+        if (dynamic::take_static_dirty()) push_host_world("movers");  // 2026-12-11 bridge-static (urgent: kFloor)
         react::tick(GetTickCount64());  // 2026-12-09 reactions: ragdoll waits, car flushes, readbacks
     }
     {

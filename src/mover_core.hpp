@@ -203,6 +203,16 @@ inline void local_of(const Pose& p, const float w[3], float out[3]) {
     }
 }
 
+// 2026-12-11 (user, drawbridge): a still mover is static host world, a moving one a dynamic body. promoted: static
+// now; moving / drift: motion seen since (drift = the pose now vs the promoted one passed `moved`); ok: its file
+// template is the shape in use; still_ms: how long the pose has not changed. Demotion wins over everything.
+enum class StaticStep { kStay, kPromote, kDemote };
+inline StaticStep static_step(bool promoted, bool moving, bool drift, bool ok, unsigned long long still_ms, int static_ms) {
+    if (promoted) return moving || drift || !ok ? StaticStep::kDemote : StaticStep::kStay;
+    return static_ms > 0 && !moving && ok && still_ms >= static_cast<unsigned long long>(static_ms) ? StaticStep::kPromote
+                                                                                                    : StaticStep::kStay;
+}
+
 // Next pose read for a mover: fast while it moved in the last idle_ms, else the slow (prop scan) cadence.
 inline unsigned long long next_read(unsigned long long now, unsigned long long moved_at, int fast_ms, int idle_ms,
                                     int slow_ms) {

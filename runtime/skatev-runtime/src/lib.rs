@@ -1,6 +1,7 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: prop_shapes module and the sv_note_prop_entity export (prop / mover shapes from memory).
+// Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: sv_prop_shape_verdict export (a still mover goes static only when its file template is the shape in use).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: stats module and the sv_get_stats export (live stats for tools/debug-view).
 #![allow(clippy::missing_safety_doc)]
 // The library name is the shipped DLL name (SkateVRuntime.dll) the host loads.
@@ -1875,6 +1876,13 @@ pub unsafe extern "C" fn sv_note_prop_instance(rt: *mut c_void, model_hash: u32,
         }
         key
     })
+}
+
+/// 2026-12-11 (optional export, bridge-static): memory shape vs file template of a model (low 32 bits of the key):
+/// 0 not compared yet, 1 matched, 2 differ, 3 memory only, 4 memory read failed (`prop_shapes::verdict`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_prop_shape_verdict(_rt: *const c_void, model_hash: u32) -> u32 {
+    guard(0, || prop_shapes::verdict(model_hash))
 }
 
 /// What Skate's audio engine is playing (sound classes with level and share
