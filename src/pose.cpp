@@ -403,6 +403,8 @@ bool resolve(const TickIn& in, skel::Pose& p) {
     // every start AND stop (the model went 0 <-> model); now once per skeleton / model, pre-warmed while idle
     transition::Scope ts_rb("pose.skeleton_rebuild");
     ++g_rebuilds;
+    LARGE_INTEGER t_rb;  // 2026-12-11 pose stall: rebuild / bone read ms in the skeleton line
+    QueryPerformanceCounter(&t_rb);
     if (in.model != g_s.flags_model) {  // 0.7.1: per-model pose_skip_<model16hex> / pose_bind_<model16hex>
         g_s.flags_model = in.model;
         char k[64];
@@ -418,10 +420,13 @@ bool resolve(const TickIn& in, skel::Pose& p) {
     skip_pre.insert(skip_pre.end(), g_s.model_skip.begin(), g_s.model_skip.end());
     bind_pre.insert(bind_pre.end(), g_s.model_bind.begin(), g_s.model_bind.end());
     std::vector<skel::Bone> bones;
+    LARGE_INTEGER t_rd;
+    QueryPerformanceCounter(&t_rd);
     if (!skel::read_bones(p, bones, why)) {
         PWARN("pose: bones unreadable: %s", why.c_str());
         return false;
     }
+    const double read_ms = qpc_us_since(t_rd) / 1000.0;
     const uint32_t n = p.total;
     std::vector<int> depth(n, -1);
     for (uint32_t i = 0; i < n; ++i) {  // depth by walking up (bounded)
@@ -613,9 +618,10 @@ bool resolve(const TickIn& in, skel::Pose& p) {
     }
     build_rolls();
     PLOG("pose: skeleton %p: %u bones, %u slots, %u SKEL_/RB_ bones with a slot (posed from the runtime), %u left to "
-         "the game (pose_skip %s), %u held at bind (pose_bind %s); the other animated bones follow their parents",
+         "the game (pose_skip %s), %u held at bind (pose_bind %s); the other animated bones follow their parents; "
+         "rebuilt in %.1f ms (bone reads %.1f ms)",
          reinterpret_cast<void*>(p.skel), p.total, p.slots, posed, g_s.skipped, join(skip_pre).c_str(), held,
-         join(bind_pre).c_str());
+         join(bind_pre).c_str(), qpc_us_since(t_rb) / 1000.0, read_ms);
     // 2026-12-09 fix: only a complete rebuild may reach the runtime; every rebuild invalidates the files written so
     // far this session (same folder name, other parents) and makes the ride / pre-warm send the character again
     g_s.skel_complete = p.slots * 2 >= p.total && posed >= 90;

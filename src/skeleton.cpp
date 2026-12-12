@@ -194,6 +194,13 @@ bool rd(uintptr_t at, T& v) noexcept {
     return region_ok(at, sizeof(T), false) && copy_guarded(&v, reinterpret_cast<const void*>(at), sizeof(T));
 }
 
+// 0.8.0 range cache (defined with range_ok below the hook state); declared here for read_bones
+struct RangeCache {
+    uintptr_t lo = 0, hi = 0;
+    uint32_t age = 0;
+};
+bool range_ok(RangeCache& rc, uintptr_t p, size_t n, bool write, bool hook = true) noexcept;
+
 bool finite_rec(const Rec& r) {
     for (int i = 0; i < 4; ++i)
         if (!std::isfinite(r.q[i]) || !std::isfinite(r.t[i]) || !std::isfinite(r.s[i])) return false;
@@ -318,6 +325,12 @@ bool read_bones(const Pose& p, std::vector<Bone>& out, std::string& why) {
     std::vector<int16_t> slot(p.total), parent(p.total);
     if (!read_bytes(p.slot_table(), slot.data(), p.total * 2) || !read_bytes(p.parent_table(), parent.data(), p.total * 2))
         return why = "slot / parent tables unreadable", false;
+    // 2026-12-11 pose stall: names through a range cache and the records in one copy (was a VirtualQuery walk per name
+    // and two per animated bone, ~2500 per rebuild: 100-314 ms on the tick while streaming held the address-space lock)
+    RangeCache rc_name;
+    static_assert(sizeof(Rec) == 0x30, "pose record size");
+    std::vector<Rec> recs(size_t(p.slots) * 2 + 1);  // [K locals][root][K objects]
+    const bool recs_ok = read_bytes(p.buf, recs.data(), recs.size() * sizeof(Rec));
     uint32_t base_index = 0;
     for (uint32_t part = 0; part < p.parts; ++part) {
         uintptr_t bones = 0;
@@ -337,12 +350,12 @@ bool read_bones(const Pose& p, std::vector<Bone>& out, std::string& why) {
             std::memcpy(&b.id16, r + 0x4A, 2);
             uintptr_t name = 0;
             std::memcpy(&name, r + 0x30, 8);
-            if (name && region_ok(name, 1, false)) {
+            if (name && range_ok(rc_name, name, 1, false, false)) {
                 char tmp[64] = {};
                 // a name can sit at a page end: copy what is readable, byte range checked once per page
                 const size_t room = std::min<size_t>(63, 0x1000 - (name & 0xFFF));
                 size_t n = room;
-                if (room < 63 && region_ok(name + room, 1, false)) n = 63;
+                if (room < 63 && range_ok(rc_name, name + room, 1, false, false)) n = 63;
                 if (copy_guarded(tmp, reinterpret_cast<const void*>(name), n)) {
                     tmp[63] = 0;
                     for (size_t k = 0; k < 63 && tmp[k]; ++k)
@@ -358,9 +371,10 @@ bool read_bones(const Pose& p, std::vector<Bone>& out, std::string& why) {
         Bone& b = out[i];
         b.slot = slot[i];
         b.parent = parent[i];
-        if (b.slot >= 0 && static_cast<uint32_t>(b.slot) < p.slots) {
-            b.live = read_rec(p.local_at(b.slot), b.local) && read_rec(p.object_at(b.slot), b.object) &&
-                     finite_rec(b.local) && finite_rec(b.object);
+        if (recs_ok && b.slot >= 0 && static_cast<uint32_t>(b.slot) < p.slots) {
+            b.local = recs[size_t(b.slot)];
+            b.object = recs[size_t(p.slots) + 1 + size_t(b.slot)];
+            b.live = finite_rec(b.local) && finite_rec(b.object);
         }
     }
     return true;
@@ -1257,14 +1271,10 @@ struct Hook {
 // (VirtualAlloc / VirtualFree / VirtualProtect) holds exclusively: the anim job could wait on it. Now a range is walked
 // once and cached; the walk runs again only when the pointer leaves the cached range or every kRangeTtl calls (the
 // writes stay under SEH: a fault switches posing off as before). Used only under `reading` (one thread at a time).
-struct RangeCache {
-    uintptr_t lo = 0, hi = 0;
-    uint32_t age = 0;
-};
 constexpr uint32_t kRangeTtl = 240;  // ~4 s at 60 fps
 RangeCache g_rc_buf, g_rc_src, g_rc_diag;
 
-bool range_ok(RangeCache& rc, uintptr_t p, size_t n, bool write, bool hook = true) noexcept {
+bool range_ok(RangeCache& rc, uintptr_t p, size_t n, bool write, bool hook) noexcept {
     if (p < 0x10000 || n == 0 || p + n < p) return false;
     if (rc.hi && p >= rc.lo && p + n <= rc.hi && ++rc.age < kRangeTtl) return true;
     if (hook) g_h.vq_calls.fetch_add(1, std::memory_order_relaxed);
