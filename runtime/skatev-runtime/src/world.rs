@@ -186,7 +186,7 @@ impl StaticWorld {
             if in_place { ", sidecars kept" } else { "" },
             build.elapsed().as_millis()
         ));
-        area.note = note;
+        area.note = format!("{note} ({})", area.note);
         area.bounds = bounds;
         Ok(area)
     }
@@ -220,7 +220,8 @@ impl StaticWorld {
         let walked = t0.elapsed();
         let (tris, m) = crate::static_bounds::merge(&walk.tris, &walk.fail_boxes, host, p, half);
         let sig = crate::static_bounds::host_sig(host, &m.fallback);
-        let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new() };
+        let merging = t0.elapsed() - walked;
+        let merged =HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new() };
         let mut area = self.around_host(&merged, center)?;
         let line = format!(
             "live static bounds: area around ({:.0}, {:.0}): {} pieces ({} failed, {} stale{}), {} live triangles + {} host (non-tile) + {} tile triangles kept ({} dropped, {} cells tiles-only, {} cells with tile fallback); walk {} ms, built {} ms{}",
@@ -239,7 +240,7 @@ impl StaticWorld {
             walked.as_millis(),
             (t0.elapsed() - walked).as_millis(),
             area.changed.map_or(String::new(), |n| format!(", {n} triangles changed"))
-        );
+        ) + &format!("; merge {} ms, then {}", merging.as_millis(), area.note);
         on.log(&line);
         {
             use crate::stats::*; // 2026-12-11 live stats
@@ -248,7 +249,7 @@ impl StaticWorld {
                 set(i, v as u64);
             }
         }
-        area.note = format!("{line}; {}", area.note);
+        area.note = line;
         on.record_build(Some(crate::static_bounds::Built { pieces: walk.pieces, cells: m.fallback, sig }));
         Ok(area)
     }
@@ -292,12 +293,20 @@ impl StaticWorld {
         if !tris.iter().any(|t| svwc::clean::floor_at(t, p).is_some_and(|z| (z - center.z).abs() < 4.0)) {
             note.push_str(&format!("; NO FLOOR under ({:.1}, {:.1}, {:.1})", p[0], p[1], center.z));
         }
+        let pick = t.elapsed();
         crate::ground_at::publish(crate::ground_at::GroundIndex::build(tris.iter().map(|t| (t.v, t.material))));
+        let ground = t.elapsed() - pick;
         let mut area = build_area_reusing(center, tris.iter().map(|t| (t.v, crate::surfaces::tag(t.material, None))), &mut self.reuse);
         if let Some(n) = area.changed {
             note.push_str(&format!("; {n} triangles changed since the last build, the rest reused"));
         }
-        note.push_str(&format!("; built {} ms", t.elapsed().as_millis()));
+        note.push_str(&format!(
+            "; built {} ms (pick {}, ground index {}, {})",
+            t.elapsed().as_millis(),
+            pick.as_millis(),
+            ground.as_millis(),
+            area.note
+        ));
         area.note = note;
         Ok(area)
     }
@@ -321,15 +330,27 @@ pub fn build_area_tagged(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3]
 /// where the triangles changed since the build `cache` holds (`reuse`); the
 /// result is the same as a build from scratch.
 pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3], u32)>, cache: &mut crate::reuse::AreaCache) -> Area {
+    // stage split for the log (2026-12-11 rebuild cost): ms per stage since the previous lap
+    let mut lap = std::time::Instant::now();
+    let mut stages = String::from("stages ms:");
+    let mut mark = |name: &str| {
+        stages.push_str(&format!(" {name} {}", lap.elapsed().as_millis()));
+        lap = std::time::Instant::now();
+    };
     let (gta, surfaces): (Vec<[Vec3; 3]>, Vec<u32>) = tris
         .map(|(t, tag)| (t.map(Vec3::from_array), tag))
         .filter(|(p, _)| p.iter().all(|v| v.is_finite())
             && (p[1] - p[0]).cross(p[2] - p[0]).length_squared() > 1e-10)
         .unzip();
+    mark("input");
     let (dirty, keys) = cache.diff(&gta);
+    mark("diff");
     let (found, census) = rails::find_metres_reusing(&gta, &dirty, &mut cache.rails);
+    mark("rails");
     let grid = crate::grid::XyGrid::triangles(curbs::CELL, &gta);
+    mark("grid");
     let curbs::Bevels { triangles: bevel_tris, sources, buried, census: bevels } = curbs::bevels_reusing(&gta, &grid, &dirty, &mut cache.curbs);
+    mark("curbs");
     // The ply filters' answers, and the keys of what they dropped for the next build.
     let set = |found: &[usize]| found.iter().map(|&i| keys[i]).collect::<rustc_hash::FxHashSet<u64>>();
     let interior = crate::plies::interior_reusing(&gta, &grid, |i, pad| dirty.kept(&gta[i], keys[i], pad, &cache.interior));
@@ -338,6 +359,7 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
     cache.caps = set(&caps);
     let solids = crate::plies::buried_faces_reusing(&gta, |i, pad| dirty.kept(&gta[i], keys[i], pad, &cache.buried));
     cache.buried = set(&solids);
+    mark("plies");
     // Rails were found on the full GTA set; buried risers then leave the
     // collision (their bevels cover them).
     let mut keep = vec![true; gta.len()];
@@ -353,6 +375,7 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
         .chain(bevel_tris.iter().zip(&sources).map(|(t, &i)| (*t, surfaces[i] | skate_host::bridge::NO_GRIND_TAG)))
         .collect();
     spatial_order(&mut collision);
+    mark("order");
     Area {
         tags: collision.iter().map(|(_, s)| *s).collect(),
         center,
@@ -367,7 +390,7 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
             .collect(),
         census,
         bevels,
-        note: String::new(),
+        note: stages,
         bounds: Vec::new(),
         changed: dirty.compared().then_some(dirty.changed),
     }
@@ -592,6 +615,29 @@ mod tests {
         for chunk in t.chunks(64) {
             let first = chunk[0].0[0].x > 400.0;
             assert!(chunk.iter().all(|(p, _)| (p[0].x > 400.0) == first), "chunk mixes clusters");
+        }
+    }
+
+    /// Stage split of a real area build (2026-12-11 rebuild cost). SKATEV_BENCH_TRIS = a triangle file (40-byte
+    /// SvHostTri records, e.g. the park census `park_structures.bin` or a "Rails: dump host world" file; game-derived,
+    /// not in the repo). Builds it from scratch, then again with 240 triangles moved (a typical asked rebuild).
+    /// cargo test --release -p skatev-runtime area_build_stage_split -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs SKATEV_BENCH_TRIS"]
+    fn area_build_stage_split() {
+        let b = std::fs::read(std::env::var("SKATEV_BENCH_TRIS").expect("SKATEV_BENCH_TRIS")).expect("read");
+        let f = |o: usize| f32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        let mut tris: Vec<([[f32; 3]; 3], u32)> =
+            (0..b.len() / 40).map(|i| (std::array::from_fn(|v| std::array::from_fn(|k| f(i * 40 + v * 12 + k * 4))), 0)).collect();
+        let c = Vec3::from_array(tris[0].0[0]);
+        let mut cache = crate::reuse::AreaCache::default();
+        for round in 0..3 {
+            let t = std::time::Instant::now();
+            let a = build_area_reusing(c, tris.iter().copied(), &mut cache);
+            println!("round {round}: {} triangles in, {} out, {:?} changed, {} ms total; {}", tris.len(), a.triangles.len(), a.changed, t.elapsed().as_millis(), a.note);
+            for t in tris.iter_mut().take(240) {
+                t.0[0][2] += 0.01;
+            }
         }
     }
 

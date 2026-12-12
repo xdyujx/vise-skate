@@ -348,6 +348,9 @@ Config load_config(const std::wstring& path, const std::wstring& bin, bool& foun
         SetEnvironmentVariableW(L"SKATEV_LIVE_STATIC_BOUNDS", lsb == "on" ? L"on" : L"shadow");
         g_live_bounds_on = lsb == "on";
     }
+    // 2026-12-11: least seconds between two asked live-bounds rebuilds (static_bounds.rs rebuild_gap; empty = its 5)
+    if (const std::string gap = ini_str(path, "live_rebuild_gap_s", ""); !gap.empty())
+        SetEnvironmentVariableW(L"SKATEV_LIVE_REBUILD_GAP_S", std::wstring(gap.begin(), gap.end()).c_str());
     // 2026-12-11: props' / movers' shapes from GTA's memory (prop_shapes.rs; world_dynamic looks up
     // sv_note_prop_entity only when the variable is set)
     if (const std::string lps = ini_str(path, "live_prop_shapes", "off"); lps == "shadow" || lps == "on")

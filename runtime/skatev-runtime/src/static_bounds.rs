@@ -687,6 +687,22 @@ const TELEPORT: f32 = 200.0;
 /// Walk failures in a row that switch the live source off for the session.
 const MAX_WALK_FAILS: u32 = 3;
 const CELL: f32 = 64.0;
+/// A piece loaded, gone or replaced this close to the skater rebuilds at once, whatever the gap (floor under them).
+pub const URGENT: f32 = 8.0;
+
+/// Least time between two asked rebuilds (pieces or host set changed; recentres, settles and teleports are not
+/// asked here and never wait): `SKATEV_LIVE_REBUILD_GAP_S`, from vise-skate.ini `live_rebuild_gap_s` (0 = no gap,
+/// the old ask-after-every-build). 2026-12-11 logs: asks came every 1-2 s, 90% for a few hundred triangles, while a
+/// build costs 0.4-1.6 s whatever the change; 5 s caps asked builds at 12 / min.
+pub fn rebuild_gap() -> Duration {
+    let s = std::env::var("SKATEV_LIVE_REBUILD_GAP_S").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(5.0);
+    Duration::from_secs_f32(s.clamp(0.0, 60.0))
+}
+
+/// Whether an asked rebuild goes now: the gap since the last ask has passed, or the change is under the skater.
+pub fn ask_now(since_last: Option<Duration>, gap: Duration, urgent: bool) -> bool {
+    urgent || since_last.is_none_or(|d| d >= gap)
+}
 
 fn centroid(t: &Tri3) -> [f32; 2] {
     [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0]
@@ -861,6 +877,8 @@ impl On {
         let mut settled_since = Instant::now();
         let mut host_checked = u32::MAX;
         let mut asked = u64::MAX;
+        let (gap, mut last_ask, mut waited) = (rebuild_gap(), None, 0u32);
+        (self.log)(&format!("live static bounds: asked rebuilds at most every {:.1} s, except within {URGENT:.0} m of the skater", gap.as_secs_f32()));
         loop {
             std::thread::sleep(ON_EVERY);
             let (target, host, built, disabled, builds) = {
@@ -898,20 +916,39 @@ impl On {
             }
             // one request per build: the next check after it is installed decides again
             let (Some(b), true, false) = (built, stable, asked == builds) else { continue };
+            // a host generation counts as checked only once it is asked for or changes nothing (a change that waits
+            // for the gap is checked again next time)
+            let mut host_seen = None;
             let why = if changed_near(&b.pieces, &now, t, NEAR) {
                 Some("pieces near the skater changed")
             } else if let Some(h) = host.filter(|h| h.generation != host_checked) {
-                host_checked = h.generation;
+                host_seen = Some(h.generation);
                 let sig = host_sig(&h, &b.cells);
+                if sig == b.sig {
+                    host_checked = h.generation;
+                }
                 (sig != b.sig).then_some(if sig.0 != b.sig.0 { "host set changed (non-tile)" } else { "host tiles changed where live has no floor" })
             } else {
                 None
             };
-            if let Some(why) = why {
-                asked = builds;
-                (self.log)(&format!("live static bounds: rebuild asked: {why}"));
-                self.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+            let Some(why) = why else { continue };
+            let urgent = changed_near(&b.pieces, &now, t, URGENT);
+            if !ask_now(last_ask.map(|a: Instant| a.elapsed()), gap, urgent) {
+                waited += 1;
+                continue;
             }
+            asked = builds;
+            last_ask = Some(Instant::now());
+            if let Some(g) = host_seen {
+                host_checked = g;
+            }
+            (self.log)(&format!(
+                "live static bounds: rebuild asked: {why}{} ({waited} checks waited for the {:.1} s gap)",
+                if urgent { " (under the skater: no gap)" } else { "" },
+                gap.as_secs_f32()
+            ));
+            waited = 0;
+            self.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -1214,6 +1251,22 @@ mod tests {
         assert!(changed_near(&built, &[p(1, 0x1000, 0.0), p(3, 0x3000, 20.0)], [10.0, 10.0], NEAR)); // new piece
         assert!(vanished(&[p(1, 0x1000, 0.0)], &[], [10.0, 10.0]));
         assert!(!vanished(&[p(2, 0x2000, 500.0)], &[], [10.0, 10.0]));
+    }
+
+    #[test]
+    fn asked_rebuilds_wait_for_the_gap_unless_the_change_is_under_the_skater() {
+        let gap = Duration::from_secs(5);
+        assert!(ask_now(None, gap, false)); // first ask
+        assert!(!ask_now(Some(Duration::from_secs(2)), gap, false));
+        assert!(ask_now(Some(Duration::from_secs(5)), gap, false));
+        assert!(ask_now(Some(Duration::ZERO), gap, true));
+        assert!(ask_now(Some(Duration::ZERO), Duration::ZERO, false)); // gap 0 = the old behaviour
+        // a piece 30 m off changes the area (near) but is not urgent; one under the skater is
+        let p = |slot, root, x: f32| Piece { slot, root, lo: [x, 0.0], hi: [x + 10.0, 10.0] };
+        let built = vec![p(1, 0x1000, 0.0)];
+        let far = [p(1, 0x1000, 0.0), p(2, 0x2000, 40.0)];
+        assert!(changed_near(&built, &far, [5.0, 5.0], NEAR) && !changed_near(&built, &far, [5.0, 5.0], URGENT));
+        assert!(changed_near(&built, &[p(1, 0x9000, 0.0)], [5.0, 5.0], URGENT));
     }
 
     #[test]
