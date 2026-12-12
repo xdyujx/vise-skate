@@ -932,6 +932,8 @@ impl On {
                 None
             };
             let Some(why) = why else { continue };
+            // shortcut: only live pieces bypass the gap; host floor (auto-collision fine patches) waits up to it, add a
+            // near-skater host signature if falls show up there
             let urgent = changed_near(&b.pieces, &now, t, URGENT);
             if !ask_now(last_ask.map(|a: Instant| a.elapsed()), gap, urgent) {
                 waited += 1;
