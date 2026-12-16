@@ -7,11 +7,6 @@ use skate_host::bridge::{Controls, Session};
 
 const A: u16 = 0x1000;
 
-fn data_root() -> Option<std::path::PathBuf> {
-    let root = std::env::var_os("SKATEV_DATA_ROOT")?;
-    Some(root.into())
-}
-
 /// A 400 m square at y = 0, wound counterclockwise seen from +Y.
 fn flat() -> Vec<[[f32; 3]; 3]> {
     let l = 200.0;
@@ -55,7 +50,7 @@ fn session(root: &std::path::Path) -> Session {
 #[test]
 #[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
 fn speed_boost_adds_horizontal_speed_on_the_ground() {
-    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let root = crate::skate_data_root();
     let mut s = session(&root);
     ride(&mut s, 120, 30);
     let before = sample(&s);
@@ -85,7 +80,7 @@ fn speed_boost_adds_horizontal_speed_on_the_ground() {
 #[test]
 #[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
 fn jump_boost_launches_from_the_ground_higher_than_an_ollie() {
-    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let root = crate::skate_data_root();
     let (rise, s, states) = jump(&root, 5.0, 180);
     // 5 m/s up: v^2 / 2g ~ 1.27 m ballistic; an ollie measured +0.57 m in game.
     assert!(rise > 0.9, "deck rose only {rise:.3} m");
@@ -97,7 +92,7 @@ fn jump_boost_launches_from_the_ground_higher_than_an_ollie() {
 #[test]
 #[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
 fn jump_boost_25_keeps_its_height_in_the_com_fallback() {
-    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let root = crate::skate_data_root();
     let (rise, _, _) = jump(&root, 25.0, 420);
     // 25 m/s up: v^2 / 2g ~ 32 m ballistic.
     assert!(rise > 20.0, "deck rose only {rise:.3} m");
@@ -163,7 +158,7 @@ fn along_rail_keeps_the_grind_on_the_rail_and_the_pop() {
 #[test]
 #[ignore = "needs the converted Skate data (SKATEV_DATA_ROOT)"]
 fn jump_boost_in_the_air_adds_height() {
-    let Some(root) = data_root() else { return eprintln!("SKATEV_DATA_ROOT unset: skipped") };
+    let root = crate::skate_data_root();
     let mut s = session(&root);
     ride(&mut s, 60, 30);
     let start = sample(&s).deck_y;

@@ -293,6 +293,8 @@ struct State {
     int32_t tls_slot = -1;
     int frames = 0, submit_retries = 0;
     bool pinned = false;
+    bool task_stuck = false;  // 2026-12-13: a create task left pinned (still running): no automatic respawn after it
+    int respawns = 0;         // 2026-12-13: automatic respawns this ride (capped)
     vise::Vec3 spawn_at{};
     uintptr_t spawn_prog = 0;
     // placement
@@ -1438,6 +1440,7 @@ void spawn_tick() {
         if (++s.frames >= 300) {
             // Never unpin a task that is still running (corrupts the script heap): leave it pinned.
             s.pinned = false;
+            s.task_stuck = true;
             return fail("create task still running after 300 ticks (left pinned)");
         }
     }
@@ -2128,6 +2131,7 @@ void on_start() {
     if (s.st == St::failed) s.st = St::none;  // try again on every start
     s.action = nullptr;  // 2026-12-09 boardhand: log the first state of this ride
     s.far_stay = false;
+    s.respawns = 0;
     begin(Mode::ride);
 }
 
@@ -2250,6 +2254,25 @@ void tick(const SvOutput* out, HMODULE rt_mod, const void* rt) {
     if (s.delete_all_req.exchange(false)) delete_all();
     pending_tick();
     if (s.cfg.enabled) apply_choice();  // 2026-12-09 board picker: live model change
+    // 2026-12-13 (user: "the board was not visible ... my feet were floating"): while skating a ride board always
+    // exists. "Delete all skate boards" (or a failed spawn) left none until the next skating start, and the rider rode
+    // an invisible board. Spawn one again: at most 3 times a ride, 2 / 4 / 8 s apart, never after a create task was
+    // left pinned (a new submit would overwrite its pin and orphan its board) or with the engine checks off.
+    if (s.cfg.enabled && out && (s.st == St::none || s.st == St::failed)) {
+        static ULONGLONG next_respawn = 0;
+        const ULONGLONG now = GetTickCount64();
+        const bool may = !s.task_stuck && (!s.engine_checked || s.engine_ok) && s.respawns < 3;
+        if (may && now >= next_respawn) {
+            next_respawn = now + (2000ull << s.respawns);
+            ++s.respawns;
+            BLOGI("no board while skating (%s): spawning the ride board again (%d of 3 this ride)",
+                  s.st == St::failed ? "the last spawn failed" : "deleted or never spawned", s.respawns);
+            if (s.st == St::failed) s.st = St::none;
+            s.action = nullptr;
+            s.far_stay = false;
+            begin(Mode::ride);
+        }
+    }
     if (s.st == St::refresh || s.st == St::model || s.st == St::submit || s.st == St::wait) spawn_tick();
     if (s.st == St::live) {
         if (!exists(s.ent)) {

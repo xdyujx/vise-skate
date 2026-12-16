@@ -329,3 +329,59 @@ fn contact_workspace_contains_this_ticks_queued_force() {
         RetailReactionCorrections::default()
     );
 }
+
+/// A board rolling into a free host proxy: the board's momentum change against the same roll without the contact
+/// (its own drag), and the proxy's momentum gain (z).
+fn board_into_free_proxy(share: f32) -> (f32, f32) {
+    const PROXY_KG: f32 = 5.0;
+    let rolling = || {
+        let mut parts = bodies();
+        for part in &mut parts {
+            part.rates.linear_velocity = Vector3::new(0.0, 0.0, 2.0);
+        }
+        parts
+    };
+    let deck = rolling()[BodyId::Deck.index()];
+    let mut proxy = deck;
+    proxy.inertia.inverse_mass = 1.0 / PROXY_KG;
+    proxy.rates.position = Vector3::new(deck.rates.position.x, deck.rates.position.y, deck.rates.position.z + 0.5);
+    proxy.rates.linear_velocity = Vector3::ZERO;
+    let touch = Vector3::new(deck.rates.position.x, deck.rates.position.y, deck.rates.position.z + 0.1);
+    // the normal points from the proxy (B) to the board (A): they close at 2 m/s
+    let collision = BoardCollision {
+        body_a: CollisionBody::Board(BodyId::Deck),
+        body_b: CollisionBody::Attached(0),
+        contact: RetailContactInput {
+            position_on_a: touch,
+            position_on_b: touch,
+            normal: Vector3::new(0.0, 0.0, -1.0),
+            restitution: 0.0,
+            static_friction: 0.0,
+            dynamic_friction: 0.0,
+            tag: 0,
+        },
+    };
+    let queue = BoardForceQueue::default();
+    let config = settings(25);
+    let mut free = rolling();
+    BoardStep::default().advance(&mut free, &mut inactive_hook(), &queue, &[], [0.0; 2], config);
+    let mut parts = rolling();
+    BoardStep::default().advance_attached(&mut parts, &mut inactive_hook(), &queue, &[collision], [0.0; 2], config,
+        AttachedStep { bodies: vec![&mut proxy], contacts: &mut [], joints: &mut [], drives: &mut [], external_from: 0,
+            host_contact_scale: &[share] });
+    let momentum = |parts: &[BodySnapshot; BODY_COUNT]| parts.iter().map(|b| b.rates.linear_velocity.z / b.inertia.inverse_mass).sum::<f32>();
+    (momentum(&parts) - momentum(&free), proxy.rates.linear_velocity.z * PROXY_KG)
+}
+
+/// SkateV: a board part meets a host proxy with its response scaled by its `host_contact_scale` share (the board's
+/// share of the rider assembly's mass): the board's momentum changes by that share of what the proxy gains (the rest
+/// of the assembly follows the board), with share 1 by all of it (Newton's third law).
+#[test]
+fn a_host_contact_moves_the_board_by_its_share_of_the_exchange() {
+    for share in [1.0f32, 0.25] {
+        let (board, proxy) = board_into_free_proxy(share);
+
+        assert!(proxy > 0.0, "share {share}: the proxy was not pushed");
+        assert!((board + share * proxy).abs() <= 1e-3 * proxy, "share {share}: board {board} N s, proxy {proxy} N s");
+    }
+}

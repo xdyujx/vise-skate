@@ -37,6 +37,14 @@ timeout: a paused or loading game doesn't tick). Every command except `state` is
 and every `*_ASYNC` native of VISE's native DB (31, incl. the PERSCHAR force spawn of rule 7). The list goes by DB
 name: an async native without `_ASYNC` in its name (a `TASK_*` with a token cell) is not caught, so don't call those.
 
+It also refuses VEHICLE::GET_CLOSEST_VEHICLE (0xC9BAE7E4AD0BA2FC): even with correct arguments, a bare call can fault
+inside the game's native (a null read), and the game dies soon after. To find a parked car, teleport to a known street.
+
+OBJECT::GET_CLOSEST_OBJECT_OF_TYPE (0xB6C9BC961EBC05DD) is not refused. Observed: it returns no handle for map props,
+even when called next to one with the prop's 64-bit model hash. Find map props from the runtime's
+`props_all first load: <name> (<hash>) #id at (...)` lines (an empty name: resolve the hash through the generator's
+names.txt).
+
 **State fields**: `x y z`, `heading` (radians), `skate` (off / activating / active), `runtime_live`, `out_state` (Skate's
 state text), `skate_state` (lifecycle state name), `life_phase`, `possession`, `off_board` (Skate sees the player off
 the board), `grounded` (riding and a "...Ground" state, not a wipeout / bail), `speed` (m/s, flat; 0 when not riding),

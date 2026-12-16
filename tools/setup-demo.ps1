@@ -25,6 +25,7 @@ if ($Mode -eq 'Player') {
         @{ Id = 'skatedata'; Title = 'Convert your Skate 3 data'; Est = 8 },
         @{ Id = 'gen-zdr'; Title = 'Board model (.zdr)'; Est = 3 },
         @{ Id = 'world-index'; Title = 'Prop placement index'; Est = 3 },
+        @{ Id = 'prop-bake'; Title = 'Prop / vehicle collision models'; Est = 3 },
         @{ Id = 'world-cache'; Title = 'World collision cache'; Est = 8 },
         @{ Id = 'world-rails'; Title = 'Map grind rails'; Est = 5 },
         @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = 4 },

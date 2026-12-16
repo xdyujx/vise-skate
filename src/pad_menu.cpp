@@ -2,6 +2,7 @@
 
 #include "ride_rates.hpp"
 #include "pad_menu.hpp"
+#include "ps_pad.hpp"  // 2026-12-13: PlayStation button names in hints
 
 #include "aim_mark.hpp"  // 2026-12-09 dynobj: Review page cursor rows + mark as solid
 #include "board.hpp"
@@ -805,8 +806,9 @@ void legend(hud_overlay::LegendIn& li) {
         r.cur = it.cur;
         if (top + i == sel) c.sel = i;
     }
-    if (GetTickCount64() < s.flash_until) std::snprintf(c.hint, sizeof(c.hint), "%s", s.flash);
-    else std::snprintf(c.hint, sizeof(c.hint), "%s", l.hint);
+    const char* hint = GetTickCount64() < s.flash_until ? s.flash : l.hint;
+    if (pspad::ps_names()) std::snprintf(c.hint, sizeof(c.hint), "%s", pspad::ps_rename(hint).c_str());
+    else std::snprintf(c.hint, sizeof(c.hint), "%s", hint);
 }
 
 void shutdown() { logf(VISE_LOG_INFO, "shutdown: %u picks", S().picks); }

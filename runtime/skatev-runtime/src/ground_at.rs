@@ -68,6 +68,35 @@ pub fn publish(index: GroundIndex) {
     }
 }
 
+/// 2026-12-13: an area build stages its index; it goes live when that area is installed (`promote`), so
+/// `sv_ground_at` and the far-teleport loading hold see the collision Skate actually has, not a build still in flight
+/// or one superseded before install.
+fn staged() -> &'static std::sync::Mutex<Vec<(Vec3, Arc<GroundIndex>)>> {
+    static SLOT: OnceLock<std::sync::Mutex<Vec<(Vec3, Arc<GroundIndex>)>>> = OnceLock::new();
+    SLOT.get_or_init(Default::default)
+}
+
+pub fn stage(center: Vec3, index: GroundIndex) {
+    if let Ok(mut s) = staged().lock() {
+        s.retain(|(c, _)| (c.x - center.x).abs() > 0.5 || (c.y - center.y).abs() > 0.5);
+        s.push((center, Arc::new(index)));
+        if s.len() > 4 {
+            s.remove(0);
+        }
+    }
+}
+
+/// The area built around `center` was installed: its staged index goes live (none staged: unchanged).
+pub fn promote(center: Vec3) {
+    let found = staged().lock().ok().and_then(|mut s| {
+        let i = s.iter().position(|(c, _)| (c.x - center.x).abs() <= 0.5 && (c.y - center.y).abs() <= 0.5)?;
+        Some(s.remove(i).1)
+    });
+    if let (Some(index), Ok(mut g)) = (found, current().write()) {
+        *g = index;
+    }
+}
+
 pub fn at(p: Vec3, depth: f32) -> Option<Ground> {
     current().read().ok().and_then(|g| g.at(p, depth))
 }

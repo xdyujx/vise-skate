@@ -21,6 +21,7 @@
 #include <skatev_runtime.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,26 @@ void note_replaced(uint32_t n);
 uint32_t filter_baked(std::vector<SvHostTri>& v, size_t from, std::vector<uint8_t>& kinds);
 // Appends the pushed tiles' triangles (kind 21). Returns how many.
 uint32_t append(std::vector<SvHostTri>& out, std::vector<uint8_t>* kinds);
+
+// 2026-12-12 perf: the host world push without copying the tiles on the script thread. A loaded tile never changes,
+// so the push lists the pushed tiles (kept alive by `keep`, with the hash the reader computed once) and their
+// triangles are inserted by the push job (any thread). snapshot(): like append(), except a whole tile is only listed
+// in `snap`; a tile a bake layer cuts is still appended to `out` now (kind 21). Returns the triangles appended plus
+// listed. insert(): the listed tiles' triangles (kind 21) into `v` at index `at`, in snapshot order.
+constexpr float kCellM = 64.0f;  // tile size (wcache_core::kCell)
+struct SnapTile {
+    int cx = 0, cy = 0;
+    const std::vector<SvHostTri>* tris = nullptr;
+    uint64_t hash = 0;
+};
+struct Snap {
+    std::vector<std::shared_ptr<const void>> keep;
+    std::vector<SnapTile> tiles;
+    size_t tris = 0;
+    void clear() { keep.clear(), tiles.clear(), tris = 0; }
+};
+uint32_t snapshot(std::vector<SvHostTri>& out, std::vector<uint8_t>* kinds, Snap& snap);
+void insert(const Snap& snap, std::vector<SvHostTri>& v, std::vector<uint8_t>& kinds, size_t at);
 
 void log_stats(const char* why);
 

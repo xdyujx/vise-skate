@@ -1,4 +1,5 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: world-collision diagnostic switches (bridge::WORLD_COLLISION); 2026-12-10: body vs moving host bodies only (bit 2). Apache-2.0, see runtime/NOTICE.
+// Modified by worthlessnorms for GTA VI (vise-skate): struck host bodies move with their carry-over; touched props rest on the static world; the rider's approach goes to host_bodies. Apache-2.0, see runtime/NOTICE.
 //! One physical solve for the board, skater and original animation targets.
 //! The caller publishes forces and drive targets before entering this phase.
 mod assembly_contacts;
@@ -32,6 +33,8 @@ pub(super) fn advance(
         + physics.network_proxies.bodies.len();
     let template = physics.board.bodies()[BodyId::Deck.index()];
     physics.host_bodies.build(&template, host_base, physics.settings.step.simulation.time_step);
+    // A struck body's triangles go where the solve carries it (the host still reports it where it stood).
+    physics.world.shift_dynamic(&physics.host_bodies.offsets());
     physics.world.set_dynamic_bodies(physics.host_bodies.body_map());
     let mut board_volumes = colliders::world_volumes(&physics.board, &physics.settings);
     board_volumes.retain(|volume| skater.board_possession_live.volume_enabled(volume.body));
@@ -43,7 +46,8 @@ pub(super) fn advance(
     // shared values. Do not let the second query overwrite the first's rows.
     // SkateV diagnostics: the switched-off volumes skip only the world query.
     let mut board_world_volumes = board_volumes.clone();
-    super::bridge::retain_world_collision(&mut board_world_volumes);
+    // a grind keeps the deck and trucks on the world (they rest on the rail).
+    super::bridge::retain_board_world_collision(&mut board_world_volumes, skater.player_state.current().is_grind());
     let mut contacts = physics
         .world
         .query_primitives(&board_world_volumes, physics.query, physics.retention)
@@ -115,6 +119,23 @@ pub(super) fn advance(
     // skater's own material (a person meeting a person).
     let mut launch_contacts = Vec::new();
     let mut near = std::collections::HashSet::new();
+    // SkateV (perf): the local volumes' bounds once per tick, and one sphere around all of them. A host
+    // part that cannot reach that sphere cannot pass the per-pair test below, so it is skipped before the pairs:
+    // 56 peds of 16 parts each against ~30 local volumes cost ~0.65 ms a tick, near or far. Same pairs, same order.
+    let local: Vec<(&skate_core::physics::board_world::BoardWorldVolume, bevy::math::Vec3, f32)> = board_volumes
+        .iter()
+        .chain(&skeleton_volumes)
+        .map(|a| {
+            let (c, r) = super::network::bounds(a.primitive);
+            (a, c, r)
+        })
+        .collect();
+    let (local_centre, local_radius) = if local.is_empty() {
+        (bevy::math::Vec3::ZERO, -1.0)
+    } else {
+        let c = local.iter().map(|l| l.1).sum::<bevy::math::Vec3>() / local.len() as f32;
+        (c, local.iter().map(|l| l.1.distance(c) + l.2).fold(0.0f32, f32::max))
+    };
     if let Some(material) = skeleton_volumes.first().map(|v| v.material) {
         for (i, h) in physics.host_bodies.inputs.iter().enumerate() {
             // The proxy body carries the solve's own motion of a struck character.
@@ -128,6 +149,10 @@ pub(super) fn advance(
             for &primitive in &h.volumes {
                 let primitive = super::network::translated(primitive, offset);
                 let (bc, br) = super::network::bounds(primitive);
+                // conservative: |bc - a| <= ar + br + 0.05 implies this (10 mm slack for rounding)
+                if !(bc.distance(local_centre) <= local_radius + br + 0.06) {
+                    continue;
+                }
                 let r = bc - bevy::math::Vec3::from_array(x);
                 let point = bevy::math::Vec3::from_array(v) + bevy::math::Vec3::from_array(w).cross(r);
                 let b = skate_core::physics::board_world::BoardWorldVolume {
@@ -138,8 +163,7 @@ pub(super) fn advance(
                 };
                 let launch = h.collision_group == super::host_bodies::CHARACTER_GROUP
                     && super::host_bodies::launch_mode();
-                for a in board_volumes.iter().chain(&skeleton_volumes) {
-                    let (ac, ar) = super::network::bounds(a.primitive);
+                for &(a, ac, ar) in &local {
                     if ac.distance_squared(bc) <= (ar + br + 0.05).powi(2) {
                         if launch {
                             assembly_contacts::append_pair(&mut launch_contacts, a, &b);
@@ -192,6 +216,7 @@ pub(super) fn advance(
                 tag: h.tag,
                 point: [point.x, point.y, point.z],
                 impulse: [n.x * j, n.y * j, n.z * j],
+                no_reply: h.no_reply,
             });
             physics.host_bodies.launched.insert(h.tag);
         }
@@ -224,7 +249,42 @@ pub(super) fn advance(
             dt,
         );
     }
+    // SkateV (decision 9): a prop the rider touches rests on the static world in
+    // this solve, under gravity (see host_bodies::support).
+    let (board, skeleton) = (physics.board.bodies(), skater.skeleton.bodies());
+    // A rider body's velocity at a point (None: not a board or skater part).
+    let rider = |body: skate_core::physics::board_step::CollisionBody, p: skate_core::math::Vector3| {
+        use skate_core::physics::board_step::CollisionBody;
+        let b = match body {
+            CollisionBody::Board(id) => board.get(id.index()),
+            CollisionBody::Attached(part) if part < PART_COUNT => skeleton.get(part),
+            _ => None,
+        }?;
+        let (v, w, x) = (b.rates.linear_velocity, b.rates.angular_velocity, b.rates.position);
+        let r = skate_core::math::Vector3::new(p.x - x.x, p.y - x.y, p.z - x.z);
+        Some(skate_core::math::Vector3::new(v.x + w.y * r.z - w.z * r.y, v.y + w.z * r.x - w.x * r.z, v.z + w.x * r.y - w.y * r.x))
+    };
+    let support = physics.host_bodies.support(
+        &contacts,
+        &rider,
+        dt,
+        &mut physics.world,
+        physics.query,
+        physics.retention,
+        skater.board_possession_live.released_material(),
+        physics.settings.step.simulation.gravity_acceleration,
+    );
+    physics.host_bodies.note_approach(&contacts, &rider, dt);
+    contacts.extend(support);
+    #[cfg(feature = "test-hooks")]
+    {
+        physics.host_bodies.solve_contacts = contacts.clone();
+    }
     let (_, momentum_before) = rider_momentum(physics, skater);
+    // On the board the skater's assembly moves with the board: it meets a host
+    // body with the assembly's mass (`AttachedStep::host_contact_scale`).
+    let rides = rides_the_board(physics, skater);
+    let host_contact_scale = physics.host_bodies.board_shares(if rides { assembly_share_of_board(physics, skater) } else { 1.0 });
     let mut joints =
         skater
             .skeleton_joints
@@ -245,6 +305,7 @@ pub(super) fn advance(
         dt,
         &mut drives.rows,
     );
+    physics.host_bodies.before_solve();
     let bodies = skater
         .skeleton
         .bodies_mut()
@@ -263,6 +324,7 @@ pub(super) fn advance(
             joints: &mut joints,
             drives: &mut drives.rows,
             external_from: host_base,
+            host_contact_scale: &host_contact_scale,
         },
     );
     for (body, (linear, angular)) in skater.skeleton_drives.targets.bodies.iter_mut().zip(target_rates) {
@@ -272,20 +334,21 @@ pub(super) fn advance(
     let frequency = physics.settings.step.simulation.frequency;
     let solved = physics.board.solved_contacts().to_vec();
     let (mass, momentum_after) = rider_momentum(physics, skater);
+    // The rider's momentum change in the solve: the assembly's own, and what
+    // the skater takes with the board from the host contacts it met with his
+    // mass (no more than his closing on each explains).
+    let followed = physics.host_bodies.skater_follow(&solved, frequency, &host_contact_scale, mass);
     let change = if mass > 0.0 {
         skate_core::math::Vector3::new(
-            (momentum_after[0] - momentum_before[0]) / mass,
-            (momentum_after[1] - momentum_before[1]) / mass,
-            (momentum_after[2] - momentum_before[2]) / mass,
+            (momentum_after[0] - momentum_before[0] + followed.x) / mass,
+            (momentum_after[1] - momentum_before[1] + followed.y) / mass,
+            (momentum_after[2] - momentum_before[2] + followed.z) / mass,
         )
     } else {
         skate_core::math::Vector3::ZERO
     };
-    if std::env::var("SKATEV_EXCHANGE_TRACE").is_ok_and(|x| x == "1") {
-        let board: f32 = physics.board.bodies().iter().map(|b| b.inertia.inverse_mass).filter(|i| *i > 0.0).map(|i| 1.0 / i).sum();
-        eprintln!("EXCHANGE mass board {board:.2} kg, board+rider {mass:.2} kg, rider dv {:?}", change);
-    }
-    physics.host_bodies.collect(&solved, frequency, mass, change);
+    let gravity = physics.settings.step.simulation.gravity_acceleration;
+    physics.host_bodies.collect(&solved, frequency, mass, change, gravity, physics.ticks);
     if let Err(error) = diagnostics::validate(
         &diagnostics::snapshot(physics, skater),
         "after shared solve",
@@ -308,9 +371,18 @@ pub(super) fn advance(
 }
 
 /// Total mass and linear momentum of the physical board and rider.
-fn rider_momentum(physics: &GamePhysics, skater: &SkaterRuntime) -> (f32, [f32; 3]) {
+pub(super) fn rider_momentum(physics: &GamePhysics, skater: &SkaterRuntime) -> (f32, [f32; 3]) {
+    mass_and_momentum(physics.board.bodies().iter().chain(skater.skeleton.bodies()))
+}
+
+/// Total mass and linear momentum of the physical board's parts alone.
+pub(super) fn board_momentum(physics: &GamePhysics) -> (f32, [f32; 3]) {
+    mass_and_momentum(physics.board.bodies().iter())
+}
+
+fn mass_and_momentum<'a>(bodies: impl Iterator<Item = &'a skate_core::physics::assembly::BodySnapshot>) -> (f32, [f32; 3]) {
     let (mut mass, mut momentum) = (0.0f32, [0.0f32; 3]);
-    for body in physics.board.bodies().iter().chain(skater.skeleton.bodies()) {
+    for body in bodies {
         let inverse = body.inertia.inverse_mass;
         if inverse > 0.0 && inverse.is_finite() {
             let m = 1.0 / inverse;
@@ -320,6 +392,25 @@ fn rider_momentum(physics: &GamePhysics, skater: &SkaterRuntime) -> (f32, [f32; 
         }
     }
     (mass, momentum)
+}
+
+/// The skater stands on the board (riding on the ground, in the air or on a
+/// grind, and the board is not wiping out): his animation, and with it his
+/// skeleton's drive targets, follows the board, so the whole assembly moves
+/// with it.
+fn rides_the_board(physics: &GamePhysics, skater: &SkaterRuntime) -> bool {
+    const GROUND: u32 = 100;
+    const AIR: u32 = 200;
+    const GRIND: u32 = 400;
+    !physics.board_wiping_out && matches!(skater.player_state.current().category(), GROUND | AIR | GRIND)
+}
+
+/// The board's share of the board and skater assembly's mass (1 without a
+/// physical rider).
+fn assembly_share_of_board(physics: &GamePhysics, skater: &SkaterRuntime) -> f32 {
+    let (board, _) = board_momentum(physics);
+    let (assembly, _) = rider_momentum(physics, skater);
+    if board > 0.0 && assembly >= board { board / assembly } else { 1.0 }
 }
 
 pub(super) fn deck_frame(

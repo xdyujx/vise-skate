@@ -12,10 +12,11 @@
 // (2026-12-09 reactions, 0.9.0) handed to reactions.cpp: peds ragdoll + push, cars get Skate's impulse.
 //
 // 2026-12-09 entity bounds (entity_bounds.hpp): bodies whose model has an exact template (fragment bound decoded
-// offline into plugins/skate/cache/bounds, copied to the runtime's prop-models folder at start) are sent with their model key and
-// collide with their real shape; the others are sent with model 0 (the box, no runtime lookup). Nearby props with a
-// template (barriers, dividers, cones, bollards) join as kind 2 from an itemset object scan. Grind lips of still
-// entities go to world_rails as live rails (kind 3).
+// offline into plugins/skate/cache/bounds) or a shape the runtime read from GTA's memory are sent with their model key;
+// the runtime looks the key up in its prop caches (cache\props.svpm, cache\props-runtime.svpm) or its memory read; the
+// others are sent with model 0 (the box, no runtime lookup). Nearby props with a template (barriers, dividers, cones,
+// bollards) join as kind 2 from an itemset object scan. Grind lips of still entities go to world_rails as live rails
+// (kind 3).
 //
 // Also watches for the user's "cars/peds disappear" report: a tracked body whose handle stops existing while it was
 // near is logged as "vanished" with its last distance and whether the skater touched it.
@@ -120,10 +121,10 @@ void near_peds(const vise::Vec3& at, float radius, std::vector<NearPed>& out);
 // which used to erase the body every tick after a scan and re-create it (new id) at the next scan every bnd_props_ms:
 // the collision flickered. Now a stale handle keeps the body at its last pose until a scan refreshes the handle; an
 // object is dropped only after dyn_obj_miss_scans scans that should have seen it did not, or out of range
-// (bnd_props_radius + dyn_obj_keep_margin). Fast hits knock props over (SET_ENTITY_DYNAMIC + ACTIVATE_PHYSICS +
-// APPLY_FORCE_TO_ENTITY, then follow scans keep the collision on the moving prop; ini dyn_obj_knock_*).
+// (bnd_props_radius + dyn_obj_keep_margin). The runtime's impulses move props: summed per tick and applied to GTA
+// unchanged (APPLY_FORCE_TO_ENTITY as an external impulse: GTA wakes, uproots or holds them); GTA alone moves them.
 struct ObjInfo {
-    bool tracked = false, present = false, exact = false, live = false, fallen = false, ghost = false;
+    bool tracked = false, present = false, exact = false, live = false;
     uint32_t id = 0, drops = 0;
     float dist = 0;  // metres from `at` to the tracked pose
 };

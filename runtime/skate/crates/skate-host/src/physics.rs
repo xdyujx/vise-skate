@@ -358,15 +358,17 @@ impl GamePhysics {
 
     /// Replaces the static world, as a streamed world's collision around
     /// the skater changes.
+    /// SkateV: returns the replaced world and grind provider, so the host can free them off the simulation thread
+    /// (freeing a ~500k-triangle world in place cost the 60 Hz tick 7-46 ms at every install).
     pub(crate) fn install_world(
         &mut self,
         world: BoardWorld,
         grind_world: std::sync::Arc<crate::grind_world::StaticProvider>,
-    ) -> Result<(), String> {
+    ) -> Result<(BoardWorld, std::sync::Arc<crate::grind_world::StaticProvider>), String> {
         self.offboard_grab_scene = offboard::grab_scene::Registry::new(&world, Vec::new(), Vec::new())?;
-        self.world = world;
-        self.grind_world = grind_world;
-        Ok(())
+        let old_world = std::mem::replace(&mut self.world, world);
+        let old_grind = std::mem::replace(&mut self.grind_world, grind_world);
+        Ok((old_world, old_grind))
     }
 
     #[cfg(test)]

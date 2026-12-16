@@ -189,12 +189,31 @@ pub struct Bevels {
 /// What each bevelling top edge gave last build (`reuse`), in key order (a
 /// full build's order): its ends, its source top's key, its bevel triangles
 /// and covers, and how it counted (bevel pieces, slopes, curbs).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct CurbCache {
     edges: std::collections::BTreeMap<([i32; 3], [i32; 3]), Gave>,
 }
 
-struct Gave {
+/// One cached curb edge (key, what it gave).
+pub type CurbItem = (([i32; 3], [i32; 3]), Gave);
+
+impl CurbCache {
+    /// Stage 2 seeding: the cached edges whose ends' midpoint (metres) `own` claims.
+    pub fn owned(&self, own: impl Fn(Vec3) -> bool) -> Vec<CurbItem> {
+        self.edges.iter().filter(|(_, g)| own((g.ends.0 + g.ends.1) * 0.5)).map(|(k, g)| (*k, g.clone())).collect()
+    }
+
+    pub fn insert(&mut self, items: impl IntoIterator<Item = CurbItem>) {
+        self.edges.extend(items);
+    }
+
+    pub fn len(&self) -> usize {
+        self.edges.len()
+    }
+}
+
+#[derive(Clone)]
+pub struct Gave {
     ends: (Vec3, Vec3),
     /// The source top's key, and its index in this build's triangles.
     source: (u64, usize),
@@ -216,8 +235,11 @@ pub fn bevels_with_sources(tris: &[[Vec3; 3]]) -> Bevels {
 /// `REUSE_PAD` of what `dirty` marks (on the triangles they read, found with
 /// `grid`: `tris` in `CELL` cells); the others keep what they gave last build
 /// (`cache`, which then holds this build's). `index(key)`: the index in
-/// `tris` of the triangle with `reuse::tri_key` `key` (its first copy).
-pub fn bevels_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, grid: &XyGrid, index: impl Fn(u64) -> usize, cache: &mut CurbCache) -> Bevels {
+/// `tris` of the triangle with `reuse::tri_key` `key` (its first copy), None
+/// when no such triangle is in this build (a kept edge whose top is gone is
+/// dropped instead of panicking the build; the diff marks a gone top dirty,
+/// so this only guards against an inconsistent cache).
+pub fn bevels_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, grid: &XyGrid, index: impl Fn(u64) -> Option<usize>, cache: &mut CurbCache) -> Bevels {
     // Diagnostic A/B switch (harness and in-game): SKATEV_CURB_BEVELS=0.
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *OFF.get_or_init(|| std::env::var("SKATEV_CURB_BEVELS").is_ok_and(|v| v == "0")) {
@@ -225,11 +247,16 @@ pub fn bevels_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, grid: &Xy
     }
     if dirty.compared() {
         cache.edges.retain(|_, g| {
-            let kept = !dirty.touches(g.ends.0.min(g.ends.1), g.ends.0.max(g.ends.1), REUSE_PAD);
-            if kept {
-                g.source.1 = index(g.source.0);
+            if dirty.touches(g.ends.0.min(g.ends.1), g.ends.0.max(g.ends.1), REUSE_PAD) {
+                return false;
             }
-            kept
+            match index(g.source.0) {
+                Some(i) => {
+                    g.source.1 = i;
+                    true
+                }
+                None => false,
+            }
         });
     } else {
         cache.edges.clear();
@@ -262,20 +289,29 @@ pub fn bevels_reusing(tris: &[[Vec3; 3]], dirty: &crate::reuse::Dirty, grid: &Xy
             e.6 |= seed[near[source]];
         }
     }
-    for (k, (a, b, centroid, uses, source, rank, fresh)) in edges {
-        if !fresh {
-            continue;
-        }
+    // Each fresh edge's bevel reads only the input, so the bevels are cut on helper threads; the cache then takes them
+    // in the map's order, as one loop would.
+    let fresh: Vec<_> = edges.into_iter().filter(|e| e.1.6).collect();
+    let cut = crate::world::parallel_runs(fresh.len(), |run| {
+        fresh[run]
+            .iter()
+            .map(|&(_, (a, b, centroid, uses, source, _, _))| {
+                let along = b - a;
+                let len = along.truncate().length();
+                if uses != 1 || len < 0.05 || (b.z - a.z).abs() > 0.3 * len {
+                    return None;
+                }
+                let (mut triangles, mut covers, mut census) = (Vec::new(), Vec::new(), BevelCensus::default());
+                bevel_edge(&sub, &sub_grid, &floors, a, b, centroid, source, &mut triangles, &mut Vec::new(), &mut covers, &mut census);
+                Some((triangles, covers, [census.bevels, census.slopes, census.curbs].map(|n| n as u32)))
+            })
+            .collect()
+    });
+    for ((k, (a, b, _, _, source, rank, _)), gave) in fresh.into_iter().zip(cut) {
         cache.edges.remove(&k);
-        let along = b - a;
-        let len = along.truncate().length();
-        if uses != 1 || len < 0.05 || (b.z - a.z).abs() > 0.3 * len {
-            continue;
+        if let Some((triangles, covers, counts)) = gave {
+            cache.edges.insert(k, Gave { ends: (a, b), source: (rank, near[source]), triangles, covers, counts });
         }
-        let (mut triangles, mut covers, mut census) = (Vec::new(), Vec::new(), BevelCensus::default());
-        bevel_edge(&sub, &sub_grid, &floors, a, b, centroid, source, &mut triangles, &mut Vec::new(), &mut covers, &mut census);
-        let counts = [census.bevels, census.slopes, census.curbs].map(|n| n as u32);
-        cache.edges.insert(k, Gave { ends: (a, b), source: (rank, near[source]), triangles, covers, counts });
     }
     let mut census = BevelCensus { edges: cache.edges.len(), ..Default::default() };
     let (mut out, mut sources, mut covers) = (Vec::new(), Vec::new(), Vec::new());
@@ -423,8 +459,11 @@ fn finish(tris: &[[Vec3; 3]], out: Vec<[Vec3; 3]>, sources: Vec<usize>, covers: 
         let hi = c.p0.max(c.p1).truncate() + bevy_math::Vec2::splat(c.run + BEHIND);
         near.insert(i as u32, lo.extend(0.0), hi.extend(0.0));
     }
+    // Each face's answer reads only the covers, so runs of faces are decided on helper threads
+    let buried = crate::world::parallel_runs(tris.len(), |run| {
     let mut buried = Vec::new();
-    for (i, t) in tris.iter().enumerate() {
+    for i in run {
+        let t = &tris[i];
         let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
         if n.z >= TOP_NORMAL_Z {
             continue;
@@ -444,6 +483,8 @@ fn finish(tris: &[[Vec3; 3]], out: Vec<[Vec3; 3]>, sources: Vec<usize>, covers: 
             buried.push(i);
         }
     }
+    buried
+    });
     census.buried = buried.len();
     Bevels { triangles: out, sources, buried, census }
 }

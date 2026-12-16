@@ -1,52 +1,45 @@
 // Written by xdyujx for GTA VI (vise-skate), 2026-12-11: GTA VI 1.0.2.1 prop / mover collision shapes read from memory (Apache-2.0, see NOTICE).
-//! Collision shapes of placed props and movers read from GTA VI's memory instead of the pre-decoded bound files
-//! (research: code/brain/world/skate/notes/2026-12-11-live-prop-shapes.md, all [live] 2026-12-11):
+// Modified by worthlessnorms for GTA VI (vise-skate): shapes are PropModels decoded by svwc::zbn, with their primitives and GTA materials.
+//! Collision shapes of placed props and movers read from GTA VI's memory: the live read the runtime uses for a model
+//! the bake and the runtime cache do not have (`dynamic::Templates`; research:
+//! code/brain/world/skate/notes/2026-12-11-live-prop-shapes.md, all [live] 2026-12-11):
 //!
 //! - the host resolves the script handle to the CObject entity (engine `ResolveEntity`, in its tick) and hands the
 //!   entity address here with the entity's native position (`sv_note_prop_entity`);
 //! - entity `+0x30` type byte 4 (object), `+0x38` physics instance (vtable inside the image), instance `+0x8`
 //!   archetype (vtable image + 0x6622850), `+0x90` translation = the entity's position, archetype `+0x20` the bound
-//!   (a composite in model space), decoded by `static_bounds::decode_bound` with the prop rule set.
+//!   (a composite in model space), decoded by `svwc::zbn::decode_prop_checked` (the Setup bake's decode) into
+//!   primitives and triangles with their materials; the simulation worker builds the `svwc::prop_model::PropModel`
+//!   from them (`Shape::model`), not the game thread.
 //!
 //! Every read is `ReadProcessMemory` (a freed page fails the read). The chain is re-read after the decode (changed =
-//! refused). Mode `SKATEV_LIVE_PROP_SHAPES` (vise-skate.ini `[skate] live_prop_shapes=off|shadow|on`): shadow reads
-//! and compares, on uses the memory shape (the file template is the fallback per model). Build-specific (1.0.2.1).
-use crate::static_bounds::{Mem, Stats, Tri3};
+//! refused). Build-specific (1.0.2.1).
+use crate::static_bounds::{Mem, PropDecode, Stats};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+use svwc::prop_model::PropModel;
 
 const VT_ARCH: u64 = 0x662_2850;
 const IMAGE_SIZE: u64 = 0x0B06_D000;
 const TYPE_OBJECT: u8 = 4;
 /// The instance's translation must lie this close to the entity's native position (else stale / another entity).
 const NEAR_M: f32 = 0.5;
-/// Objects of one model tried before the model is given up (memory fails, file shape stays).
+/// Objects of one model tried before the model is given up (memory fails: the cached shape or the box stays).
 pub const MAX_TRIES: u8 = 3;
-/// A shape agrees with the file template when every bbox face is within this (the file is a simplified hull).
-pub const BOX_TOL: f32 = 0.10;
 
 /// `sv_note_prop_entity` results.
 pub const OFF: u32 = 0;
 pub const RETRY: u32 = 1;
 pub const DONE: u32 = 2;
-/// `IN_USE | triangles`: on mode, the model's memory shape is the one used.
+/// `IN_USE | triangles`: the model's memory shape is read; the runtime has a shape for the model.
 pub const IN_USE: u32 = 0x8000_0000;
 
-pub fn mode() -> &'static str {
-    match std::env::var("SKATEV_LIVE_PROP_SHAPES").as_deref() {
-        Ok("shadow") => "shadow",
-        Ok("on") => "on",
-        _ => "off",
-    }
-}
-
-/// A prop's bound read from memory, in model space.
+/// A prop's bound read from memory, in model space: the raw decode (no model built on the game thread).
 #[derive(Clone, Debug)]
 pub struct Shape {
-    pub tris: Vec<Tri3>,
+    /// Primitives and mesh triangles, each with its GTA material.
+    pub decode: PropDecode,
     pub root_type: u8,
-    pub lo: [f32; 3],
-    pub hi: [f32; 3],
     pub inst_vt: u64,
     pub stats: Stats,
     /// The bound it was read from and its root composite's child slots (non-null, total; 0, 0 not a composite).
@@ -54,6 +47,27 @@ pub struct Shape {
     pub kids: (u16, u16),
     /// Hash of the root composite's current child matrices (+0x78) when it was read (`slots`).
     pub pose: u64,
+}
+
+impl Shape {
+    /// The shape as a `PropModel` (edges, mass properties): built on the worker, which installs it. The same as the
+    /// Setup bake's for the same bound bytes (`PropDecode::model`). Every part has its material.
+    pub fn model(&self) -> PropModel {
+        self.decode.model()
+    }
+
+    /// Where the shape came from, as the runtime log names it: the root composite's child slots as read (a composite
+    /// the game holds with other children than the file's shows here).
+    pub fn source(&self) -> String {
+        format!("bound read from GTA memory ({} of {} children)", self.kids.0, self.kids.1)
+    }
+
+    /// The triangles the engine holds for this shape (`dynamic::triangle_count`, no tessellation): its usable mesh
+    /// triangles and its volumes' probe triangles.
+    pub fn triangles(&self) -> usize {
+        let prims: Vec<_> = self.decode.prims.iter().map(|p| p.0).collect();
+        crate::dynamic::triangle_count(&prims, self.decode.usable_triangles())
+    }
 }
 
 /// A bound's root composite child slots: (non-null, total, pose hash); (0, 0, 0) when it is not a composite.
@@ -92,17 +106,6 @@ fn slots(m: &impl Mem, bound: u64) -> Result<(u16, u16, u64), String> {
 fn q(m: &impl Mem, a: u64) -> Result<u64, String> {
     let mut b = [0u8; 8];
     if m.read(a, &mut b) { Ok(u64::from_le_bytes(b)) } else { Err(format!("{a:#x} unreadable")) }
-}
-
-pub fn bbox(tris: &[Tri3]) -> ([f32; 3], [f32; 3]) {
-    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for p in tris.iter().flatten() {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
-    (lo, hi)
 }
 
 /// entity -> instance -> archetype -> bound, checked, decoded (model space), the chain re-read afterwards.
@@ -146,57 +149,16 @@ pub fn entity_shape(m: &impl Mem, image: u64, entity: u64, pos: [f32; 3]) -> Res
         return Err(format!("instance at ({:.2}, {:.2}, {:.2}) is {d:.2} m from the entity (stale)", t[0], t[1], t[2]));
     }
     let mut st = Stats::default();
-    let tris = crate::static_bounds::decode_bound(m, Some(image), bound, true, &mut st).map_err(|_| format!("decode failed: {}", st.fail))?;
-    if st.unknown_type > 0 || st.bad_index > 0 || tris.is_empty() {
-        return Err(format!("{} unknown bound types, {} bad indices, {} triangles", st.unknown_type, st.bad_index, tris.len()));
-    }
+    // an undecoded type, a bad index or no usable triangle / primitive is no shape (the bake's rule too)
+    let decode = crate::static_bounds::decode_prop_checked(m, Some(image), bound, &mut st)?;
     if q(m, entity + 0x38)? != inst || q(m, inst + 8)? != arch || q(m, arch + 0x20)? != bound || q(m, arch)? != avt {
         return Err("chain changed while read".into());
     }
     let mut h = [0u8; 0x11];
     let root_type = if m.read(bound, &mut h) { h[0x10] } else { 0xFF };
     let (k, n, pose) = slots(m, bound)?;
-    let tris: Vec<Tri3> = tris.iter().map(|t| t.map(|v| v.map(|c| c as f32))).collect();
-    let (lo, hi) = bbox(&tris);
-    Ok(Shape { tris, root_type, lo, hi, inst_vt: inst_vt - image, stats: st, bound, kids: (k, n), pose })
-}
-
-/// Shadow verdict of one model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Matched,
-    Differ,
-    MemoryOnly,
-    Failed,
-}
-
-/// The file template's triangle count and bbox (None: no template).
-pub type FileShape = Option<(usize, [f32; 3], [f32; 3])>;
-
-/// Memory shape vs file template: matched when every bbox face agrees within `BOX_TOL` (triangle counts differ by
-/// design: the file is a simplified hull set, memory the raw bound).
-pub fn compare(mem: &Result<Arc<Shape>, String>, file: FileShape) -> (Verdict, String) {
-    let fb = |f: FileShape| match f {
-        Some((n, lo, hi)) => format!("file {n} triangles, box ({:.2}, {:.2}, {:.2})..({:.2}, {:.2}, {:.2})", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]),
-        None => "no file template".into(),
-    };
-    match mem {
-        Err(e) => (Verdict::Failed, format!("memory FAILED ({e}); {}", fb(file))),
-        Ok(s) => {
-            let m = format!(
-                "memory {} triangles (root type {}, {} children, {} primitives, instance vt {:#x}), box ({:.2}, {:.2}, {:.2})..({:.2}, {:.2}, {:.2})",
-                s.tris.len(), s.root_type, s.stats.child_kept, s.stats.primitives, s.inst_vt, s.lo[0], s.lo[1], s.lo[2], s.hi[0], s.hi[1], s.hi[2]
-            );
-            match file {
-                None => (Verdict::MemoryOnly, format!("{m}; no file template")),
-                Some((_, lo, hi)) => {
-                    let off = (0..3).map(|k| (s.lo[k] - lo[k]).abs().max((s.hi[k] - hi[k]).abs())).fold(0.0f32, f32::max);
-                    let v = if off <= BOX_TOL { Verdict::Matched } else { Verdict::Differ };
-                    (v, format!("{m} vs {}; largest box face gap {off:.2} m", fb(file)))
-                }
-            }
-        }
-    }
+    // A shape that builds to nothing installs as no collision on the worker.
+    Ok(Shape { decode, root_type, inst_vt: inst_vt - image, stats: st, bound, kids: (k, n), pose })
 }
 
 // ---- host glue: notes from the game thread, consumed by the worker (dynamic::Templates) ----
@@ -205,8 +167,8 @@ pub fn compare(mem: &Result<Arc<Shape>, String>, file: FileShape) -> (Verdict, S
 struct Noted {
     tries: u8,
     shape: Option<Arc<Shape>>,
-    /// 2026-12-11 (bridge-static): 0 not compared yet, else 1 + `Verdict` (`set_verdict`, `verdict`).
-    verdict: u8,
+    /// The triangles the runtime collides with for the shape (`Shape::triangles`), for the host's budgets.
+    tris: u32,
 }
 
 /// One object whose composite child count or pose differs from its model's shape: (its bound, non-null children,
@@ -216,7 +178,14 @@ struct Inst {
     k: u16,
     pose: u64,
     key: u32,
+    /// when its shape was last decoded (a pose-only change re-reads at most every POSE_REREAD)
+    read_at: std::time::Instant,
 }
+
+/// An object whose children keep moving (wind-swayed: re-read every 0.5 s scan, an 84-child object decodes 1.5k
+/// triangles on the game thread and replaces Skate's moving geometry each time) is re-read for its pose at most this
+/// often; a broken-off child or a changed bound is still read at once.
+const POSE_REREAD: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Default)]
 struct Glue {
@@ -238,13 +207,9 @@ fn image() -> Option<u64> {
 }
 
 /// One object of `model` (low 32 bits of the key) at `entity`, native position `pos`: reads its shape unless the
-/// model is settled. Returns OFF (mode off / wrong build: stop calling), RETRY (not read yet: another object of the
-/// model may be offered), DONE (settled: no memory shape used) or IN_USE | triangles (on: the memory shape is used).
+/// model is settled. Returns OFF (wrong build: stop calling), RETRY (not read yet: another object of the model may be
+/// offered), DONE (settled without a memory shape) or IN_USE | triangles (the memory shape is read).
 pub fn note(model: u32, entity: u64, pos: [f32; 3]) -> u32 {
-    let on = match mode() {
-        "off" => return OFF,
-        m => m == "on",
-    };
     let Some(img) = image() else { return OFF };
     let mut g = glue().lock().unwrap();
     let n = g.models.entry(model).or_default();
@@ -252,6 +217,7 @@ pub fn note(model: u32, entity: u64, pos: [f32; 3]) -> u32 {
         match entity_shape(&crate::static_bounds::Live, img, entity, pos) {
             Ok(s) => {
                 let s = Arc::new(s);
+                n.tris = s.triangles() as u32;
                 n.shape = Some(s.clone());
                 g.fresh.push((model, Ok(s)));
             }
@@ -264,28 +230,15 @@ pub fn note(model: u32, entity: u64, pos: [f32; 3]) -> u32 {
         }
     }
     let n = &g.models[&model];
-    status(n.shape.as_ref().map(|s| s.tris.len()), n.tries, on)
+    status(n.shape.as_ref().map(|_| n.tris as usize), n.tries)
 }
 
-fn status(tris: Option<usize>, tries: u8, on: bool) -> u32 {
+fn status(tris: Option<usize>, tries: u8) -> u32 {
     match tris {
-        Some(t) if on => IN_USE | (t as u32).min(IN_USE - 1),
-        Some(_) => DONE,
+        Some(t) => IN_USE | (t as u32).min(IN_USE - 1),
         None if tries >= MAX_TRIES => DONE,
         None => RETRY,
     }
-}
-
-/// 2026-12-11 (user: treat a still drawbridge as static): the worker's memory-vs-file verdict of a model, for the host
-/// (`sv_prop_shape_verdict`): it only moves a still mover into the static world when the file template it holds is the
-/// shape the runtime collides with (a gate arm's memory shape is raised while its file is lowered: Differ).
-pub fn set_verdict(model: u32, v: Verdict) {
-    glue().lock().unwrap().models.entry(model).or_default().verdict = v as u8 + 1;
-}
-
-/// 0 not compared yet, 1 Matched, 2 Differ, 3 MemoryOnly, 4 Failed.
-pub fn verdict(model: u32) -> u32 {
-    glue().lock().unwrap().models.get(&model).map_or(0, |n| n.verdict as u32)
 }
 
 /// Models settled since the last call (shape read, or given up), for the worker.
@@ -302,14 +255,11 @@ pub fn take_fresh() -> Vec<(u32, Result<Arc<Shape>, String>)> {
 /// Returns (key, parts): key 0 = use the model's shape; parts = broken (model's non-null - this object's, 0 if more)
 /// | model's non-null << 16 | 0x8000_0000 when the object's bound is not the model shape's (probe).
 pub fn instance(model: u32, entity: u64, pos: [f32; 3]) -> (u32, u32) {
-    if mode() == "off" {
-        return (0, 0);
-    }
     let Some(img) = image() else { return (0, 0) };
-    instance_in(&mut glue().lock().unwrap(), &crate::static_bounds::Live, img, model, entity, pos)
+    instance_in(&mut glue().lock().unwrap(), &crate::static_bounds::Live, img, model, entity, pos, std::time::Instant::now())
 }
 
-fn instance_in(g: &mut Glue, m: &impl Mem, img: u64, model: u32, entity: u64, pos: [f32; 3]) -> (u32, u32) {
+fn instance_in(g: &mut Glue, m: &impl Mem, img: u64, model: u32, entity: u64, pos: [f32; 3], now: std::time::Instant) -> (u32, u32) {
     let Some(base) = g.models.get(&model).and_then(|n| n.shape.clone()) else { return (0, 0) };
     if base.kids.1 < 2 || entity == 0 {
         return (0, 0); // not a multi-part composite: nothing can break off
@@ -321,7 +271,9 @@ fn instance_in(g: &mut Glue, m: &impl Mem, img: u64, model: u32, entity: u64, po
         g.insts.remove(&(entity, model));
         return (0, parts);
     }
-    if let Some(i) = g.insts.get(&(entity, model)).filter(|i| i.bound == bound && i.k == k && i.pose == pose) {
+    if let Some(i) = g.insts.get(&(entity, model)).filter(|i| {
+        i.bound == bound && i.k == k && (i.pose == pose || (i.key != 0 && now.saturating_duration_since(i.read_at) < POSE_REREAD))
+    }) {
         return (i.key, parts);
     }
     // one key per object: a re-read (arm moved, piece broke) replaces its triangles in place (dynamic install)
@@ -334,7 +286,7 @@ fn instance_in(g: &mut Glue, m: &impl Mem, img: u64, model: u32, entity: u64, po
         }
         Err(_) => 0, // model shape stays until this object's bound, child count or pose changes
     };
-    g.insts.insert((entity, model), Inst { bound, k, pose, key });
+    g.insts.insert((entity, model), Inst { bound, k, pose, key, read_at: now });
     (key, parts)
 }
 
@@ -344,11 +296,12 @@ pub fn take_instances() -> Vec<(u32, u32, Arc<Shape>)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::static_bounds::FileMem;
 
-    const IMG: u64 = 0x1_4000_0000;
+    pub(crate) const IMG: u64 = 0x1_4000_0000;
+    const AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     const BASE: u64 = 0x5000_0000;
 
     fn put(b: &mut [u8], o: usize, v: &[u8]) {
@@ -358,8 +311,13 @@ mod tests {
     /// entity at +0, instance +0x100, archetype +0x200, composite +0x300 with one box child (+0x400) and one
     /// type 13 child (+0x500), child arrays at +0x600.
     fn world() -> Vec<u8> {
+        world_at(BASE)
+    }
+
+    /// `world()` with its pointers for a block at `base` (live.rs puts it in real memory).
+    pub(crate) fn world_at(base: u64) -> Vec<u8> {
         let mut b = vec![0u8; 0x800];
-        let p = |o: u64| (BASE + o).to_le_bytes();
+        let p = |o: u64| (base + o).to_le_bytes();
         b[0x30] = TYPE_OBJECT;
         put(&mut b, 0x38, &p(0x100));
         put(&mut b, 0x100, &(IMG + 0x653_5930).to_le_bytes());
@@ -400,10 +358,12 @@ mod tests {
     fn reads_an_objects_bound_through_instance_and_archetype() {
         let m = FileMem { base: BASE, bytes: world() };
         let s = entity_shape(&m, IMG, BASE, [10.1, 20.0, 3.0]).unwrap();
-        assert_eq!((s.tris.len(), s.root_type, s.inst_vt), (24, 6, 0x653_5930));
-        assert_eq!((s.lo, s.hi), ([-1.0, -0.5, 0.0], [5.0, 1.0, 2.0]));
+        // the box child is a box primitive, the type 13 box (8 corners, faces of two sizes) 12 mesh triangles
+        assert_eq!((s.model().prims.len(), s.model().mesh.len(), s.root_type, s.inst_vt), (1, 12, 6, 0x653_5930));
+        assert_eq!(s.model().prims[0].0, svwc::prop_model::Primitive::Box { c: [0.0, 0.0, 1.0], basis: AXES, half: [1.0, 0.5, 1.0], r: 0.0 });
+        assert_eq!((s.model().lo, s.model().hi), ([-1.0, -0.5, 0.0], [5.0, 1.0, 2.0]));
         // every face of the type 13 box points away from its centre (4, 0.5, 1)
-        for t in &s.tris[12..] {
+        for t in s.model().mesh.iter().map(|t| t.v) {
             let (a, b, c) = (t[0], t[1], t[2]);
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -439,19 +399,68 @@ mod tests {
         let intact = FileMem { base: BASE, bytes: world() };
         let s = entity_shape(&intact, img, BASE, [10.0, 20.0, 3.0]).unwrap();
         assert_eq!(s.kids, (2, 2));
-        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)), verdict: 0 });
-        assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0]), (0, 2 << 16));
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)), tris: 0 });
+        assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0], t0()), (0, 2 << 16));
         let mut b = world();
         put(&mut b, 0x608, &0u64.to_le_bytes()); // the type 13 child broke off
         let broken = FileMem { base: BASE, bytes: b };
-        let (key, parts) = instance_in(&mut g, &broken, img, 7, BASE, [10.0, 20.0, 3.0]);
+        let (key, parts) = instance_in(&mut g, &broken, img, 7, BASE, [10.0, 20.0, 3.0], t0());
         assert!(key > 2 && key != 7);
         assert_eq!(parts, 1 | 2 << 16);
         let (k2, m2, sh) = g.fresh_inst.pop().unwrap();
-        assert_eq!((k2, m2, sh.tris.len(), sh.hi[0]), (key, 7, 12, 1.0)); // only the box child's 12 triangles
-        assert_eq!(instance_in(&mut g, &broken, img, 7, BASE, [10.0, 20.0, 3.0]).0, key); // cached, not re-read
+        assert_eq!((k2, m2, sh.model().prims.len(), sh.model().mesh.len(), sh.model().hi[0]), (key, 7, 1, 0, 1.0)); // only the box child
+        assert_eq!(instance_in(&mut g, &broken, img, 7, BASE, [10.0, 20.0, 3.0], t0()).0, key); // cached, not re-read
         assert!(g.fresh_inst.is_empty());
-        assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0]).0, 0);
+        assert_eq!(instance_in(&mut g, &intact, img, 7, BASE, [10.0, 20.0, 3.0], t0()).0, 0);
+    }
+
+    /// world() with a third child, a box at x 4..6 (+0x440, slot 2 of the child array).
+    fn world3() -> Vec<u8> {
+        let mut b = world();
+        b[0x39A] = 3;
+        put(&mut b, 0x610, &(BASE + 0x440).to_le_bytes());
+        put(&mut b, 0x440, &(IMG + 0x667_B090).to_le_bytes());
+        b[0x450] = 3;
+        for (k, v) in [6.0f32, 0.5, 1.0].iter().enumerate() {
+            put(&mut b, 0x460 + 4 * k, &v.to_le_bytes());
+        }
+        for (k, v) in [4.0f32, -0.5, 0.0].iter().enumerate() {
+            put(&mut b, 0x470 + 4 * k, &v.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn broken_instance_gets_own_model() {
+        let p = [10.0, 20.0, 3.0];
+        let mut g = Glue::default();
+        let intact = FileMem { base: BASE, bytes: world3() };
+        let whole = entity_shape(&intact, IMG, BASE, p).unwrap();
+        assert_eq!(whole.kids, (3, 3));
+        let whole_model = whole.model();
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(whole)), tris: 0 });
+        let mut b = world3();
+        put(&mut b, 0x610, &0u64.to_le_bytes()); // the third child broke off
+        let (key, parts) = instance_in(&mut g, &FileMem { base: BASE, bytes: b }, IMG, 7, BASE, p, t0());
+        assert!(key > 2);
+        assert_eq!(parts, 1 | 3 << 16);
+        let (_, _, sh) = g.fresh_inst.pop().unwrap();
+        let broken = sh.model();
+        // the broken child's volume is gone and the model is its own: other centre of mass, smaller extent
+        assert_eq!((whole_model.prims.len(), broken.prims.len()), (2, 1));
+        assert!(whole_model.com != broken.com, "{:?} vs {:?}", whole_model.com, broken.com);
+        assert_eq!((whole_model.hi[0], broken.hi[0]), (6.0, 5.0));
+        assert_eq!(whole_model.mesh.len(), 12);
+        assert_eq!(broken.mesh.len(), 12); // the nulled child is a box primitive: the mesh child stays
+        // the other case: the mesh child (type 13, 12 triangles) breaks off: its triangles go, both boxes stay
+        let mut b = world3();
+        put(&mut b, 0x608, &0u64.to_le_bytes());
+        let mut g = Glue::default();
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(entity_shape(&intact, IMG, BASE, p).unwrap())), tris: 0 });
+        instance_in(&mut g, &FileMem { base: BASE, bytes: b }, IMG, 7, BASE, p, t0());
+        let nomesh = g.fresh_inst.pop().unwrap().2.model();
+        assert_eq!((nomesh.prims.len(), nomesh.mesh.len()), (2, 0));
+        assert!(nomesh.com != whole_model.com);
     }
 
     /// world() with an identity current-matrix table (+0x78) at +0x700; child 1 lifted by `dz`.
@@ -467,48 +476,190 @@ mod tests {
         b
     }
 
+    fn t0() -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
     #[test]
     fn a_moved_arm_is_re_read_with_its_pose_and_a_broken_child_dropped() {
         let p = [10.0, 20.0, 3.0];
         let mut g = Glue::default();
         let rest = FileMem { base: BASE, bytes: posed(0.0) };
         let s = entity_shape(&rest, IMG, BASE, p).unwrap();
-        assert_eq!(s.hi[2], 2.0);
-        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)), verdict: 0 });
-        assert_eq!(instance_in(&mut g, &rest, IMG, 7, BASE, p).0, 0); // same pose as the model: model shape
-        assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: posed(0.001) }, IMG, 7, BASE, p).0, 0); // noise
+        assert_eq!(s.model().hi[2], 2.0);
+        g.models.insert(7, Noted { tries: 0, shape: Some(Arc::new(s)), tris: 0 });
+        let t = t0();
+        let later = |s: u64| t + std::time::Duration::from_secs(s);
+        assert_eq!(instance_in(&mut g, &rest, IMG, 7, BASE, p, t).0, 0); // same pose as the model: model shape
+        assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: posed(0.001) }, IMG, 7, BASE, p, t).0, 0); // noise
         let up = FileMem { base: BASE, bytes: posed(10.0) };
-        let (key, parts) = instance_in(&mut g, &up, IMG, 7, BASE, p);
+        let (key, parts) = instance_in(&mut g, &up, IMG, 7, BASE, p, t);
         assert!(key > 2);
         assert_eq!(parts, 2 << 16); // nothing broken
         let (_, _, sh) = g.fresh_inst.pop().unwrap();
-        assert_eq!((sh.tris.len(), sh.hi[2]), (24, 12.0)); // the moved child decoded at its live pose
-        assert_eq!(instance_in(&mut g, &up, IMG, 7, BASE, p).0, key); // at rest: cached, not re-read
+        assert_eq!((sh.model().mesh.len(), sh.model().hi[2]), (12, 12.0)); // the moved child decoded at its live pose
+        assert_eq!(instance_in(&mut g, &up, IMG, 7, BASE, p, later(1)).0, key); // at rest: cached, not re-read
         assert!(g.fresh_inst.is_empty());
         let mut b = posed(5.0);
-        assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: b.clone() }, IMG, 7, BASE, p).0, key); // same key
-        assert_eq!(g.fresh_inst.pop().unwrap().2.hi[2], 7.0); // re-read at the new pose
-        put(&mut b, 0x608, &0u64.to_le_bytes()); // the moved child broke off
-        let (k3, parts) = instance_in(&mut g, &FileMem { base: BASE, bytes: b }, IMG, 7, BASE, p);
+        // moved again within POSE_REREAD of the last read (wind sway): the last shape stays, nothing decoded
+        assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: b.clone() }, IMG, 7, BASE, p, later(1)).0, key);
+        assert!(g.fresh_inst.is_empty());
+        assert_eq!(instance_in(&mut g, &FileMem { base: BASE, bytes: b.clone() }, IMG, 7, BASE, p, later(3)).0, key); // same key
+        assert_eq!(g.fresh_inst.pop().unwrap().2.model().hi[2], 7.0); // re-read at the new pose
+        put(&mut b, 0x608, &0u64.to_le_bytes()); // the moved child broke off: read at once
+        let (k3, parts) = instance_in(&mut g, &FileMem { base: BASE, bytes: b }, IMG, 7, BASE, p, later(3));
         assert_eq!((k3, parts), (key, 1 | 2 << 16));
         let sh = g.fresh_inst.pop().unwrap().2;
-        assert_eq!((sh.tris.len(), sh.hi[2]), (12, 2.0)); // only the box child
-        assert_eq!(instance_in(&mut g, &rest, IMG, 7, BASE, p).0, 0); // back at rest, whole: model shape again
+        assert_eq!((sh.model().prims.len(), sh.model().mesh.len(), sh.model().hi[2]), (1, 0, 2.0)); // only the box child
+        assert_eq!(instance_in(&mut g, &rest, IMG, 7, BASE, p, later(3)).0, 0); // back at rest, whole: model shape again
+    }
+
+    /// A fragment's virtual block as the bake reads it (mapped at `svwc::zbn::BASE`) with the vtables GTA's memory holds,
+    /// and the entity -> instance -> archetype chain at +0x1000 pointing at its composite (+0x100). The composite's 5
+    /// children, each with its own material: a box (+0x200, material 9), a geometry (+0x300: a triangle of material id
+    /// 0x2_0007 and a box polygon of 0x1_0004 through the material table +0x700 / polygon index +0x720), a type 13 box
+    /// (+0x800, material 0x21), a sphere (+0x900, material 12) placed 5 m along x by the child matrices (+0xA00) and a
+    /// type 8 wheel (+0x980, material 0x2E). Two decoy composites the bake's root choice must pass over: a smaller one
+    /// before it (+0x000, 1 child) and one with as many children after it (+0xC00, the box 5 times: the first of a tie
+    /// is the root).
+    fn fragment() -> Vec<u8> {
+        let base = svwc::zbn::BASE;
+        let p = |o: u64| (base + o).to_le_bytes();
+        let mut b = vec![0u8; 0x1300];
+        let f3 = |b: &mut Vec<u8>, o: usize, v: [f32; 3]| (0..3).for_each(|k| put(b, o + 4 * k, &v[k].to_le_bytes()));
+        // composite
+        put(&mut b, 0x100, &(IMG + 0x667_B360).to_le_bytes());
+        b[0x110] = 6;
+        f3(&mut b, 0x120, [8.0, 8.0, 8.0]);
+        f3(&mut b, 0x130, [-1.0, -1.0, -1.0]);
+        put(&mut b, 0x170, &p(0x600));
+        put(&mut b, 0x178, &p(0xA00));
+        put(&mut b, 0x198, &5u16.to_le_bytes());
+        put(&mut b, 0x19A, &5u16.to_le_bytes());
+        for (i, c) in [0x200u64, 0x300, 0x800, 0x900, 0x980].iter().enumerate() {
+            put(&mut b, 0x600 + 8 * i, &p(*c));
+        }
+        for i in 0..5 {
+            for k in 0..3 {
+                put(&mut b, 0xA00 + 0x40 * i + 0x14 * k, &1.0f32.to_le_bytes());
+            }
+        }
+        put(&mut b, 0xA00 + 0xC0 + 0x30, &5.0f32.to_le_bytes());
+        // box child 1 x 1 x 2, material 9
+        put(&mut b, 0x200, &(IMG + 0x667_B090).to_le_bytes());
+        b[0x210] = 3;
+        f3(&mut b, 0x220, [1.0, 1.0, 2.0]);
+        b[0x24C] = 9;
+        // geometry child: 7 vertices (quantum 0.01) at +0x440, polygons at +0x500
+        put(&mut b, 0x300, &(IMG + 0x667_B510).to_le_bytes());
+        b[0x310] = 4;
+        f3(&mut b, 0x390, [0.01; 3]);
+        let verts: [[i16; 3]; 7] = [[200, 0, 0], [300, 0, 0], [200, 100, 0], [200, 0, 0], [300, 100, 0], [300, 0, 100], [200, 100, 100]];
+        for (i, v) in verts.iter().enumerate() {
+            for k in 0..3 {
+                put(&mut b, 0x440 + 6 * i + 2 * k, &v[k].to_le_bytes());
+            }
+        }
+        put(&mut b, 0x3B0, &p(0x440));
+        put(&mut b, 0x3D0, &7u32.to_le_bytes());
+        put(&mut b, 0x3D4, &2u32.to_le_bytes());
+        put(&mut b, 0x388, &p(0x500));
+        b[0x503] = 0;
+        for (x, i) in [(2, 0u16), (3, 1), (4, 2)] {
+            put(&mut b, 0x500 + 2 * x, &i.to_le_bytes());
+        }
+        b[0x513] = 3;
+        for (x, i) in [(2, 3u16), (3, 4), (4, 5), (5, 6)] {
+            put(&mut b, 0x510 + 2 * x, &i.to_le_bytes());
+        }
+        b[0x420] = 2;
+        put(&mut b, 0x3F0, &p(0x700));
+        put(&mut b, 0x700, &0x1_0004u64.to_le_bytes());
+        put(&mut b, 0x708, &0x2_0007u64.to_le_bytes());
+        put(&mut b, 0x418, &p(0x720));
+        b[0x720] = 1;
+        // type 13 box: bottom 2 x 2, top 1 x 1 (as `world`), material 0x21
+        put(&mut b, 0x800, &(IMG + 0x667_BAA0).to_le_bytes());
+        b[0x810] = 13;
+        b[0x84C] = 0x21;
+        let corners = [[3.0, 0.0, 0.0], [5.0, 0.0, 2.0], [5.0, 0.0, 0.0], [3.0, 0.0, 2.0], [3.5, 1.0, 0.5], [4.5, 1.0, 1.5], [3.5, 1.0, 1.5], [4.5, 1.0, 0.5f32]];
+        for (i, c) in corners.iter().enumerate() {
+            f3(&mut b, 0x870 + 16 * i, *c);
+        }
+        // sphere (type 0) of radius 0.5 about (0, 0, 3) in its own space, material 12
+        put(&mut b, 0x900, &(IMG + 0x667_B950).to_le_bytes());
+        b[0x910] = 0;
+        f3(&mut b, 0x920, [0.5, 0.5, 3.5]);
+        f3(&mut b, 0x930, [-0.5, -0.5, 2.5]);
+        b[0x94C] = 12;
+        // type 8 wheel: axle x 0..0.3, half extents y 0.35 / z 0.3, material 0x2E (a vtable in the image, not a listed one)
+        put(&mut b, 0x980, &(IMG + 0x667_C000).to_le_bytes());
+        b[0x990] = 8;
+        f3(&mut b, 0x9A0, [0.3, 0.35, 0.3]);
+        f3(&mut b, 0x9B0, [0.0, -0.35, -0.3]);
+        b[0x9CC] = 0x2E;
+        // decoys: a 1-child composite before the real one, a 5-child one after it (child array +0xD00)
+        b[0x10] = 6;
+        f3(&mut b, 0x20, [1.0, 1.0, 2.0]);
+        put(&mut b, 0x70, &p(0xD00));
+        put(&mut b, 0x98, &1u16.to_le_bytes());
+        put(&mut b, 0x9A, &1u16.to_le_bytes());
+        b[0xC10] = 6;
+        f3(&mut b, 0xC20, [1.0, 1.0, 2.0]);
+        put(&mut b, 0xC70, &p(0xD00));
+        put(&mut b, 0xC98, &5u16.to_le_bytes());
+        put(&mut b, 0xC9A, &5u16.to_le_bytes());
+        for i in 0..5 {
+            put(&mut b, 0xD00 + 8 * i, &p(0x200));
+        }
+        // entity -> instance -> archetype
+        b[0x1030] = TYPE_OBJECT;
+        put(&mut b, 0x1038, &p(0x1100));
+        put(&mut b, 0x1100, &(IMG + 0x653_5930).to_le_bytes());
+        put(&mut b, 0x1108, &p(0x1200));
+        put(&mut b, 0x1190, &10.0f32.to_le_bytes());
+        put(&mut b, 0x1200, &(IMG + VT_ARCH).to_le_bytes());
+        put(&mut b, 0x1220, &p(0x100));
+        b
     }
 
     #[test]
-    fn verdicts() {
-        let s = entity_shape(&FileMem { base: BASE, bytes: world() }, IMG, BASE, [10.0, 20.0, 3.0]).map(Arc::new);
-        assert_eq!(compare(&s, Some((12, [-1.0, -0.5, 0.0], [5.05, 1.0, 2.0]))).0, Verdict::Matched);
-        assert_eq!(compare(&s, Some((12, [-1.0, -0.5, 0.0], [4.0, 1.0, 2.0]))).0, Verdict::Differ);
-        assert_eq!(compare(&s, None).0, Verdict::MemoryOnly);
-        assert_eq!(compare(&Err("x".into()), None).0, Verdict::Failed);
-        // 2026-12-11 bridge-static: the host's view (sv_prop_shape_verdict): 0 until compared, then 1 + verdict
-        assert_eq!(verdict(0xB5_1D6E), 0);
-        set_verdict(0xB5_1D6E, Verdict::Matched);
-        set_verdict(0xB5_1D6F, Verdict::Differ);
-        assert_eq!((verdict(0xB5_1D6E), verdict(0xB5_1D6F)), (1, 2));
-        assert_eq!(status(Some(24), 0, true), IN_USE | 24);
-        assert_eq!((status(Some(24), 0, false), status(None, 1, true), status(None, MAX_TRIES, true)), (DONE, RETRY, DONE));
+    fn bake_matches_live_decode() {
+        // the same bound bytes, as the bake reads them from the file and as the live read finds them in memory
+        let bytes = fragment();
+        let base = svwc::zbn::BASE;
+
+        let baked = svwc::zbn::file_prop(bytes.clone()).expect("the bake decodes the fragment").model();
+        let live = entity_shape(&FileMem { base, bytes }, IMG, base + 0x1000, [10.0, 0.0, 0.0]).expect("the live read decodes it").model();
+
+        // one PropModel, every part with its own material (not 0)
+        assert_eq!(baked, live);
+        let mut prims: Vec<u8> = live.prims.iter().map(|p| p.1).collect();
+        prims.sort_unstable();
+        assert_eq!(prims, vec![4, 9, 12, 0x2E]);
+        let mut mesh: Vec<u8> = live.mesh.iter().map(|t| t.material).collect();
+        mesh.dedup();
+        assert_eq!(mesh, vec![7, 0x21]);
+        assert!(live.prims.iter().any(|(p, _)| matches!(p, svwc::prop_model::Primitive::Sphere { c, .. } if *c == [5.0, 0.0, 3.0])));
+        // the root is the real composite (the decoys hold the box alone)
+        assert_eq!(svwc::zbn::find_prop_root(&fragment()), Some(0x100));
+    }
+
+    #[test]
+    fn the_source_names_the_live_composites_children() {
+        // the fragment with its second child slot empty (a part the game's composite does not hold)
+        let base = svwc::zbn::BASE;
+        let mut bytes = fragment();
+        put(&mut bytes, 0x608, &0u64.to_le_bytes());
+
+        let s = entity_shape(&FileMem { base, bytes }, IMG, base + 0x1000, [10.0, 0.0, 0.0]).unwrap();
+
+        assert_eq!(s.source(), "bound read from GTA memory (4 of 5 children)");
+    }
+
+    #[test]
+    fn status_reports_the_triangles_in_use() {
+        assert_eq!(status(Some(24), 0), IN_USE | 24);
+        assert_eq!((status(None, 1), status(None, MAX_TRIES)), (RETRY, DONE));
     }
 }

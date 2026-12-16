@@ -3,11 +3,12 @@
 
 #include "trick_hud.hpp"
 
+#include "trick_names_core.hpp"
+
 #include <skatev_runtime.h>
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -31,7 +32,6 @@ namespace {
 
 constexpr ULONGLONG kStaleMs = 400;  // no panel for this long -> hidden (tick stopped)
 constexpr size_t kMaxQueuedLogs = 200;
-constexpr size_t kMaxChain = 8;      // names kept per sequence (older ones become "...")
 constexpr uint32_t kMaxEventLines = 400;
 
 // =================================================================================================================
@@ -43,6 +43,7 @@ struct Settings {
     float x = 0.015f, y = 0.74f, scale = 1.0f;
     uint32_t hold_ms = 2500, fade_ms = 700;
     bool live = true, line = true, skate_font = true, apt_probe = false;
+    bool spin_flip = false;  // tricks_spin_flip: FS / BS swapped in trick names (sv_get_air_spin)
 };
 
 const vise_host_api_v1* g_host = nullptr;
@@ -357,7 +358,6 @@ struct Assets {
     Font heavy, shadow;  // futuraheavy (foreground) / futurashadow
     Image x2, x3;        // the movie's multiplier badges
     bool fonts_ok = false;
-    std::string connector = " to ";  // from ID_COMMON_TRICK_TO_TRICK "{0:~} to {1:~}"
 };
 
 std::mutex g_assets_mx;
@@ -491,11 +491,6 @@ void load_assets(std::wstring data_root, bool want_fonts) {
         if (kv.first.rfind("ID_TRICK_", 0) == 0 || kv.first.rfind("GRIND_", 0) == 0) ++trick_labels;
         a->language.emplace(kv.first, std::move(kv.second.s));
     }
-    if (auto it = a->language.find("ID_COMMON_TRICK_TO_TRICK"); it != a->language.end()) {
-        const std::string& t = it->second;  // "{0:~} to {1:~}"
-        const size_t p0 = t.find('}'), p1 = t.find("{1");
-        if (p0 != std::string::npos && p1 != std::string::npos && p1 > p0 + 1) a->connector = t.substr(p0 + 1, p1 - p0 - 1);
-    }
     std::string why;
     if (want_fonts && fonts.t == J::Obj) {
         a->fonts_ok = load_font(fonts, "Futura Std Medium", hud_dir, a->heavy, why) &&
@@ -513,9 +508,8 @@ void load_assets(std::wstring data_root, bool want_fonts) {
         const bool b3 = load_badge(shapes, "\\67.Texture", hud_dir, a->x3);  // "x3"
         badges = b2 && b3;
     }
-    queue_log("assets: language %zu entries (%zu trick/grind labels), connector '%s', font %s%s%s, multiplier badges "
-              "%s, %llu ms",
-              a->language.size(), trick_labels, a->connector.c_str(),
+    queue_log("assets: language %zu entries (%zu trick/grind labels), font %s%s%s, multiplier badges %s, %llu ms",
+              a->language.size(), trick_labels,
               a->fonts_ok ? "Skate 3 futuraheavy + futurashadow (" : "GDI Segoe UI (",
               a->fonts_ok ? (std::to_string(a->heavy.glyphs.size()) + " glyphs)").c_str() : (why + ")").c_str(), "",
               badges ? "x2 x3" : "no", GetTickCount64() - t0);
@@ -526,33 +520,6 @@ void load_assets(std::wstring data_root, bool want_fonts) {
 // =================================================================================================================
 // labels
 // =================================================================================================================
-
-std::string title_word(std::string w) {
-    if (w == "BS" || w == "FS" || w == "360" || w == "180" || w == "540") return w;
-    for (size_t i = 0; i < w.size(); ++i)
-        w[i] = static_cast<char>(i == 0 ? std::toupper(static_cast<unsigned char>(w[i]))
-                                        : std::tolower(static_cast<unsigned char>(w[i])));
-    return w;
-}
-
-// Formatting only (no table): SK8V host/src/main.cpp PrettyTrick, plus category prefixes and title case.
-std::string prettify(std::string s) {
-    for (const char* pre : {"ID_TRICK_", "GRIND_"})
-        if (s.rfind(pre, 0) == 0) s = s.substr(std::strlen(pre));
-    for (const char* pre : {"FLIP_", "GRAB_", "GROUND_TRICK_", "OFFBOARD_", "SPECIAL_"})
-        if (s.rfind(pre, 0) == 0) s = s.substr(std::strlen(pre));
-    if (auto p = s.find("50_50"); p != std::string::npos) s.replace(p, 5, "50-50");
-    std::string out, w;
-    for (char c : s + "_") {
-        if (c == '_') {
-            if (!w.empty()) out += (out.empty() ? "" : " ") + title_word(w);
-            w.clear();
-        } else {
-            w.push_back(c);
-        }
-    }
-    return out.empty() ? s : out;
-}
 
 std::string text_for(const Assets* a, const char* id, const char* def) {
     if (a)
@@ -581,7 +548,8 @@ enum class Tag : uint8_t { None, Clean, Sketchy, Bailed };
 struct Panel {
     bool visible = false;
     Kind kind = Kind::Live;
-    std::string chain;  // localised, joined
+    std::string current;                // the trick happening now (Skate's slot "0"), or LOADING
+    std::vector<std::string> previous;  // the tricks before it Skate keeps on screen, newest first (at most 2)
     std::string score;  // "1,234" (empty: none)
     int badge = 0;      // 2 / 3: the movie's multiplier badge
     std::string mult;   // "x2.5" when no badge fits (empty: none)
@@ -590,8 +558,9 @@ struct Panel {
     std::string line;   // "LINE: 12,345" (empty: none)
     ULONGLONG fade_start = 0, fade_end = 0;  // 0: no fade
     bool same_content(const Panel& o) const {
-        return visible == o.visible && kind == o.kind && chain == o.chain && score == o.score && badge == o.badge &&
-               mult == o.mult && tag == o.tag && tag_text == o.tag_text && line == o.line;
+        return visible == o.visible && kind == o.kind && current == o.current && previous == o.previous &&
+               score == o.score && badge == o.badge && mult == o.mult && tag == o.tag && tag_text == o.tag_text &&
+               line == o.line;
     }
 };
 
@@ -628,16 +597,14 @@ struct Tick {
     SvGetScoreStateFn get_score = nullptr;
     SvSetHudViewportFn set_viewport = nullptr;
     SvGetHudFrameFn get_frame = nullptr;
+    SvGetAirSpinFn get_spin = nullptr;  // optional
     bool faulted = false;
     bool bind_logged = false;
-    // scorer edge tracking
+    // the live trick feed (trick_names_core.hpp): names, stance, spins, the current trick and the two before it
+    trick_names::Feed feed;
+    const Assets* feed_assets = nullptr;  // the assets feed's language came from
+    bool feed_lang_set = false;
     bool prev_active = false;
-    std::string last_name;
-    struct Item {
-        std::string id, text;
-    };
-    std::vector<Item> chain;
-    size_t chain_dropped = 0;
     ULONGLONG seq_start = 0;
     float live_score = 0, live_mult = 1;
     // result panel
@@ -662,29 +629,25 @@ void fault(const char* what) {
     tick_log(VISE_LOG_WARN, "runtime call %s faulted: trick display switched off until restart", what);
 }
 
-std::string localise(const Assets* a, const std::string& id) {
-    if (a)
-        if (auto it = a->language.find(id); it != a->language.end() && !it->second.empty()) return it->second;
-    std::string p = prettify(id);
-    if (a && !a->language.empty() && g_t.unresolved_logged.size() < 64 && g_t.unresolved_logged.insert(id).second)
-        tick_log(VISE_LOG_INFO, "label '%s' not in the language table: shown as '%s'", id.c_str(), p.c_str());
-    return p;
+// Skate 3's language table for the feed (the assets keep it alive); labels it lacks are logged once each.
+trick_names::Lang make_lang(const std::shared_ptr<const Assets>& as) {
+    trick_names::Lang l;
+    l.spin_flip = g_set.spin_flip;
+    if (as && !as->language.empty())
+        l.find = [as](const std::string& id) -> const std::string* {
+            auto it = as->language.find(id);
+            return it == as->language.end() ? nullptr : &it->second;
+        };
+    l.missing = [](const std::string& id, const std::string& shown) {
+        if (g_t.unresolved_logged.size() < 64 && g_t.unresolved_logged.insert(id).second)
+            tick_log(VISE_LOG_INFO, "label '%s' not in the language table: shown as '%s'", id.c_str(), shown.c_str());
+    };
+    return l;
 }
 
-// "Switch" / "Fakie" as Skate 3's modifiers (ID_TRICK_MODIFIER_*), unless the label already says it.
-std::string stance_prefix(const Assets* a, uint32_t flags, const std::string& label) {
-    std::string pre;
-    if (flags & SV_SCORE_SWITCH) pre = text_for(a, "ID_TRICK_MODIFIER_SWITCH_STANCE", "Switch");
-    else if (flags & SV_SCORE_FAKIE) pre = text_for(a, "ID_TRICK_MODIFIER_FAKIE", "Fakie");
-    if (pre.empty() || label.rfind(pre, 0) == 0) return label;
-    return pre + " " + label;
-}
-
-std::string join_chain(const Assets* a) {
-    std::string s = g_t.chain_dropped ? "..." : "";
-    const std::string con = a ? a->connector : std::string(" to ");
-    for (size_t i = 0; i < g_t.chain.size(); ++i) s += (s.empty() ? "" : (i == 0 ? " " : con)) + g_t.chain[i].text;
-    return s;
+void name_fields(Panel& p) {
+    p.current = g_t.feed.current();
+    p.previous = g_t.feed.previous();
 }
 
 void mult_fields(Panel& p, float m, const Assets* a) {
@@ -761,12 +724,13 @@ void init(const vise_host_api_v1* host, const std::wstring& ini, const std::wstr
     s.line = ini_b(ini, L"tricks_line", true);
     s.skate_font = ini_str(ini, L"tricks_font", L"skate") != "gdi";
     s.apt_probe = ini_b(ini, L"tricks_apt_probe", false);
+    s.spin_flip = ini_b(ini, L"tricks_spin_flip", false);
     g_set = s;
     tick_log(VISE_LOG_INFO,
              "settings: tricks=%s, tricks_x=%.3f tricks_y=%.3f (bottom-left corner, client fractions), "
-             "tricks_scale=%.2f, hold %u ms, fade %u ms, live %d, line %d, font %s, apt_probe %d",
+             "tricks_scale=%.2f, hold %u ms, fade %u ms, live %d, line %d, font %s, apt_probe %d, spin_flip %d",
              s.on ? "on" : "off", s.x, s.y, s.scale, s.hold_ms, s.fade_ms, s.live ? 1 : 0, s.line ? 1 : 0,
-             s.skate_font ? "skate" : "gdi", s.apt_probe ? 1 : 0);
+             s.skate_font ? "skate" : "gdi", s.apt_probe ? 1 : 0, s.spin_flip ? 1 : 0);
     if (!s.on) return;
     g_on.store(true);
     try {
@@ -785,6 +749,7 @@ void bind(HMODULE mod, void* rt) {
         g_t.get_score = nullptr;
         g_t.set_viewport = nullptr;
         g_t.get_frame = nullptr;
+        g_t.get_spin = nullptr;
         return;
     }
     if (g_t.rt == rt && g_t.mod == mod) return;
@@ -793,12 +758,16 @@ void bind(HMODULE mod, void* rt) {
     g_t.get_score = reinterpret_cast<SvGetScoreStateFn>(GetProcAddress(mod, "sv_get_score_state"));
     g_t.set_viewport = reinterpret_cast<SvSetHudViewportFn>(GetProcAddress(mod, "sv_set_hud_viewport"));
     g_t.get_frame = reinterpret_cast<SvGetHudFrameFn>(GetProcAddress(mod, "sv_get_hud_frame"));
-    tick_log(VISE_LOG_INFO, "bound to runtime %p: sv_get_score_state %s, HUD exports %s", rt,
+    g_t.get_spin = reinterpret_cast<SvGetAirSpinFn>(GetProcAddress(mod, "sv_get_air_spin"));
+    tick_log(VISE_LOG_INFO, "bound to runtime %p: sv_get_score_state %s, HUD exports %s, spins %s", rt,
              g_t.get_score ? "yes" : "MISSING (no trick display)",
-             g_t.set_viewport && g_t.get_frame ? "yes" : "no");
+             g_t.set_viewport && g_t.get_frame ? "yes" : "no", g_t.get_spin ? "yes" : "no (older runtime)");
 }
 
 bool enabled() { return g_on.load(); }
+
+bool g_loading = false;  // loading hold (script thread only)
+void set_loading(bool on) { g_loading = on; }
 
 void tick(bool riding, bool paused) {
     drain_log();
@@ -817,8 +786,7 @@ void tick(bool riding, bool paused) {
                      static_cast<unsigned long long>(g_t.bailed));
         g_t.prev_active = false;
         g_t.holding = false;
-        g_t.chain.clear();
-        g_t.chain_dropped = 0;
+        g_t.feed.reset();
         apt_probe(false);
         publish(Panel{});
         g_t.was_visible = false;
@@ -826,6 +794,16 @@ void tick(bool riding, bool paused) {
     }
     apt_probe(true);
     if (g_t.faulted) return;
+    if (g_loading) {
+        Panel p;
+        p.visible = !paused;
+        p.kind = Kind::Live;
+        p.current = "LOADING";
+        p.line = "Building the skate world here";
+        publish(p);
+        g_t.was_visible = p.visible;
+        return;
+    }
     SvScoreState st{};
     st.size = sizeof(st);
     uint32_t ok = 0;
@@ -838,37 +816,72 @@ void tick(bool riding, bool paused) {
     st.trick_utf8[sizeof(st.trick_utf8) - 1] = '\0';
     const std::string name = st.trick_utf8;
     const bool active = st.sequence_active != 0;
-
-    if (active && !g_t.prev_active) {  // a new sequence: the old result panel gives way (when live display is on)
-        g_t.chain.clear();
-        g_t.chain_dropped = 0;
+    if (!g_t.feed_lang_set || g_t.feed_assets != a) {  // first tick, or the assets arrived
+        g_t.feed_lang_set = true;
+        g_t.feed_assets = a;
+        g_t.feed.set_lang(make_lang(as));
+    }
+    // spins: the scorer's air spin and serials (optional export)
+    SvAirSpin spin{};
+    bool have_spin = false;
+    if (g_t.get_spin) {
+        auto sf = [&] { have_spin = g_t.get_spin(g_t.rt, &spin) != 0; };
+        if (!guarded(sf)) {
+            g_t.get_spin = nullptr;
+            have_spin = false;
+            tick_log(VISE_LOG_WARN, "sv_get_air_spin faulted: spins off until restart");
+        }
+    }
+    trick_names::ScoreIn sc;
+    sc.active = active;
+    sc.name = name;
+    sc.flags = st.flags;
+    sc.sequence_score = st.sequence_score;
+    trick_names::SpinIn sp;
+    if (have_spin) {
+        sp.have = true;
+        sp.degrees = spin.degrees;
+        sp.in_air = spin.in_air != 0;
+        sp.air_serial = spin.air_serial;
+        sp.last_degrees = spin.last_degrees;
+        sp.announce_serial = spin.announce_serial;
+        sp.announce_air = spin.announce_air;
+    }
+    const trick_names::Step step = g_t.feed.step(now, sc, sp);
+    if (step.started) {  // a new sequence: the old result panel gives way (when live display is on)
         g_t.seq_start = now;
         ++g_t.sequences;
         if (g_set.live) g_t.holding = false;
     }
-    auto push = [&](const std::string& id) {
-        Tick::Item it{id, stance_prefix(a, st.flags, localise(a, id))};
+    for (const trick_names::Item& it : step.announced)
         if (g_t.event_lines < kMaxEventLines) {
             ++g_t.event_lines;
-            tick_log(VISE_LOG_INFO, "trick: '%s' -> '%s'%s%s", id.c_str(), it.text.c_str(),
-                     (st.flags & SV_SCORE_SWITCH) ? " (switch)" : "", (st.flags & SV_SCORE_FAKIE) ? " (fakie)" : "");
+            tick_log(VISE_LOG_INFO, "trick: '%s' -> '%s' (stance%s%s%s)", it.id.c_str(), it.text.c_str(),
+                     (it.flags & SV_SCORE_SWITCH) ? " switch" : "", (it.flags & SV_SCORE_FAKIE) ? " fakie" : "",
+                     (it.flags & (SV_SCORE_SWITCH | SV_SCORE_FAKIE)) ? "" : " natural");
         }
-        g_t.chain.push_back(std::move(it));
-        if (g_t.chain.size() > kMaxChain) g_t.chain.erase(g_t.chain.begin()), ++g_t.chain_dropped;
-    };
-    if (active && !name.empty() && name != g_t.last_name) push(name);
+    for (const trick_names::Item& it : step.renamed)
+        if (g_t.event_lines < kMaxEventLines) {
+            ++g_t.event_lines;
+            tick_log(VISE_LOG_INFO, "trick converted: '%s' -> '%s'", it.id.c_str(), it.text.c_str());
+        }
+    if (step.air_ended && g_t.event_lines < kMaxEventLines) {
+        ++g_t.event_lines;
+        tick_log(VISE_LOG_INFO, "spin: %s %d -> '%s' (rotation %s from above; tricks_spin_flip=1 swaps FS / BS)",
+                 (step.air_spin > 0) != g_set.spin_flip ? "FS" : "BS", std::abs(step.air_spin),
+                 step.air_item.empty() ? "?" : step.air_item.c_str(),
+                 spin.raw_sign > 0 ? "counterclockwise" : "clockwise");
+    }
     if (active) {
         g_t.live_score = st.sequence_score;
         g_t.live_mult = st.multiplier;
     }
-    if (!active && g_t.prev_active) {  // the sequence closed: landed (banked score) or bailed (score 0)
-        const bool banked = std::isfinite(st.sequence_score) && st.sequence_score > 0.0f;
-        // The same trick as the previous sequence's last one leaves trick_utf8 unchanged: show it anyway.
-        if (g_t.chain.empty() && banked && !name.empty()) push(name);
+    if (step.closed) {  // the sequence closed: landed (banked score) or bailed (score 0)
+        const bool banked = step.banked;
         Panel r;
         r.visible = true;
         r.kind = banked ? Kind::Landed : Kind::Bailed;
-        r.chain = join_chain(a);
+        name_fields(r);
         if (banked) {
             r.score = with_commas(st.sequence_score);
             mult_fields(r, g_t.live_mult, a);
@@ -887,24 +900,27 @@ void tick(bool riding, bool paused) {
         r.fade_start = g_t.result_until;
         r.fade_end = g_t.result_until + g_set.fade_ms;
         g_t.result = r;
-        g_t.holding = !r.chain.empty() || banked;
+        g_t.holding = !r.current.empty() || banked;
         if (g_t.event_lines < kMaxEventLines) {
             ++g_t.event_lines;
-            tick_log(VISE_LOG_INFO, "%s: '%s' %s pts (last live %s, x%.2f)%s%s, %zu tricks, %.1f s, line %s, flags 0x%X",
-                     banked ? "landed" : "bailed", r.chain.c_str(), banked ? r.score.c_str() : "0",
-                     with_commas(g_t.live_score).c_str(), g_t.live_mult, r.tag == Tag::Clean ? " clean" : "",
-                     r.tag == Tag::Sketchy ? " sketchy" : "", g_t.chain.size() + g_t.chain_dropped,
-                     static_cast<double>(now - g_t.seq_start) / 1000.0, with_commas(st.line_score).c_str(), st.flags);
+            std::string before;
+            for (const std::string& n : r.previous) before += (before.empty() ? "" : ", ") + n;
+            tick_log(VISE_LOG_INFO,
+                     "%s: '%s' (before it: %s) %s pts (last live %s, x%.2f)%s%s, %zu tricks, %.1f s, line %s, flags 0x%X",
+                     banked ? "landed" : "bailed", r.current.c_str(), before.empty() ? "none" : before.c_str(),
+                     banked ? r.score.c_str() : "0", with_commas(g_t.live_score).c_str(), g_t.live_mult,
+                     r.tag == Tag::Clean ? " clean" : "", r.tag == Tag::Sketchy ? " sketchy" : "",
+                     g_t.feed.sequence_tricks(), static_cast<double>(now - g_t.seq_start) / 1000.0,
+                     with_commas(st.line_score).c_str(), st.flags);
         }
     }
     g_t.prev_active = active;
-    g_t.last_name = name;
 
     Panel p;
-    if (active && g_set.live && !g_t.chain.empty()) {
+    if (active && g_set.live && !g_t.feed.empty()) {
         p.visible = true;
         p.kind = Kind::Live;
-        p.chain = join_chain(a);
+        name_fields(p);
         if (st.sequence_score > 0.0f) p.score = with_commas(st.sequence_score);
         mult_fields(p, st.multiplier, a);
     } else if (g_t.holding) {
@@ -1022,6 +1038,7 @@ struct Run {
     Rgb col{};
     float gs = 1;    // glyph scale (native font px -> screen px)
     int badge = 0;   // 2 / 3: image instead of text
+    float alpha = 1; // opacity (the earlier tricks recede, as in Skate's movie)
 };
 struct Row {
     std::vector<Run> runs;
@@ -1146,33 +1163,58 @@ struct Painter::Impl {
 
     std::vector<Row> layout(const Assets* a, const Panel& p, float k, float max_w) {
         std::vector<Row> rows;
-        const float g_chain = 0.80f * k, g_score = 0.95f * k, g_small = 0.58f * k;
-        const Rgb chain_col = p.kind == Kind::Bailed ? kGrey : kWhite;
-        // chain, wrapped at spaces
-        if (!p.chain.empty()) {
-            std::string cur, word;
-            auto flush_row = [&] {
-                if (cur.empty()) return;
-                Row r;
-                r.gs = g_chain;
-                r.runs.push_back({cur, chain_col, g_chain, 0});
-                rows.push_back(std::move(r));
-                cur.clear();
-            };
-            for (size_t i = 0; i <= p.chain.size(); ++i) {
-                const char c = i < p.chain.size() ? p.chain[i] : ' ';
-                if (c != ' ') {
-                    word.push_back(c);
+        // Skate's trickdisplay movie: the current trick big (slot "0", scale 1.45), the one before it smaller and dimmer
+        // ("0-1": scale 1.0, alpha 0.7), the one before that dimmer still ("1-2": alpha 0.45). Never one joined string.
+        const float g_name = 0.80f * k, g_prev = g_name / 1.45f, g_score = 0.95f * k, g_small = 0.58f * k;
+        const Rgb name_col = p.kind == Kind::Bailed ? kGrey : kWhite;
+        // the current trick, wrapped at spaces: two rows at most, the second ends in "..." when the name goes on
+        if (!p.current.empty()) {
+            std::vector<std::string> words, lines;
+            std::string word;
+            for (size_t i = 0; i <= p.current.size(); ++i) {
+                const char c = i < p.current.size() ? p.current[i] : ' ';
+                if (c != ' ') word.push_back(c);
+                else if (!word.empty()) words.push_back(std::move(word)), word.clear();
+            }
+            size_t second = words.size();  // index of the first word on the second row
+            for (size_t i = 0; i < words.size(); ++i) {
+                if (lines.empty()) {
+                    lines.push_back(words[i]);
                     continue;
                 }
-                if (word.empty()) continue;
-                const std::string cand = cur.empty() ? word : cur + " " + word;
-                if (!cur.empty() && text_w(a, cand, g_chain) > max_w) flush_row(), cur = word;
-                else cur = cand;
-                word.clear();
+                const std::string cand = lines.back() + " " + words[i];
+                if (text_w(a, cand, g_name) > max_w) {
+                    if (lines.size() == 1) second = i;
+                    lines.push_back(words[i]);
+                } else {
+                    lines.back() = cand;
+                }
             }
-            flush_row();
-            if (rows.size() > 4) rows.erase(rows.begin(), rows.end() - 4);
+            if (lines.size() > 2) {
+                size_t end = words.size();  // words [second, end) on the second row, then "..."
+                std::string row;
+                for (;;) {
+                    row.clear();
+                    for (size_t i = second; i < end; ++i) row += (row.empty() ? "" : " ") + words[i];
+                    if (end <= second + 1 || text_w(a, row + "...", g_name) <= max_w) break;
+                    --end;
+                }
+                lines.resize(2);
+                lines[1] = row + "...";
+            }
+            for (const std::string& t : lines) {
+                Row r;
+                r.gs = g_name;
+                r.runs.push_back({t, name_col, g_name, 0, 1.0f});
+                rows.push_back(std::move(r));
+            }
+        }
+        // the tricks before it, newest first (Skate's slots "0-1" and "1-2")
+        for (size_t i = 0; i < p.previous.size() && i < trick_names::Feed::kShownPrevious; ++i) {
+            Row r;
+            r.gs = g_prev;
+            r.runs.push_back({p.previous[i], name_col, g_prev, 0, i == 0 ? 0.70f : 0.45f});
+            rows.push_back(std::move(r));
         }
         // score, multiplier, tag
         Row sr;
@@ -1203,8 +1245,8 @@ struct Painter::Impl {
                 const Glyph* g = a->heavy.find(cp);
                 if (!g) g = a->heavy.find('?');
                 if (!g) continue;
-                if (const Glyph* sg = a->shadow.find(cp)) draw_glyph(cv, a->shadow, *sg, pen, base, r.gs, kShadow, 0.85f);
-                draw_glyph(cv, a->heavy, *g, pen, base, r.gs, r.col, 1.0f);
+                if (const Glyph* sg = a->shadow.find(cp)) draw_glyph(cv, a->shadow, *sg, pen, base, r.gs, kShadow, 0.85f * r.alpha);
+                draw_glyph(cv, a->heavy, *g, pen, base, r.gs, r.col, r.alpha);
                 pen += g->adv * r.gs;
             }
             return;
@@ -1233,8 +1275,8 @@ struct Painter::Impl {
                     const uint8_t* m = mask_bits + (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(xx)) * 4u;
                     const uint8_t c = std::max({m[0], m[1], m[2]});
                     if (!c) continue;
-                    if (pass == 0) cv.over(xx + off, y + off, kShadow, 0.8f * c / 255.0f);
-                    else cv.over(xx, y, r.col, c / 255.0f);
+                    if (pass == 0) cv.over(xx + off, y + off, kShadow, 0.8f * r.alpha * c / 255.0f);
+                    else cv.over(xx, y, r.col, r.alpha * c / 255.0f);
                 }
     }
 

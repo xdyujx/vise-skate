@@ -161,11 +161,6 @@ struct Cfg {
     bool ped_force = false;        // false: SET_ENTITY_VELOCITY(v + dv); true: APPLY_FORCE_TO_ENTITY type 1, mass-scaled
     int ped_wait_ticks = 30;       // ticks to wait for IS_PED_RAGDOLL before the push is dropped
     bool skip_mission = true;
-    float car_strength = 1.0f;     // x Skate's impulse (N s)
-    float car_min = 30.0f;         // N s: summed impulse below this is resting contact, dropped
-    float car_max = 2000.0f;       // N s clamp per application
-    int car_cooldown_ms = 200;     // per vehicle; impulses in between are summed
-    bool car_at_point = false;     // offset = contact point - entity origin (world axes) [guess]; off = at the origin
     // 2026-12-09 nativebump: GTA's own reactions by skater speed
     bool bump = true;              // react_bump
     float bump_min = 0.3f;         // react_bump_min_speed: below = resting contact, nothing
@@ -259,8 +254,7 @@ struct Sec {
     uint32_t ped_hits = 0, reacted = 0, cooldown = 0, slow = 0, skip_player = 0, skip_vehicle = 0, skip_dead = 0,
              skip_mission = 0, skip_gone = 0, requests = 0, req_true = 0, req_fail = 0, pushes = 0, never = 0,
              already = 0, ped_impulses = 0;
-    uint32_t car_hits = 0, car_impulses = 0, car_applied = 0, car_resting = 0, car_mission = 0, car_off = 0, peds_off = 0;
-    float car_sum = 0, car_max = 0;
+    uint32_t car_hits = 0, car_impulses = 0, car_applied = 0, car_mission = 0, car_off = 0, peds_off = 0;
     // 2026-12-09 nativebump
     uint32_t near_bumps = 0, contacts = 0;  // 2026-12-09 nativebump2
     uint32_t bumps = 0, stumbles = 0, speech_true = 0, speech_false = 0, tasks = 0, flinches = 0, getups = 0, hulk_flings = 0;
@@ -369,17 +363,28 @@ vise::Vec3 coords(const vise::NativeHandle& h) {
     return nat(nh::GET_ENTITY_COORDS, c, "GET_ENTITY_COORDS") ? c.return_vec3(0) : vise::Vec3{NAN, NAN, NAN};
 }
 
-// APPLY_FORCE_TO_ENTITY(h, 1 impulse, force, offset, bone 0, localForce, localOffset, scaleByMass, audio, timewarp)
+// APPLY_FORCE_TO_ENTITY types (GTA V names). Measured in game on a map bin (prop_am_bin_14a, 75 kg):
+// - kApplyTypeImpulse goes straight to the body. A map prop GTA has not uprooted yet has none to take it: 110 N s, with
+//   or without ACTIVATE_PHYSICS first, left it at 0 m/s and IS_ENTITY_STATIC 1.
+// - kApplyTypeExternalImpulse goes through GTA's own contact path, as a collision would: it wakes a sleeping prop,
+//   uproots a map prop past the game's own threshold (the bin: held at 100 N s, uprooted at 110 N s) and leaves a fixture
+//   in place (a bench took 1500 N s without moving). On a body that is already free both give J / m exactly (150 N s up
+//   on the bin: 2.00 m/s with either).
+constexpr int32_t kApplyTypeImpulse = 1;
+constexpr int32_t kApplyTypeExternalImpulse = 3;
+
+// APPLY_FORCE_TO_ENTITY(h, type, force, offset, bone 0, localForce, localOffset, scaleByMass, audio, timewarp)
 bool apply_impulse(const vise::NativeHandle& h, const vise::Vec3& f, const vise::Vec3& off, bool scale_by_mass,
-                   bool audio) {
+                   bool audio, int32_t type) {
     vise::NativeCall c;
     c.push_handle(h);
-    c.push_i32(1);
+    c.push_i32(type);
     c.push_vec3(f);
     c.push_vec3(off);
     c.push_i32(0);
     c.push_bool(false);  // force in world axes
-    c.push_bool(false);  // offset in world axes (relative to the origin) [guess]
+    c.push_bool(false);  // offset in world axes from the entity's origin (in game: off-centre pushes on cars yawed 98
+                         // and 65 deg, the second with both signs of the offset, turned them the way world axes predict)
     c.push_bool(scale_by_mass);
     c.push_bool(audio);
     c.push_bool(true);   // scale by time warp (as the scripts and SK8V)
@@ -527,7 +532,7 @@ void push_ped(PedPush& p) {
     vise::Vec3 want = p.dv;
     bool ok;
     if (s.cfg.ped_force) {
-        ok = apply_impulse(p.h, p.dv, {0, 0, 0}, true, false);
+        ok = apply_impulse(p.h, p.dv, {0, 0, 0}, true, false, kApplyTypeImpulse);
         if (finite3(before)) want = {before.x + p.dv.x, before.y + p.dv.y, before.z + p.dv.z};
     } else {
         if (finite3(before)) want = {before.x + p.dv.x, before.y + p.dv.y, before.z + p.dv.z};
@@ -739,7 +744,7 @@ void hulk_fling(Car& c, const SvVec3& sum, uint32_t n, ULONGLONG now) {
     }
     const vise::Vec3 f{dx / hl * cf.hulk_car_ns, dy / hl * cf.hulk_car_ns, cf.hulk_car_lift_ns};
     const vise::Vec3 before = velocity(c.h);
-    const bool ok = apply_impulse(c.h, f, {0, 0, 0}, false, true);
+    const bool ok = apply_impulse(c.h, f, {0, 0, 0}, false, true, kApplyTypeImpulse);
     ++s.sec.hulk_flings;
     ++s.sec.car_applied;
     ++s.total_cars;
@@ -763,7 +768,6 @@ void flush_cars(ULONGLONG now) {
             ++it;
             continue;
         }
-        const float mag = len3(c.sum);
         const uint32_t n = c.n;
         const SvVec3 sum = c.sum, pt = c.point;
         c.sum = {};
@@ -774,51 +778,19 @@ void flush_cars(ULONGLONG now) {
             ++it;
             continue;
         }
-        if (!(mag >= s.cfg.car_min) || !std::isfinite(mag)) {
-            ++s.sec.car_resting;
-            ++it;
-            continue;
-        }
-        if (!ent_bool(nh::DOES_ENTITY_EXIST, c.h, "DOES_ENTITY_EXIST")) {
-            it = s.cars.erase(it);
-            continue;
-        }
-        if (s.cfg.skip_mission && !dynamic::keep_claimed(c.h) &&
-            ent_bool(nh::IS_ENTITY_A_MISSION_ENTITY, c.h, "IS_ENTITY_A_MISSION_ENTITY")) {
-            ++s.sec.car_mission;
-            c.next_ok = now + 2000;
-            ++it;
-            continue;
-        }
-        const float k = std::min(mag * s.cfg.car_strength, s.cfg.car_max) / mag;
-        const vise::Vec3 f{sum.x * k, sum.y * k, sum.z * k};
-        vise::Vec3 off{0, 0, 0};
-        if (s.cfg.car_at_point) {
-            const vise::Vec3 o = coords(c.h);
-            if (finite3(o)) {
-                off = {pt.x - o.x, pt.y - o.y, pt.z - o.z};
-                if (len3(off) > 6.0f) off = {0, 0, 0};
-            }
-        }
-        const vise::Vec3 before = velocity(c.h);
-        const bool ok = apply_impulse(c.h, f, off, false, len3(f) >= 150.0f);
-        ++s.sec.car_applied;
-        ++s.total_cars;
-        s.sec.car_sum += len3(f);
-        s.sec.car_max = std::max(s.sec.car_max, len3(f));
-        RLOGD("vehicle #%u: %u impulses summed |%.0f| N s (solve mass %.0f kg) -> APPLY_FORCE_TO_ENTITY type 1 (%.0f, %.0f, "
-              "%.0f) |%.0f| N s at offset (%.2f, %.2f, %.2f)%s; velocity before (%.2f, %.2f, %.2f)",
-              c.id, n, mag, c.mass, f.x, f.y, f.z, len3(f), off.x, off.y, off.z, ok ? "" : " CALL FAILED", before.x,
-              before.y, before.z);
-        if (ok) s.readbacks.push_back({c.h, kKindVehicle, c.id, before, {NAN, NAN, NAN}, 2});
-        c.next_ok = now + static_cast<ULONGLONG>(s.cfg.car_cooldown_ms);
-        ++it;
+        ++it;  // not Hulk: vehicles are moved by world_dynamic.cpp (the runtime's impulse, applied unchanged)
     }
 }
 
 }  // namespace
 
 // ---- shared helpers ----
+
+// The runtime's impulse for one entity, applied to GTA unchanged (world_dynamic.cpp), as an external impulse: GTA itself
+// decides whether a resting prop wakes, uproots or holds.
+bool apply_world_impulse(const vise::NativeHandle& h, const vise::Vec3& j, const vise::Vec3& offset, bool audio) {
+    return apply_impulse(h, j, offset, false, audio, kApplyTypeExternalImpulse);
+}
 
 uint32_t ragdoll_type(const std::string& n) {
     if (n == "script") return kRagdollScript;
@@ -888,18 +860,12 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
     c.ped_force = ini_s(ini, "react_ped_push", "velocity") == "force";
     c.ped_wait_ticks = std::clamp(static_cast<int>(ini_num(ini, "react_ped_wait_ticks", 30)), 1, 600);
     c.skip_mission = ini_num(ini, "react_skip_mission", 1) != 0;
-    c.car_strength = std::clamp(static_cast<float>(ini_num(ini, "react_car_strength", 1.0)), 0.0f, 20.0f);
-    c.car_min = std::clamp(static_cast<float>(ini_num(ini, "react_car_min_ns", 30)), 0.0f, 10000.0f);
-    c.car_max = std::clamp(static_cast<float>(ini_num(ini, "react_car_max_ns", 2000)), 1.0f, 100000.0f);
-    c.car_cooldown_ms = std::clamp(static_cast<int>(ini_num(ini, "react_car_cooldown_ms", 200)), 0, 10000);
-    c.car_at_point = ini_num(ini, "react_car_at_point", 0) != 0;
     RLOGI("config: peds %s (skater >= %.1f m/s, cooldown %d ms, ragdoll %s %d ms, push %s dv = skater xy velocity x %.2f "
-          "(max %.1f m/s) + %.1f m/s up, wait %d ticks for the ragdoll), cars %s (Skate impulse x %.2f, min %.0f / max "
-          "%.0f N s, every %d ms per vehicle, %s), mission entities %s",
+          "(max %.1f m/s) + %.1f m/s up, wait %d ticks for the ragdoll), cars %s (the runtime's impulse, applied "
+          "unchanged at the contact point), mission entities %s",
           c.peds ? "ON" : "off (ini react_peds=0)", c.min_speed, c.cooldown_ms, ragdoll_type_name(c.ped_type), c.ped_ms,
           c.ped_force ? "APPLY_FORCE_TO_ENTITY" : "SET_ENTITY_VELOCITY", c.ped_strength, c.ped_max_dv, c.ped_lift,
-          c.ped_wait_ticks, c.cars ? "ON" : "off (ini react_cars=0)", c.car_strength, c.car_min, c.car_max,
-          c.car_cooldown_ms, c.car_at_point ? "at the contact point" : "at the origin", c.skip_mission ? "skipped" : "included");
+          c.ped_wait_ticks, c.cars ? "ON" : "off (ini react_cars=0)", c.skip_mission ? "skipped" : "included");
     // 2026-12-09 nativebump
     c.bump = ini_num(ini, "react_bump", 1) != 0;
     c.bump_min = std::clamp(static_cast<float>(ini_num(ini, "react_bump_min_speed", 0.3)), 0.0f, 30.0f);
@@ -1014,14 +980,13 @@ void on_impulse(uint32_t kind, const vise::NativeHandle& h, uint32_t id, const S
         ++s.sec.car_off;
         return;
     }
+    if (!s.hulk.load()) return;  // only the Hulk toggle keeps a car path here; the rest is world_dynamic.cpp
     Car& c = s.cars[{h.lo, h.hi}];
     c.h = h;
     c.id = id;
     const float l = len3(m.impulse);
-    if (len3(c.sum) < s.cfg.car_max * 4.0f) {  // between applications: sum, but don't pile up without bound
-        c.sum = {c.sum.x + m.impulse.x, c.sum.y + m.impulse.y, c.sum.z + m.impulse.z};
-        ++c.n;
-    }
+    c.sum = {c.sum.x + m.impulse.x, c.sum.y + m.impulse.y, c.sum.z + m.impulse.z};
+    ++c.n;
     if (l > c.strongest) c.strongest = l, c.point = m.point;
     c.mass = m.mass_kg;
 }
@@ -1165,13 +1130,13 @@ void tick(ULONGLONG now) {
         if (c.any())
             RLOGI("1 s: ped hit records %u (reacted %u, cooldown %u, skater too slow %u, toggle off %u; skipped: player %u, "
                   "in vehicle %u, dead %u, mission %u, gone %u), ragdoll requests %u (returned true %u, call failed %u), "
-                  "already ragdolled %u, pushes %u, never ragdolled %u, ped impulses %u | vehicle hit records %u, impulses "
-                  "%u (toggle off %u), applied %u (sum |%.0f| max |%.0f| N s), resting dropped %u, mission %u | totals: %llu "
+                  "already ragdolled %u, pushes %u, never ragdolled %u, ped impulses %u | vehicle hit records %u, Hulk impulses "
+                  "%u (toggle off %u), Hulk flings applied %u, mission %u | totals: %llu "
                   "peds, %llu car pushes",
                   c.ped_hits, c.reacted, c.cooldown, c.slow, c.peds_off, c.skip_player, c.skip_vehicle, c.skip_dead,
                   c.skip_mission, c.skip_gone, c.requests, c.req_true, c.req_fail, c.already, c.pushes, c.never,
-                  c.ped_impulses, c.car_hits, c.car_impulses, c.car_off, c.car_applied, c.car_sum, c.car_max,
-                  c.car_resting, c.car_mission, static_cast<unsigned long long>(s.total_peds),
+                  c.ped_impulses, c.car_hits, c.car_impulses, c.car_off, c.car_applied,
+                  c.car_mission, static_cast<unsigned long long>(s.total_peds),
                   static_cast<unsigned long long>(s.total_cars));
         if (c.bumps || c.stumbles || c.getups || c.tasks || c.hulk_flings || c.contacts)  // 2026-12-09 nativebump
             RLOGI("1 s native: ped contacts %u, proximity bumps %u, bumps %u (flinch %u), stumbles %u, get-up reactions %u, TASK_REACT given %u, speech "

@@ -31,7 +31,7 @@ pub fn interior(tris: &[[Vec3; 3]], grid: &XyGrid) -> Vec<usize> {
 
 /// As `interior`; `kept(i, pad)` is triangle `i`'s answer from the last
 /// build when nothing within `pad` of it changed (`reuse::Dirty`).
-pub fn interior_reusing(tris: &[[Vec3; 3]], grid: &XyGrid, kept: impl Fn(usize, f32) -> Option<bool>) -> Vec<usize> {
+pub fn interior_reusing(tris: &[[Vec3; 3]], grid: &XyGrid, kept: impl Fn(usize, f32) -> Option<bool> + Sync) -> Vec<usize> {
     let walkable: Vec<bool> = tris
         .iter()
         .map(|t| {
@@ -51,8 +51,11 @@ pub fn interior_reusing(tris: &[[Vec3; 3]], grid: &XyGrid, kept: impl Fn(usize, 
             gap >= GAP && gap <= SKIN
         })
     };
+    // 2026-12-13 (perf): each face's answer reads only the input, so runs of faces are decided on helper threads
+    crate::world::parallel_runs(tris.len(), |run| {
     let mut out = Vec::new();
-    for (i, t) in tris.iter().enumerate() {
+    for i in run {
+        let t = &tris[i];
         let lo = t[0].min(t[1]).min(t[2]);
         let hi = t[0].max(t[1]).max(t[2]);
         // A long road never lies in a ply interior; skip it cheaply. (Height
@@ -81,6 +84,7 @@ pub fn interior_reusing(tris: &[[Vec3; 3]], grid: &XyGrid, kept: impl Fn(usize, 
         }
     }
     out
+    })
 }
 
 /// Largest edge of a face that can be an end cap between abutting boxes

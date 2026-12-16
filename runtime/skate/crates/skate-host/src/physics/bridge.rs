@@ -1,7 +1,9 @@
 // Modified for vise-skate: configurable ride physics and animation timing.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: SK8V overlay patch 0050 (velocity boost; GTA VI port); collision_shapes (debug view); WORLD_COLLISION (diagnostic switches; 2026-12-10 bit 2, body vs moving host bodies only). Apache-2.0, see runtime/NOTICE.
+// Modified by worthlessnorms for GTA VI (vise-skate): moving geometry installed as mesh triangles with edge data plus volumes (set_dynamic_geometry). Apache-2.0, see runtime/NOTICE.
 use super::{GamePhysics, PlayerControls, SkaterRuntime};
 pub use super::skater::SkatevLaunch;
+pub use super::player_input::grind::GrindTraceFrame;
 use crate::{camera::CameraRuntime, graph_runtime::StockGraphs, input::ControllerInput};
 use bevy::prelude::*;
 use skate_data::skate_map::{Collision, Geometry, Rail, SkateMap};
@@ -17,7 +19,7 @@ pub mod camera_type;
 pub mod gestures;
 pub mod preferences;
 pub mod boost;
-pub use super::host_bodies::{CHARACTER_GROUP, HostBody, HostImpactLog, HostImpulse, VEHICLE_GROUP};
+pub use super::host_bodies::{CHARACTER_GROUP, HostBody, HostCarry, HostImpactLog, HostImpulse, VEHICLE_GROUP, support_box};
 
 /// Synthetic HOST regression for the shared moving-entity query boundary.
 /// Does not load retail assets or alter a live session.
@@ -55,6 +57,16 @@ pub static WORLD_COLLISION: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 /// remote-actor contacts keep every volume).
 pub(super) fn retain_world_collision(volumes: &mut Vec<skate_core::physics::board_world::BoardWorldVolume>) {
     let mask = WORLD_COLLISION.load(std::sync::atomic::Ordering::Relaxed);
+    volumes.retain(|v| meets_world(v.body, mask));
+}
+
+/// As `retain_world_collision`, for the board's volumes. SkateV (boardslides, 5-0s and 50-50s fell through
+/// a 7.6 cm stair handrail top in 2-6 ticks): in a grind state the deck and trucks keep their world contacts whatever
+/// bit 1 says. They are what rests on the rail (the boardslide's deck, the 5-0's and 50-50's trucks); the wheels miss
+/// a top narrower than their track, so with bit 1 off (the plugin's riding mask, deck_coll_skating=0) only the grind
+/// force leaves held the board and it sank through the top. Retail keeps them in every state (mask 3).
+pub(super) fn retain_board_world_collision(volumes: &mut Vec<skate_core::physics::board_world::BoardWorldVolume>, grinding: bool) {
+    let mask = WORLD_COLLISION.load(std::sync::atomic::Ordering::Relaxed) | if grinding { 2 } else { 0 };
     volumes.retain(|v| meets_world(v.body, mask));
 }
 
@@ -175,12 +187,15 @@ impl Session {
         }
     }
     /// Swaps in collision built by `collision_builder`: the world the skater
-    /// rides, climbs and grinds from the next tick.
-    pub fn install_collision(&mut self, prepared: PreparedCollision) -> Result<(), String> {
-        self.physics
+    /// rides, climbs and grinds from the next tick. SkateV: returns the
+    /// replaced collision; dropping it frees the old world (O(triangles)), so
+    /// a host on a frame budget drops it on another thread.
+    pub fn install_collision(&mut self, prepared: PreparedCollision) -> Result<PreparedCollision, String> {
+        let (world, grind) = self
+            .physics
             .install_world(prepared.world, std::sync::Arc::clone(&prepared.grind))?;
         self.skater.trajectory.bind_grind_world(prepared.grind);
-        Ok(())
+        Ok(PreparedCollision { world, grind })
     }
     pub fn period(&self) -> f32 {
         self.physics.period().as_secs_f32()
@@ -209,6 +224,7 @@ impl Session {
         .to_cols_array_2d();
         transform[3][3] = 0.;
         self.skater.travel_to(transform)?;
+        self.physics.host_bodies.episodes.forget();
         for _ in 0..4 {
             self.tick(Controls::default())?;
         }
@@ -283,7 +299,9 @@ impl Session {
     }
     /// SkateV: Skate's scoring publication for the host HUD (read-only).
     pub fn score(&self) -> crate::scoring_runtime::View {
-        self.skater.scoring.view()
+        let mut v = self.skater.scoring.view();
+        v.natural_stance = self.natural_stance().0; // FS / BS of the spin depend on it
+        v
     }
     /// SkateV: the physical deck body (Skate world space): position and
     /// orientation quaternion [x, y, z, w], for host board presentation.
@@ -303,7 +321,7 @@ impl Session {
         let v = |x: skate_core::math::Vector3| [x.x, x.y, x.z];
         let mut board = super::colliders::world_volumes(&self.physics.board, &self.physics.settings);
         board.retain(|volume| self.skater.board_possession_live.volume_enabled(volume.body));
-        retain_world_collision(&mut board);
+        retain_board_world_collision(&mut board, self.skater.player_state.current().is_grind());
         // Err: a hat or an unfiltered volume group (the solve fails the same way): no skater shapes
         let mut skater = super::skeleton_colliders::world_volumes(&self.skater.skeleton, &self.skater.skeleton_collision)
             .unwrap_or_default();
@@ -334,37 +352,75 @@ impl Session {
             })
             .collect()
     }
-    /// SkateV: moving host geometry (Skate space, counterclockwise) for the
-    /// following ticks, built like collision without authored edge data
-    /// (TriangleVolume defaults 0x1e1 / -1 cosines) and the same packed
-    /// surface as the static collision map (0). `tag` identifies the host
-    /// entity in `dynamic_hits` only. Returns the triangles accepted.
-    pub fn set_dynamic_triangles(&mut self, triangles: &[([[f32; 3]; 3], u32)]) -> usize {
-        let surfaces: Vec<_> = triangles.iter().map(|(p, id)| (*p, *id, 0)).collect();
-        self.set_dynamic_surfaces(&surfaces)
-    }
-
-    /// Entity identity and packed collision surface are independent.
-    pub fn set_dynamic_surfaces(&mut self, triangles: &[([[f32; 3]; 3], u32, u32)]) -> usize {
-        use skate_core::{math::Vector3, physics::board_world::WorldTriangle};
-        let material = self.physics.floor_material();
-        let (built, entities): (Vec<_>, Vec<_>) = triangles
-            .iter()
-            .filter_map(|(points, tag, surface)| {
-                WorldTriangle::from_vertices(
-                    points.map(|p| Vector3::new(p[0], p[1], p[2])),
-                    material,
-                    *surface & 0xf7ff,
-                    0x1e1,
-                    [-1.; 3],
-                    0.,
-                )
-                .map(|t| (t, *tag))
-            })
-            .unzip();
+    /// SkateV: moving host mesh triangles (Skate space, counterclockwise) for
+    /// the following ticks, replacing the previous set (the moving volumes
+    /// stay). Each carries its own
+    /// edge data in the static map's convention (`edge_cos`, `flags`: one-sided,
+    /// edge cosines, convex edges, disabled corners; svwc `prop_model`), so a
+    /// prop's seams and outer edges meet the board as the static world's do.
+    /// `tag` identifies the host entity (`dynamic_hits`, proxies); `surface` is
+    /// the packed collision surface. Returns the triangles accepted.
+    pub fn set_dynamic_surfaces(&mut self, triangles: &[DynTri]) -> usize {
+        let (built, entities) = self.dynamic_mesh(triangles);
         let n = built.len();
         self.physics.world.set_dynamic(built, entities);
         n
+    }
+
+    /// SkateV: the host's moving mesh triangles
+    /// and contact volumes at once (`set_dynamic_surfaces` and
+    /// `set_dynamic_volumes` in one, composed once). Returns the triangles and
+    /// the volumes accepted.
+    pub fn set_dynamic_geometry(&mut self, triangles: &[DynTri], volumes: &[DynVolume]) -> (usize, usize) {
+        let (built, entities) = self.dynamic_mesh(triangles);
+        let volumes = self.dynamic_volume_set(volumes);
+        let counts = (built.len(), volumes.len());
+        self.physics.world.set_dynamic_geometry(built, entities, volumes);
+        counts
+    }
+
+    /// Moving mesh triangles as the world takes them (the floor material, the surface tag), with their entities.
+    fn dynamic_mesh(&self, triangles: &[DynTri]) -> (Vec<skate_core::physics::board_world::WorldTriangle>, Vec<u32>) {
+        use skate_core::{math::Vector3, physics::board_world::WorldTriangle};
+        let material = self.physics.floor_material();
+        triangles
+            .iter()
+            .filter_map(|t| {
+                WorldTriangle::from_vertices(
+                    t.v.map(|p| Vector3::new(p[0], p[1], p[2])),
+                    material,
+                    t.surface & 0xf7ff,
+                    u32::from(t.flags),
+                    t.edge_cos,
+                    0.,
+                )
+                .map(|w| (w, t.tag))
+            })
+            .unzip()
+    }
+
+    /// SkateV: the host entities'
+    /// contact primitives (Skate space) for the following ticks, replacing the
+    /// previous set (the mesh triangles stay): a GTA prop's spheres, capsules
+    /// and boxes stay Skate primitives (`BoardWorld::set_dynamic_volumes`),
+    /// with the floor material and their packed surface. Returns the volumes
+    /// accepted (finite, with bounds).
+    pub fn set_dynamic_volumes(&mut self, volumes: &[DynVolume]) -> usize {
+        let built = self.dynamic_volume_set(volumes);
+        let n = built.len();
+        self.physics.world.set_dynamic_volumes(built);
+        n
+    }
+
+    /// Moving volumes as the world takes them (finite ones, the floor material, the surface tag).
+    fn dynamic_volume_set(&self, volumes: &[DynVolume]) -> Vec<skate_core::physics::board_world::DynamicVolume> {
+        use skate_core::physics::board_world::DynamicVolume;
+        let material = self.physics.floor_material();
+        volumes
+            .iter()
+            .filter(|v| finite_primitive(v.primitive))
+            .map(|v| DynamicVolume { primitive: v.primitive, entity: v.tag, tag: v.surface & 0xf7ff, material })
+            .collect()
     }
     /// SkateV skitching: the grab lines of nearby host vehicles (replaces the
     /// previous set). Each becomes a LivingWorld vehicle object (provider
@@ -444,6 +500,7 @@ impl Session {
     /// sample keep colliding as moving static geometry.
     pub fn set_host_bodies(&mut self, bodies: Vec<super::host_bodies::HostBody>) {
         self.physics.host_bodies.inputs = bodies;
+        self.physics.host_bodies.samples += 1;
     }
     /// SkateV contact exchange: impulses the board/skater applied to host
     /// entities since the last call (Skate space). Each is returned once.
@@ -455,12 +512,82 @@ impl Session {
     pub fn take_host_impacts(&mut self) -> Vec<super::host_bodies::HostImpactLog> {
         std::mem::take(&mut self.physics.host_bodies.impact_log)
     }
+    /// SkateV contact exchange (diagnostics, tests): the carry of a struck host
+    /// entity as the last solve built it, None when it has none.
+    pub fn host_carry(&self, tag: u32) -> Option<super::host_bodies::HostCarry> {
+        self.physics.host_bodies.carry(tag)
+    }
     /// Inverse mass the solve used for each host entity tag (0: kinematic).
     pub fn host_body_masses(&self) -> std::collections::HashMap<u32, f32> {
         self.physics.host_bodies.inputs.iter().map(|b| (b.tag, b.inverse_mass)).collect()
     }
+    /// SkateV contact exchange (diagnostics, tests): the physical board's and
+    /// rider's total mass (kg) and linear momentum (Skate space, N s).
+    #[doc(hidden)]
+    pub fn rider_momentum(&self) -> (f32, [f32; 3]) {
+        super::solve::rider_momentum(&self.physics, &self.skater)
+    }
+    /// SkateV contact exchange (diagnostics, tests): the physical board's
+    /// mass (kg) and linear momentum (Skate space, N s), its parts alone. The
+    /// skater's bodies hang on their animation drives (static targets), so
+    /// what the board stands on carries the board and what it brings.
+    #[doc(hidden)]
+    pub fn board_momentum(&self) -> (f32, [f32; 3]) {
+        super::solve::board_momentum(&self.physics)
+    }
+    /// SkateV ground support (diagnostics, tests): the sliding friction
+    /// coefficient of a host prop's contacts with the static world, through
+    /// Skate's material combine (the board manager's released-skateboard
+    /// material against the floor material).
+    #[doc(hidden)]
+    pub fn host_support_friction(&self) -> f32 {
+        let material = self.skater.board_possession_live.released_material();
+        skate_core::physics::contact::combine_contact_materials(material, self.physics.settings.floor_material).dynamic_friction
+    }
+    /// SkateV ground support (diagnostics, tests): the host entity tags whose
+    /// proxies rested on the static world in the last solve (met it there; a
+    /// carried prop in the air above GTA's pose is not).
+    #[doc(hidden)]
+    pub fn host_supported(&self) -> Vec<u32> {
+        let h = &self.physics.host_bodies;
+        h.inputs.iter().zip(&h.grounded).filter(|(_, g)| **g).map(|(b, _)| b.tag).collect()
+    }
+    /// The solve's gravity (Skate space, m/s^2).
+    #[doc(hidden)]
+    pub fn gravity(&self) -> [f32; 3] {
+        let g = self.physics.settings.step.simulation.gravity_acceleration;
+        [g.x, g.y, g.z]
+    }
+    /// Test builds only (feature `test-hooks`): `false` leaves host proxies
+    /// without ground support, the free bodies they were before it.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_host_support(&mut self, on: bool) {
+        self.physics.host_bodies.unsupported = !on;
+    }
+    /// Test builds only (feature `test-hooks`): the skeleton contact reports
+    /// the last tick's host-driven impacts handed to the collision feedback
+    /// (bails).
+    #[cfg(feature = "test-hooks")]
+    pub fn host_impact_reports(&self) -> usize {
+        self.physics.host_bodies.impact_reports.len()
+    }
+    /// Test builds only (feature `test-hooks`): the last shared solve's contacts
+    /// as (a board part's, normal B toward A, packed surface tag), Skate space.
+    #[cfg(feature = "test-hooks")]
+    pub fn solve_contacts(&self) -> Vec<(bool, [f32; 3], u32)> {
+        use skate_core::physics::board_step::CollisionBody;
+        self.physics
+            .host_bodies
+            .solve_contacts
+            .iter()
+            .map(|c| {
+                let n = c.contact.normal;
+                (matches!(c.body_a, CollisionBody::Board(_)), [n.x, n.y, n.z], c.contact.tag)
+            })
+            .collect()
+    }
     /// SkateV: dynamic geometry the board touched since the last
-    /// `set_dynamic_triangles`: (tag, point, normal) in Skate space.
+    /// `set_dynamic_surfaces`: (tag, point, normal) in Skate space.
     pub fn dynamic_hits(&self) -> Vec<(u32, [f32; 3], [f32; 3])> {
         self.physics
             .world
@@ -606,6 +733,18 @@ impl CollisionBuilder {
     }
 }
 
+/// SkateV: the edge cosines and triangle flags the static map's collision build (`build_tagged` ->
+/// `skate_world::collision_world`, imported triangles without native edges) gives `triangles`, in input order. The
+/// prop translation (`svwc::prop_model`) ports this convention; this is its cross-check reference, used only by tests
+/// (skatev-runtime `prop_edge_tests`), so test builds only (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub fn imported_edge_data(triangles: Vec<[[f32; 3]; 3]>) -> Result<Vec<([f32; 3], u32)>, String> {
+    let map = collision_map(triangles, Vec::new(), Vec::new(), [0.; 3], 0.);
+    let material = skate_core::physics::contact::RetailContactMaterial { static_friction: 0., dynamic_friction: 0., restitution: 0. };
+    let world = crate::skate_world::collision_world(&map, material)?;
+    Ok(world.triangles().iter().map(|t| (t.triangle.feature.edge_cosines, t.triangle.feature.flags)).collect())
+}
+
 /// IW4L's collision as a Skate map: one material, the triangles and rails.
 fn collision_map(
     triangles: Vec<[[f32; 3]; 3]>,
@@ -676,6 +815,54 @@ fn collision_map(
             lights: vec![],
             routes: vec![],
             extensions: vec![],
+    }
+}
+
+/// SkateV: one moving host mesh triangle (`Session::set_dynamic_surfaces`),
+/// Skate space, counterclockwise seen from its solid side. `edge_cos[e]` and `flags` follow the static map's convention
+/// (edge `e` runs from `v[e]` to `v[(e + 1) % 3]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynTri {
+    pub v: [[f32; 3]; 3],
+    /// Host entity.
+    pub tag: u32,
+    /// Packed collision surface.
+    pub surface: u32,
+    pub edge_cos: [f32; 3],
+    pub flags: u16,
+}
+
+/// SkateV: one moving host contact primitive (`Session::set_dynamic_volumes`),
+/// Skate space.
+#[derive(Clone, Copy, Debug)]
+pub struct DynVolume {
+    pub primitive: skate_core::physics::world_contact::ContactPrimitive,
+    /// Host entity.
+    pub tag: u32,
+    /// Packed collision surface.
+    pub surface: u32,
+}
+
+/// Every coordinate, extent and radius finite, radii and extents not negative.
+fn finite_primitive(p: skate_core::physics::world_contact::ContactPrimitive) -> bool {
+    use skate_core::physics::world_contact::ContactPrimitive as P;
+    let v = |x: skate_core::math::Vector3| x.x.is_finite() && x.y.is_finite() && x.z.is_finite();
+    match p {
+        P::Sphere(s) => v(s.center) && s.radius.is_finite() && s.radius > 0.0,
+        P::Capsule { center, axis, half_length, radius } => {
+            v(center) && v(axis) && half_length.is_finite() && half_length >= 0.0 && radius.is_finite() && radius > 0.0
+        }
+        P::RoundedBox { center, basis, half_extents, radius } => {
+            v(center)
+                && basis.columns.iter().flatten().all(|c| c.is_finite())
+                && v(half_extents)
+                && half_extents.x >= 0.0
+                && half_extents.y >= 0.0
+                && half_extents.z >= 0.0
+                && radius.is_finite()
+                && radius >= 0.0
+        }
+        P::Triangle(t) => t.vertices.iter().all(|&x| v(x)),
     }
 }
 

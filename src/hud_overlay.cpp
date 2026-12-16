@@ -2,6 +2,7 @@
 
 #include "hud_overlay.hpp"
 #include "editor_mouse.hpp"
+#include "ps_pad.hpp"  // 2026-12-13: PlayStation face-button glyphs
 #include "trick_hud.hpp"
 #include "log_panel.hpp"  // 2026-12-08: log panel (PORT.md section 25)
 #include "bake_panel.hpp"  // 2026-12-08: bake progress panel (PORT.md section 23)
@@ -53,7 +54,9 @@ enum Arm : uint8_t { kUp = 0, kDown = 1, kLeft = 2, kRight = 3,
 bool face_arm(int a) { return (a >= kFaceA && a <= kFaceY) || a == kStickL || a == kStickR; }
 const wchar_t* face_label(int a) {
     static const wchar_t* const kAbxy[] = {L"A", L"B", L"X", L"Y"};
-    return a == kStickL ? L"L3" : a == kStickR ? L"R3" : kAbxy[(a - kFaceA) & 3];
+    // 2026-12-13: a PlayStation pad shows its own symbols (cross, circle, square, triangle; in every Windows font)
+    static const wchar_t* const kPs[] = {L"\u00D7", L"\u25CB", L"\u25A1", L"\u25B3"};
+    return a == kStickL ? L"L3" : a == kStickR ? L"R3" : (pspad::ps_names() ? kPs : kAbxy)[(a - kFaceA) & 3];
 }
 Arm glyph_arm(char g) {
     return g == 'A' ? kFaceA : g == 'B' ? kFaceB : g == 'X' ? kFaceX : g == 'L' ? kStickL : g == 'R' ? kStickR : kFaceY;

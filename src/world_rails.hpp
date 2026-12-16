@@ -66,6 +66,16 @@ namespace rails {
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 
 void set_enabled(bool on);  // the "World" menu toggle (atomic only)
+
+// 2026-12-13 rail layer: with the runtime's sv_set_host_rails the rails go to it as their own set: the host world push
+// then has no clearance pass, no strips and no rail signature (clear_async / clear_sync_wanted false, append nothing).
+void set_layer(bool on);
+bool layer_on();
+// The emitted rails as the runtime's rail layer (strips; clearance volumes when rails_clearance is on). Returns the
+// content hash (never 0); empty when rails are off.
+// 2026-12-13: bumped whenever the emitted rails are rebuilt (layer() content can only change with it).
+uint32_t version();
+uint64_t layer(std::vector<SvHostTri>& strips, std::vector<SvRailVol>& vols);
 bool enabled();             // toggle && ini world_rails
 
 // Tick. `active`: runtime live and skating / auto-sampling (the same gate as walls). Also: custom.json polling, the
@@ -84,8 +94,18 @@ uint32_t clear_volumes(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds)
 // result was dropped, `all` is empty: compose and push again). clear_busy(): a set is out. One job at a time.
 bool clear_async();
 bool clear_busy();
-void clear_submit(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds);
+// 2026-12-12 perf: `pre` runs on the job thread on the handed-over set before the pass, `post` on the result after it
+// (the host world push inserts the world-cache tiles in `pre` and drops degenerate triangles / sets material bits in
+// `post`, all off the script thread). Without rails to clear (!clear_async()) the job still runs: the hooks only, the
+// set passes through unclipped, as clear_volumes() would leave it. clear_sync_wanted(): there are rails to clear but
+// rails_clear_async=0: the caller runs clear_volumes() itself.
+using ClearHook = std::function<void(std::vector<SvHostTri>&, std::vector<uint8_t>&)>;
+bool clear_sync_wanted();
+void clear_submit(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds, ClearHook pre = {}, ClearHook post = {});
 int clear_poll(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds, uint32_t& hits);
+// 2026-12-12 perf: hash of what append() would add now (strips, kinds, rail version); `count` = its triangles. The
+// host world push signature includes it: same inputs, same set, nothing to compose again.
+uint64_t tail_sig(size_t* count);
 
 // Appends the rail strips in range (none while disabled); kinds: 4 table / prop rails, 11 custom rails, 2026-12-09:
 // 17 / 18 / 19 map rails (geometry / named prop / both).

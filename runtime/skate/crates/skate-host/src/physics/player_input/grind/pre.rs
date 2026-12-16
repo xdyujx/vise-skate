@@ -71,6 +71,40 @@ impl GrindInputState {
             },
             &edges,
         );
+        self.skatev_pre = (
+            edges.len().min(u16::MAX as usize) as u16,
+            self.disabled || (self.grind_history != 0 && p.grind_words_2532_2536[1] != 2),
+            match result.proximity {
+                None => 0,
+                Some(px) if px.deck_contact => 2,
+                Some(_) => 1,
+            },
+            {
+                // diagnostic: board origin vs the nearest edge (Skate space, y up)
+                let pos = context.board[3];
+                let up_y = context.board[1][1];
+                let vel = float(p.vectors_400_416[0]);
+                edges
+                    .iter()
+                    .map(|e| {
+                        let d = [e.end[0] - e.start[0], e.end[1] - e.start[1], e.end[2] - e.start[2]];
+                        let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                        let r = [pos[0] - e.start[0], pos[1] - e.start[1], pos[2] - e.start[2]];
+                        let t = if dd > 1e-9 { ((r[0] * d[0] + r[1] * d[1] + r[2] * d[2]) / dd).clamp(0.0, 1.0) } else { 0.0 };
+                        let off = [r[0] - d[0] * t, r[1] - d[1] * t, r[2] - d[2] * t];
+                        // horizontal across-edge unit: (d.z, 0, -d.x) normalised
+                        let hl = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-6);
+                        let across = [d[2] / hl, 0.0, -d[0] / hl];
+                        let dist = off[0] * off[0] + off[1] * off[1] + off[2] * off[2];
+                        let lat = off[0] * across[0] + off[2] * across[2];
+                        let vlat = vel[0] * across[0] + vel[2] * across[2];
+                        (dist, [off[1], lat, vel[1], up_y, vlat])
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|x| x.1)
+                    .unwrap_or([0.0, 0.0, vel[1], up_y, 0.0])
+            },
+        );
         let mut fields = GrindInvestigationFields::default();
         let mut metadata = None;
         let mut geometry = None;

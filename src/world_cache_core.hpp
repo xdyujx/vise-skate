@@ -69,7 +69,20 @@ struct Tile {
     std::vector<float> sq_z;
     uint32_t walkable = 0;  // triangles that counted as walkable
     size_t bytes = 0;       // file size
+    // 2026-12-12 perf: FNV-1a over the triangles (cell mixed in), set once by the reader thread. A loaded tile never
+    // changes, so the push signature takes this instead of hashing the tile's triangles on every push.
+    uint64_t hash = 0;
 };
+
+// FNV-1a over the triangles' bytes, continued from `h` (the push signature's hash).
+inline uint64_t hash_tris(const SvHostTri* t, size_t n, uint64_t h) {
+    h ^= static_cast<uint64_t>(n) * 0x9E3779B97F4A7C15ull;
+    const uint64_t* w = reinterpret_cast<const uint64_t*>(t);
+    const size_t words = n * sizeof(SvHostTri) / 8;
+    for (size_t i = 0; i < words; ++i) h = (h ^ w[i]) * 1099511628211ull;
+    return h;
+}
+inline uint64_t hash_mix(uint64_t h, uint64_t v) { return (h ^ (v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2))) * 1099511628211ull; }
 
 inline bool prop_at(const Tile& t, int ix, int iy) {
     const int b = iy * kSq + ix;

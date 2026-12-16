@@ -300,12 +300,15 @@ Fate one(const SvHostTri& t, uint8_t kd, const Volumes& v, const Opts& o, Scratc
 }
 
 // The surviving pieces of a touched triangle as triangles (fan), slivers left out. Returns the count appended.
-uint32_t pieces(const SvHostTri& t, const std::vector<Poly>& a, std::vector<SvHostTri>& out) {
+// 2026-12-12: `cut_tile` (a world-cache tile triangle, push kind 21) marks its pieces with material bit 29: the runtime
+// gates their changes by distance (they change with the rails; static_bounds host_sig).
+uint32_t pieces(const SvHostTri& t, const std::vector<Poly>& a, std::vector<SvHostTri>& out, bool cut_tile) {
     uint32_t made = 0;
+    const uint32_t mat = cut_tile ? t.material | 0x20000000u : t.material;
     for (const Poly& p : a)
         for (int k = 1; k + 1 < p.n; ++k) {
             const SvHostTri nt{{p.v[0].x, p.v[0].y, p.v[0].z}, {p.v[k].x, p.v[k].y, p.v[k].z},
-                               {p.v[k + 1].x, p.v[k + 1].y, p.v[k + 1].z}, t.material};
+                               {p.v[k + 1].x, p.v[k + 1].y, p.v[k + 1].z}, mat};
             Poly tp;
             tp.n = 3, tp.v[0] = p.v[0], tp.v[1] = p.v[k], tp.v[2] = p.v[k + 1];
             if (poly_area(tp) < 1e-7f) continue;
@@ -352,7 +355,7 @@ void run_serial(const SvHostTri* tris, const uint8_t* kinds, size_t n, const Vol
         ++r.intruded;
         r.kinds |= 1u << std::min<uint32_t>(kd, 15u);
         const size_t b = r.out.size();
-        const uint32_t made = pieces(t, sc.a, r.out);
+        const uint32_t made = pieces(t, sc.a, r.out, kd == 21);
         r.out_k.resize(r.out.size(), kd);
         r.post_t.insert(r.post_t.end(), r.out.begin() + static_cast<ptrdiff_t>(b), r.out.end());
         r.post_k.resize(r.post_t.size(), kd);
@@ -422,7 +425,7 @@ void run_chunked(const SvHostTri* tris, const uint8_t* kinds, size_t n, const Vo
             ++k.intruded;
             k.kinds |= 1u << std::min<uint32_t>(kd, 15u);
             const size_t pb = k.pieces.size();
-            const uint32_t made = pieces(t, sc.a, k.pieces);
+            const uint32_t made = pieces(t, sc.a, k.pieces, kd == 21);
             k.edits.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(pb), made});
             k.post_t.insert(k.post_t.end(), k.pieces.begin() + static_cast<ptrdiff_t>(pb), k.pieces.end());
             k.post_k.resize(k.post_t.size(), kd);

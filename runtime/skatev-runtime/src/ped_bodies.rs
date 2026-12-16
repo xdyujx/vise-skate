@@ -198,6 +198,8 @@ pub fn bodies(parts: &[PedPart]) -> Vec<skate_host::bridge::HostBody> {
             inverse_inertia: [inverse(moments.x), inverse(moments.y), inverse(moments.z)],
             collision_group: skate_host::bridge::CHARACTER_GROUP,
             volumes: ped.iter().map(|p| p.primitive()).collect(),
+            shape_orientation: [0.0, 0.0, 0.0, 1.0],
+            no_reply: false, driven: false,
         });
     }
     out
@@ -238,7 +240,9 @@ mod tests {
             part(7, KIND_BOX, Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.2, 0.1, 0.3), 0.02, 30.0),
             part(9, KIND_CAPSULE, Vec3::new(5.0, 0.0, 1.0), Vec3::new(0.1, 0.2, 0.1), 0.1, 5.0),
         ];
+
         let b = bodies(&parts);
+
         assert_eq!(b.len(), 2);
         assert!((1.0 / b[0].inverse_mass - 40.0).abs() < 1e-3);
         // COM at z = (10*1 + 30*2)/40 = 1.75 (GTA) -> Skate y.
@@ -255,7 +259,9 @@ mod tests {
             part(1, KIND_BOX, Vec3::new(0.3, 0.2, 1.0), Vec3::splat(0.05), 0.01, 20.0),
             part(1, KIND_BOX, Vec3::new(-0.3, -0.2, 1.6), Vec3::splat(0.05), 0.01, 20.0),
         ];
+
         let b = &bodies(&parts)[0];
+
         let q = Quat::from_array(b.orientation);
         let r = Mat3::from_quat(q);
         let inv = Mat3::from_diagonal(Vec3::from_array(b.inverse_inertia));
@@ -277,28 +283,32 @@ mod tests {
             part(1, KIND_BOX, Vec3::new(0.0, 0.0, 1.35), Vec3::new(0.2, 0.1, 0.45), 0.01, 50.0),
         ];
         let b = &bodies(&parts)[0];
+        let com_z: f32 = (30.0 * 0.45 + 50.0 * 1.35) / 80.0;
         // GTA: push along +x at z 0.2 m (centre of mass at 1.0125 m).
-        let point = coords::to_skate(Vec3::new(0.0, 0.0, 0.2)).to_array();
+        let shin = coords::to_skate(Vec3::new(0.0, 0.0, 0.2)).to_array();
+        let centre_of_mass = coords::to_skate(Vec3::new(0.0, 0.0, com_z)).to_array();
         let j = coords::to_skate(Vec3::new(100.0, 0.0, 0.0)).to_array();
-        let w = coords::from_skate(angular_change(b, point, j));
+
+        let w = coords::from_skate(angular_change(b, shin, j));
+        let w_through_the_centre = coords::from_skate(angular_change(b, centre_of_mass, j));
+
         // r x J = (0, 0, -0.8125) x (100, 0, 0) = (0, -81.25, 0): the feet go
         // forward, the head back (rotation about -y).
-        let com_z: f32 = (30.0 * 0.45 + 50.0 * 1.35) / 80.0;
         let i_y = 30.0 * (0.3f32.powi(2) + 0.9f32.powi(2)) / 12.0 + 30.0 * (0.45 - com_z).powi(2)
             + 50.0 * (0.4f32.powi(2) + 0.9f32.powi(2)) / 12.0 + 50.0 * (1.35 - com_z).powi(2);
         let expected = -100.0 * (com_z - 0.2) / i_y;
         assert!(w.x.abs() < 1e-3 && w.z.abs() < 1e-3, "{w}");
         assert!((w.y - expected).abs() < 1e-3 * expected.abs(), "{w} {expected}");
-        // Through the centre of mass: no spin.
-        let point = coords::to_skate(Vec3::new(0.0, 0.0, com_z)).to_array();
-        assert!(coords::from_skate(angular_change(b, point, j)).length() < 1e-4);
+        assert!(w_through_the_centre.length() < 1e-4, "through the centre of mass: no spin");
     }
 
     #[test]
     fn capsule_axis_follows_the_part_y_axis() {
         let mut p = part(3, KIND_CAPSULE, Vec3::ZERO, Vec3::new(0.08, 0.25, 0.08), 0.08, 4.0);
         p.axes = [Vec3::Y, -Vec3::X, Vec3::Z];
+
         let ContactPrimitive::Capsule { axis, half_length, radius, .. } = p.primitive() else { panic!() };
+
         assert_eq!((axis.x, axis.y, axis.z), (-1.0, 0.0, 0.0));
         assert_eq!((half_length, radius), (0.25, 0.08));
     }
@@ -308,6 +318,9 @@ mod tests {
         let mut bad = part(4, KIND_BOX, Vec3::ZERO, Vec3::splat(0.1), 0.01, 1.0);
         bad.mass = f32::NAN;
         let good = part(4, KIND_BOX, Vec3::ONE, Vec3::splat(0.1), 0.01, 1.0);
-        assert!(bodies(&[good, bad]).is_empty());
+
+        let b = bodies(&[good, bad]);
+
+        assert!(b.is_empty());
     }
 }

@@ -225,7 +225,8 @@ struct ClearJob {
     bool busy = false;  // script thread: handed over and not taken back yet
     std::vector<SvHostTri> tris;
     std::vector<uint8_t> kinds;
-    std::shared_ptr<VolSet> vs;
+    std::shared_ptr<VolSet> vs;  // perf: null = no pass (no rails to clear): only the hooks run
+    ClearHook pre, post;         // perf: on the job thread, before the pass (input) / after it (output)
     clr::Opts o;
     clr::Pool* pool = nullptr;
     uint32_t chunk = 2048;
@@ -329,6 +330,9 @@ struct State {
     std::vector<SegNear> segs;
     float near_lo[2] = {0, 0}, near_hi[2] = {0, 0};
     uint32_t version = 0;
+    // rail layer: the runtime takes the rails as their own set (sv_set_host_rails): no clearance, strips or
+    // rail signature in the host world push
+    bool layer = false;
     size_t append_base = 0;
     uint32_t in_range = 0, emitted = 0;
     bool set_dirty = true, push_pending = false;
@@ -2628,10 +2632,22 @@ bool tick(const vise::NativeHandle& ped, bool active, HMODULE rt_mod, void* rt) 
             props_scan();
         }
         if (s.cfg.verify) {
+            // nearest unchecked rails first, not storage order: a rail the skater is about to reach is checked before
+            // farther ones (13 checks a second, 250 rails in range)
             int budget = s.cfg.verify_per_tick;
-            for (Rail& r : s.rails) {
-                if (budget <= 0) break;
+            static std::vector<std::pair<float, size_t>> todo;
+            todo.clear();
+            for (size_t i = 0; i < s.rails.size(); ++i) {
+                const Rail& r = s.rails[i];
                 if (!r.in_range || r.verify_state == 2) continue;
+                float zt = 0;
+                const float d = std::isfinite(s.px) ? closest(r, s.px, s.py, zt) : 0.0f;  // nearest point, not midpoint
+                todo.emplace_back(r.verify_state == 1 ? -1.0f : std::isfinite(d) ? d : 0.0f, i);  // a started one first
+            }
+            const size_t k = std::min<size_t>(todo.size(), static_cast<size_t>(budget));
+            std::partial_sort(todo.begin(), todo.begin() + static_cast<std::ptrdiff_t>(k), todo.end());
+            for (size_t j = 0; j < k && budget > 0; ++j) {
+                Rail& r = s.rails[todo[j].second];
                 r.verify_state = 1;
                 while (budget > 0 && r.verify_state != 2) {
                     verify_step(r, ped);
@@ -2749,9 +2765,19 @@ void clear_job_main(ClearJob* j) {
         LARGE_INTEGER f, t0, t1, t2;
         QueryPerformanceFrequency(&f);
         QueryPerformanceCounter(&t0);
-        build_index(*j->vs);
-        QueryPerformanceCounter(&t1);
-        clr::run_chunked(j->tris.data(), j->kinds.data(), j->tris.size(), j->vs->view(), j->o, j->r, j->pool, j->chunk);
+        if (j->pre) j->pre(j->tris, j->kinds);
+        if (j->vs) {
+            build_index(*j->vs);
+            QueryPerformanceCounter(&t1);
+            clr::run_chunked(j->tris.data(), j->kinds.data(), j->tris.size(), j->vs->view(), j->o, j->r, j->pool, j->chunk);
+        } else {  // perf: nothing to clear: the set passes through
+            QueryPerformanceCounter(&t1);
+            j->r = clr::Result{};
+            j->r.out.swap(j->tris);
+            j->r.out_k.swap(j->kinds);
+        }
+        if (j->post) j->post(j->r.out, j->r.out_k);
+        j->pre = nullptr, j->post = nullptr;
         QueryPerformanceCounter(&t2);
         j->idx_us = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1e6 / static_cast<double>(f.QuadPart);
         j->wall_us = static_cast<double>(t2.QuadPart - t0.QuadPart) * 1e6 / static_cast<double>(f.QuadPart);
@@ -2867,7 +2893,7 @@ uint32_t clear_volumes(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds)
 
 bool clear_async() {
     const State& s = S();
-    return s.cfg.clear_async && enabled() && !s.segs.empty();
+    return !s.layer && s.cfg.clear_async && enabled() && !s.segs.empty();
 }
 
 bool clear_busy() {
@@ -2875,7 +2901,55 @@ bool clear_busy() {
     return s.cj && s.cj->busy;
 }
 
-void clear_submit(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds) {
+bool clear_sync_wanted() {
+    const State& s = S();
+    return !s.layer && !s.cfg.clear_async && enabled() && !s.segs.empty();
+}
+
+void set_layer(bool on) { S().layer = on; }
+bool layer_on() { return S().layer; }
+
+uint32_t version() { return S().version; }
+
+uint64_t layer(std::vector<SvHostTri>& strips, std::vector<SvRailVol>& vols) {
+    const State& s = S();
+    strips.clear();
+    vols.clear();
+    if (!enabled()) return 0;
+    strips = s.tris;
+    if (s.cfg.clearance) {
+        vols.reserve(s.vols.size());
+        for (const Vol& v : s.vols) {
+            SvRailVol o{};
+            for (int i = 0; i < 6; ++i) o.planes[i][0] = v.p[i].nx, o.planes[i][1] = v.p[i].ny, o.planes[i][2] = v.p[i].nz, o.planes[i][3] = v.p[i].d;
+            for (int a = 0; a < 3; ++a) o.lo[a] = v.lo[a], o.hi[a] = v.hi[a];
+            o.rail = v.rail;
+            vols.push_back(o);
+        }
+    }
+    uint64_t h = hash_tris(strips, 1469598103934665603ull);
+    for (const SvRailVol& v : vols) {
+        uint32_t b[24];
+        std::memcpy(b, v.planes, sizeof b);
+        for (uint32_t x : b) h = (h ^ x) * 1099511628211ull;
+    }
+    return h | 1;  // never 0 (0: nothing sent yet)
+}
+
+uint64_t tail_sig(size_t* count) {
+    const State& s = S();
+    if (s.layer) {  // rail layer: the rails are not in the host world
+        if (count) *count = 0;
+        return 0;
+    }
+    if (count) *count = enabled() ? s.tris.size() : 0;
+    if (!enabled()) return 0;
+    uint64_t h = hash_tris(s.tris, 1469598103934665603ull);
+    for (uint8_t k : s.tri_kind) h = (h ^ k) * 1099511628211ull;
+    return (h ^ static_cast<uint64_t>(s.version)) * 1099511628211ull;
+}
+
+void clear_submit(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds, ClearHook pre, ClearHook post) {
     State& s = S();
     const double t0 = now_us_qpc();
     s.snap_ready = false;  // (the rails' clip counts and the snapshots stay until the result replaces them)
@@ -2890,13 +2964,16 @@ void clear_submit(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds) {
     j.kinds.swap(kinds);
     all.clear();
     kinds.clear();
-    j.vs = cur_volset();
+    j.vs = clear_async() ? cur_volset() : nullptr;  // perf: no rails to clear: the hooks only
     j.o = clear_opts();
     j.chunk = static_cast<uint32_t>(s.cfg.clear_chunk);
-    if (s.req_dump.load()) {
+    if (s.req_dump.load() && j.vs) {
+        if (pre) pre(j.tris, j.kinds), pre = nullptr;  // (the capture is the pass's whole input)
         build_index(*j.vs);  // (before the job thread can see it)
         write_capture(j.tris, j.kinds, *j.vs, j.o);
     }
+    j.pre = std::move(pre);
+    j.post = std::move(post);
     j.done.store(false, std::memory_order_relaxed);
     j.busy = true;
     {
@@ -2914,6 +2991,12 @@ int clear_poll(std::vector<SvHostTri>& all, std::vector<uint8_t>& kinds, uint32_
     ClearJob& j = *s.cj;
     const double t0 = now_us_qpc();
     j.busy = false;
+    if (!j.vs) {  // perf: no pass ran (nothing to clear when it was handed over)
+        clear_reset();
+        all.swap(j.r.out);
+        kinds.swap(j.r.out_k);
+        return 1;
+    }
     if (j.vs->version != s.version || !enabled()) {  // the rails changed while it ran: not the emitted set's volumes
         ++s.c_stale;
         ++s.c_total_stale;
@@ -2932,7 +3015,7 @@ void append(std::vector<SvHostTri>& out, std::vector<uint8_t>* kinds) {
     State& s = S();
     if (kinds) kinds->resize(out.size(), 0);
     s.append_base = out.size();
-    if (!enabled()) return;
+    if (!enabled() || s.layer) return;  // rail layer: the runtime adds them
     out.insert(out.end(), s.tris.begin(), s.tris.end());
     if (kinds) kinds->insert(kinds->end(), s.tri_kind.begin(), s.tri_kind.end());
 }
@@ -2940,7 +3023,7 @@ void append(std::vector<SvHostTri>& out, std::vector<uint8_t>* kinds) {
 void audit_push(const std::vector<SvHostTri>& all, const std::vector<uint8_t>& kinds) {
     State& s = S();
     if (s.req_dump.exchange(false)) write_dump(all, kinds);
-    if (!s.cfg.audit || !enabled() || s.emit_order.empty() || !s.snap_ready) return;
+    if (s.layer || !s.cfg.audit || !enabled() || s.emit_order.empty() || !s.snap_ready) return;
     if (s.append_base + s.tris.size() > all.size()) return;
     s.snap_ready = false;
     auto make = [&](bool before) {

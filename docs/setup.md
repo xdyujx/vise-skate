@@ -103,10 +103,13 @@ The same progress shows in a console: `.\setup.ps1` draws a step list and bars. 
 3. Install with the game closed: `.\install.ps1` (or `.\setup.ps1 -Install`). It copies into your VISE folder
    (`VisePath`; `-VisePath <dir>` for one run, `-WhatIf` to list source -> target only):
    `plugins\vise-skate.asi`, `plugins\skate\SkateVRuntime.dll`, `plugins\skate\data\*.bin` (the runtime data files),
-   `mods\stream\vise_skate\*.zdr` and, after `-WorldData`, the world data. Your installed `plugins\vise-skate.ini` is
-   kept: only `data_root` / `audio_cache` (from `SkateDataDir`) and the stance bit are set in it (a first install
+   `mods\stream\vise_skate\*.zdr`, the prop bake's generator and name list (`plugins\skate\bake\`) and, after
+   `-WorldData`, the world data and the prop bake (`plugins\skate\cache\props.svpm`, only when it is the version the
+   generator writes). Your installed `plugins\vise-skate.ini` is kept: only `data_root` / `audio_cache` (from
+   `SkateDataDir`), `game_dir` (from `GameDir`: the folder the runtime's prop bake reads) and the stance bit are set
+   in it (a first install
    copies the repo's). So new keys and changed defaults don't reach it: `.\install.ps1 -All` (or deleting
-   `plugins\vise-skate.ini`) takes the repo's ini again, with those three set; the old one goes to the backup and the
+   `plugins\vise-skate.ini`) takes the repo's ini again, with those set; the old one goes to the backup and the
    changed keys are listed. The script never closes or starts the game: while it runs, only a lone changed
    `vise-skate.asi` is copied (VISE hot-reloads it); anything else is refused until you close the game. Replaced files
    are backed up first.
@@ -114,9 +117,12 @@ The same progress shows in a console: `.\setup.ps1` draws a step list and bars. 
 **World collision: `.\setup.ps1 -WorldData` (recommended).** The world cache (`worldcache` tiles: the map's own
 static collision, decoded offline from the game's `.zbn` bounds into 64 m tiles) is the world collision source: the
 plugin streams the tiles near the player as exact triangles. `-WorldData` builds it, plus map-wide grind rails and
-vehicle / prop collision templates, into `generated/world/` (about 5-10 minutes with the Rust generators, about 2 GB); `install.ps1` then installs
+vehicle / prop collision templates, into `generated/world/` (about 5-10 minutes with the Rust generators, about 2 GB),
+and the prop bake `generated/data/props.svpm` (every prop and vehicle model's collision); `install.ps1` then installs
 them (the templates step also writes `bridges.tsv`, the placements of the bridge pieces the plugin's bridge sites need; a
-setup from before 0.14.0 reruns that step once for it). Without it the plugin falls back to live sampling (heightfield, wall rays) around the player. (The older
+setup from before 0.14.0 reruns that step once for it). Without the prop bake the runtime makes the same file itself at
+the first game start (about 20 s) and whenever it is stale. Without the world cache the plugin falls back to live
+sampling (heightfield, wall rays) around the player. (The older
 skate-park prebake cells are retired: they overrode the world cache; `bake_prebake=0` in the ini.)
 
 **Skate 3 data: `.\setup.ps1 -SkateData`.** Converts Skate 3 for Xbox 360, dumped from your own disc (`SkateDisc`: the ISO, e.g. `Skate3.iso`, or its

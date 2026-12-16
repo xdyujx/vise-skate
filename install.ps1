@@ -15,14 +15,22 @@
 # Installs (paths under the VISE folder):
 #   plugins\vise-skate.asi                                 build\Release (setup.ps1 step 4)
 #   plugins\vise-skate.ini                                 your installed ini is kept: only data_root / audio_cache
-#                                                          (SkateDataDir) and the stance bit are set in it; a first
-#                                                          install, -All, or deleting the installed ini takes the
-#                                                          repo's (with those three set)
+#                                                          (SkateDataDir), game_dir (GameDir) and the stance bit are
+#                                                          set in it; a first install, -All, or deleting the installed
+#                                                          ini takes the repo's (with those set)
 #   plugins\skate\SkateVRuntime.dll                        runtime\target\release (setup.ps1 step 2, cargo)
 #   mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr    generated\ (vise-vfs loose file: the board model)
 #   mods\stream\vise_skate\ss24\*.zdr                   generated\ (2026-12-14: the ss_24 park pieces over their donor props)
 #   plugins\skate\data\skate_previews.bin, ramp_models.bin, park_rails.bin   generated\data (setup.ps1 step 3; the
 #                                                          plugin reads them at startup, ini data_dir; 2026-12-09)
+#   plugins\skate\cache\props.svpm                      generated\data (the prop bake, setup.ps1 -WorldData), only
+#                                                          when it is the version the installed generator writes
+#   plugins\skate\bake\vise-skate-gen.exe, names.txt     the generator (bin\ in a release, else tools\vise-skate-gen\
+#                                                          target\release) and generated\work\names.txt: the runtime
+#                                                          bakes props.svpm itself at game start when it is missing or
+#                                                          stale; the ini's game_dir is set to GameDir (the folder the
+#                                                          bake reads); every install deletes cache\props.bake.err (a
+#                                                          failed bake's memo)
 #   plugins\skate\worldcache\..., rails\prebake\..., cache\bounds\...   generated\world (only with setup.ps1 -WorldData)
 # Replaced files are backed up to <BackupDir>\vise-bin-<time>\; the last session's logs to <BackupDir>\logs\<time>\.
 # In a release folder (bin\ holds the prebuilt vise-skate.asi + SkateVRuntime.dll) those are installed instead of the
@@ -40,10 +48,16 @@ if (-not (Test-Path (Join-Path $bin 'plugins'))) { throw "'$bin' has no plugins\
 $bin = (Resolve-Path -LiteralPath $bin).Path.TrimEnd('\')
 
 # The ini: your installed one (the repo's on a first install or with -All), with data_root / audio_cache pointed at
-# SkateDataDir and the stance in presentation_flags bit 3; written to generated\ only when it changes.
+# SkateDataDir, game_dir at GameDir and the stance in presentation_flags bit 3; written to generated\ only when it
+# changes.
 $iniDst = "$bin\plugins\vise-skate.ini"
 $text = [IO.File]::ReadAllText($(if ((Test-Path $iniDst) -and -not $All) { $iniDst } else { "$Repo\vise-skate.ini" }))
 if (-not $Stance) { $Stance = if ($C.Stance) { $C.Stance } else { 'Regular' } }
+# the game folder the runtime's prop bake reads (VISE does not expose it)
+if ($C.GameDir) {
+    if ($text -match '(?m)^game_dir=') { $text = $text -replace '(?m)^game_dir=.*$', "game_dir=$($C.GameDir)" }
+    else { $text = $text.TrimEnd() + "`r`ngame_dir=$($C.GameDir)`r`n" }
+}
 if ($C.SkateDataDir) {
     $text = $text -replace '(?m)^data_root=.*$', "data_root=$(Join-Path $C.SkateDataDir 'assets')"
     $text = $text -replace '(?m)^audio_cache=.*$', "audio_cache=$(Join-Path $C.SkateDataDir 'audio')"
@@ -61,16 +75,30 @@ if (-not $C.SkateDataDir -and $text -match '(?m)^data_root=\s*$') { Write-Warnin
 # "<file>|<folder under the VISE folder>"; a release folder's bin\ holds the prebuilt plugin and runtime.
 $asi = if (Test-Path "$Repo\bin\vise-skate.asi") { "$Repo\bin\vise-skate.asi" } else { "$Repo\build\Release\vise-skate.asi" }
 $dll = if (Test-Path "$Repo\bin\SkateVRuntime.dll") { "$Repo\bin\SkateVRuntime.dll" } else { "$Repo\runtime\target\release\SkateVRuntime.dll" }
+$genExe = if (Test-Path "$Repo\bin\vise-skate-gen.exe") { "$Repo\bin\vise-skate-gen.exe" } else { "$Repo\tools\vise-skate-gen\target\release\vise-skate-gen.exe" }
 $entries = @(
     "$asi|plugins",
     "$dll|plugins\skate",
-    "$Repo\teleports.txt|plugins\skate",  # 2026-12-10: built-in teleports (saved ones: teleports_user.txt, never overwritten)
+    "$Repo\teleports.txt|plugins\skate",  # built-in teleports (saved ones: teleports_user.txt, never overwritten)
     "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate",
-    # 2026-12-09 runtime-data: the plugin's game-derived tables (card thumbnails, ramp models, park rails)
+    # the plugin's game-derived tables (card thumbnails, ramp models, park rails)
     "$gen\data\skate_previews.bin|plugins\skate\data",
     "$gen\data\ramp_models.bin|plugins\skate\data",
-    "$gen\data\park_rails.bin|plugins\skate\data"
+    "$gen\data\park_rails.bin|plugins\skate\data",
+    # the runtime's own prop bake (prop_bake_job.rs): the generator and the names list it reads the game's archives
+    # with (no placement index: the bake takes every props-folder model)
+    "$genExe|plugins\skate\bake",
+    "$gen\work\names.txt|plugins\skate\bake"
 )
+# The Setup prop bake (setup.ps1 step prop-bake, -WorldData), only when it is the version the installed generator
+# writes: an older one would replace a bake the runtime already made, and the runtime would only bake again.
+$setupBake = "$gen\data\props.svpm"
+if ((Test-Path $setupBake) -and (Test-Path $genExe)) {
+    $want = "$(& $genExe --version-number)".Trim()
+    $have = Get-PropBakeVersion $setupBake
+    if ("$have" -eq $want) { $entries += "$setupBake|plugins\skate\cache" }
+    else { Write-Host "skip (stale: format / generator $have, vise-skate-gen writes $want; the runtime bakes it at game start)  $setupBake" }
+}
 # Optional whole-map data (setup.ps1 -WorldData): folder trees copied as they are.
 $trees = @(
     @{ Src = "$gen\world\worldcache"; Dst = 'plugins\skate\worldcache' },
@@ -123,6 +151,14 @@ if ($WhatIf) {
     $sameShown | ForEach-Object { Write-Host "  identical, skipped  $_" }
     if ($same.Count -gt $sameShown.Count) { Write-Host "  identical, skipped  + $($same.Count - $sameShown.Count) world data files" }
 }
+# Every install clears the runtime's failed prop bake memo (cache\props.bake.err), so
+# the next game start bakes again whatever changed
+$bakeMemo = "$bin\plugins\skate\cache\props.bake.err"
+if ($WhatIf) { if (Test-Path $bakeMemo) { Write-Host "Would delete the failed prop bake memo: $bakeMemo" } }
+elseif (Test-Path $bakeMemo) {
+    try { Remove-Item $bakeMemo -Force -ErrorAction Stop; Write-Host "Deleted the failed prop bake memo (the next game start bakes again): $bakeMemo" }
+    catch { Write-Warning "The failed prop bake memo was not deleted ($($_.Exception.Message)): $bakeMemo" }
+}
 if (-not $todo -and -not $stale) { Write-Host "Nothing to install into ${bin}: every file is identical."; return }
 
 $running = Test-ViseRunning $bin
@@ -139,6 +175,13 @@ if ($needRestart) {
     throw "The game is running (vise_core.dll in $bin is in use). These files are only read at game start, so nothing was installed:`n  $(($needRestart.Dst | Select-Object -First 12) -join "`n  ")`nClose the game, then run the install again."
 }
 if ($running) { Write-Host 'The game is running: installing the plugin alone (VISE hot-reloads it when enable_plugin_watch = true in vise.ini).' }
+# A prop bake still running holds its exe; the bake's tools and the bake file are
+# not replaced under it
+$bakeExe = "$bin\plugins\skate\bake\vise-skate-gen.exe"
+$bakeTodo = @($todo | Where-Object { $_.Dst -match '\\plugins\\skate\\(bake\\|cache\\props\.svpm$)' })
+if ($bakeTodo -and (Test-Path $bakeExe) -and (Test-FileInUse $bakeExe)) {
+    throw "A prop bake is running ($bakeExe is in use). Nothing was installed; run the install again when it has finished:`n  $(($bakeTodo.Dst | Select-Object -First 4) -join "`n  ")"
+}
 
 # Keep the last session's logs: a game start rewrites vise.log and the skate runtime logs.
 $logs = @("$bin\vise.log", "$bin\plugins\skate\skatev-runtime.log", "$bin\plugins\skate\SkateVRuntime-crash.log") | Where-Object { Test-Path $_ }
@@ -152,8 +195,9 @@ if ($logs -and -not $running) {
 $backup = Join-Path $C.BackupDir "vise-bin-$(Get-Date -Format yyyyMMdd-HHmmss)"
 $i = 0
 foreach ($t in $todo) {
-    # Big generated trees (world data) are not backed up: setup.ps1 rebuilds them.
-    if ((Test-Path $t.Dst) -and $t.Dst -notmatch '\\plugins\\skate\\(worldcache|rails\\prebake|cache\\bounds)\\') {
+    # Big generated trees (world data), the prop bake (props.svpm, ~200 MB) and the bake's tools (bake\: the generator
+    # and the 30 MB names list) are not backed up: setup.ps1 rebuilds them.
+    if ((Test-Path $t.Dst) -and $t.Dst -notmatch '\\plugins\\skate\\((worldcache|rails\\prebake|cache\\bounds|bake)\\|cache\\props\.svpm$)') {
         New-Item -ItemType Directory -Force $backup | Out-Null; Copy-Item $t.Dst $backup
     }
     New-Item -ItemType Directory -Force (Split-Path $t.Dst) | Out-Null

@@ -7,6 +7,8 @@ game files at run time.
 |---|---|---|
 | vicerpf-core 0.2.1 (rev 582b5abee574c5a748728199322627dd7914d8ef) | MIT (text below) | https://github.com/0x000NULL/vicerpf |
 | rayon, flate2 (miniz_oxide), regex, serde_json, anyhow, memmap2, sha2, num-bigint, windows-sys | MIT or Apache-2.0 | crates.io |
+| svwc (this repository's runtime/svwc: the bound decode and prop cache format shared with the runtime, for prop-bake) | Apache-2.0 (runtime/LICENSE, runtime/NOTICE) | runtime/svwc |
+| zstd, zstd-sys (bundled zstd), rustc-hash (through svwc) | zstd crates MIT; zstd: BSD-3-Clause or GPL-2.0; rustc-hash MIT or Apache-2.0 | crates.io, https://github.com/facebook/zstd |
 | rusqlite (bundled SQLite) | MIT; SQLite is public domain | crates.io, https://sqlite.org |
 | libz-sys (bundled zlib, built from source: flate2's `zlib` feature, so the previews' PNGs deflate byte-identically to CPython's zlib) | libz-sys MIT or Apache-2.0; zlib: zlib licence (Jean-loup Gailly, Mark Adler) | crates.io, https://zlib.net |
 

@@ -49,6 +49,12 @@ inline uint32_t world_mask(int body, bool deck) {
     return (body == kOn ? 1u : body == kCars ? 4u : 0u) | (deck ? 2u : 0u);
 }
 inline int mode_of(uint32_t s) { return riding_state(s) ? kRide : s == 300 || s == 501 ? kFall : kWalk; }
+// 2026-12-12 (user: the same rail sometimes sticks): Nonspecific (701) is also the engine's grind hand-off between
+// rail pieces (skate-host physics/frame.rs advances it with grind::advance). mode_of() calls it walking, so every
+// hand-off turned the body and the deck back on mid-grind (vise.log: GrindFiveO -> Nonspecific "skater body on
+// (walking...)", sv_set_world_collision(3)) and the overlap with the rail became a contact: all 3 grind bails in the
+// log came straight out of Nonspecific. After a riding state it keeps the riding mode; otherwise as mode_of().
+inline int mode_after(uint32_t s, int prev_mode) { return s == 701 && prev_mode == kRide ? kRide : mode_of(s); }
 inline uint32_t world_mask(int mode) {
     const int body = mode == kRide ? g_skate[kBody].load(std::memory_order_relaxed) : on(kBody, mode) ? kOn : kOff;
     return world_mask(body, on(kDeck, mode));

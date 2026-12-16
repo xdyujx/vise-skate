@@ -24,7 +24,8 @@ with cargo (`runtime/target/release/SkateVRuntime.dll`; same release profile as 
 reads the game's archives in memory (it links [vicerpf-core](https://github.com/0x000NULL/vicerpf), MIT, pinned by
 commit) and writes the same files as the Python generators, byte for byte, in a fraction of the time. Today it does the
 prop placement index (`placement-index`), the world collision cache (`world-cache`), the map grind rails
-(`map-rails`) and the vehicle / prop templates (`entity-bounds`), and (setup steps a, b) the board model (`board-zdr`)
+(`map-rails`), the vehicle / prop templates (`entity-bounds`) and the prop / vehicle collision models the runtime
+reads (`prop-bake`, `props.svpm`: Rust only, written with the runtime's own decode `runtime/svwc`), and (setup steps a, b) the board model (`board-zdr`)
 and the board catalogue (`board-models`), and (steps c-e) the plugin's data files `ramp-models`, `previews` and
 `park-rails` (these still run `vicerpf.exe convert` for the meshes and park-rails `skate_rail_census.exe`, as the Python
 did; their Python also writes the reference headers in `generated\include` that only `skate_data_test` reads). In a source checkout setup.ps1 builds it (step `gen-tool`:
@@ -40,6 +41,7 @@ tools\vise-skate-gen\target\release\vise-skate-gen.exe placement-index   # gener
 tools\vise-skate-gen\target\release\vise-skate-gen.exe world-cache --out generated\world\worldcache
 tools\vise-skate-gen\target\release\vise-skate-gen.exe map-rails --out generated\world\rails_prebake
 tools\vise-skate-gen\target\release\vise-skate-gen.exe entity-bounds --vehicles --out generated\world\bounds   # --force rebuilds
+tools\vise-skate-gen\target\release\vise-skate-gen.exe prop-bake      # generated\data\props.svpm (every props-folder and vehicle model; no Python reference)
 tools\vise-skate-gen\target\release\vise-skate-gen.exe board-zdr      # generated\mods\stream\vise_skate\*.zdr
 tools\vise-skate-gen\target\release\vise-skate-gen.exe board-models   # generated\data\board_models.json
 tools\vise-skate-gen\target\release\vise-skate-gen.exe ramp-models    # generated\data\ramp_models.bin + .json

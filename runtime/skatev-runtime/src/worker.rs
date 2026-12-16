@@ -1,5 +1,6 @@
 // Modified for vise-skate: exact-tick pose output and ride settings.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: host-world triangles and the velocity boost on the Skate worker (GTA VI port; Apache-2.0, see NOTICE).
+// Modified by worthlessnorms for GTA VI (vise-skate): moving geometry as mesh plus volumes; the prop templates start the prop bake and publish triangle counts.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: host worlds handed to the live StaticBounds shadow thread; step / install counters for the live stats (stats.rs); installed host generation (bridge-static).
 //! The Skate session thread. Mirrors the pinned mashup's `iw4l-skate` worker
 //! (crates/render_anim/src/skate.rs): one retained session, fixed-period
@@ -43,6 +44,8 @@ pub enum Job {
     /// The host's own static triangles (`sv_set_host_world`; GTA VI port):
     /// the static map while no physics level is set. None withdraws them.
     HostWorld(Option<Arc<crate::world::HostWorld>>),
+    /// The host's emitted rails (`sv_set_host_rails`, overlay.rs).
+    HostRails(Arc<crate::overlay::RailSet>),
     Activate {
         spawn: Vec3,
         heading: f32,
@@ -502,6 +505,8 @@ pub struct LifecycleShared {
     pub last_prepare_ms: f32,
     pub last_activate_ms: f32,
     pub collision_centre: Vec3,
+    /// Loading hold (far teleport): no ticks until an area around the skater installs.
+    pub loading: bool,
 }
 
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
@@ -529,9 +534,41 @@ fn set_thread_priority(_: i32) {}
 const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
 const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
 
+/// The calling thread's CPU cycles so far (QueryThreadCycleTime: reference TSC cycles), to tell a step
+/// that waited for a core (wall time >> CPU time) from one that did more work. 0 off Windows.
+#[cfg(windows)]
+fn thread_cycles() -> u64 {
+    unsafe extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
+    }
+    let mut c = 0u64;
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
+    c
+}
+#[cfg(not(windows))]
+fn thread_cycles() -> u64 {
+    0
+}
+
+/// The TSC now (the clock QueryThreadCycleTime counts in), for converting cycles to time over a perf window.
+fn tsc() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
 pub fn spawn(
     data_root: PathBuf,
     cache: PathBuf,
+    prop_cache: Option<PathBuf>,
+    game_dir: Option<PathBuf>,
+    prop_counts: Arc<crate::prop_store::ShapeCounts>,
     mesh_budget: usize,
     board_only: bool,
     hall_of_meat: (bool, bool),
@@ -565,6 +602,9 @@ pub fn spawn(
                 run(
                     data_root,
                     cache,
+                    prop_cache,
+                    game_dir,
+                    prop_counts,
                     mesh_budget,
                     board_only,
                     hall_of_meat,
@@ -610,11 +650,62 @@ fn set(shared: &Mutex<Shared>, status: u32, message: impl Into<String>) {
 /// own size) of the player rebuilds the area (`live::changed_near`).
 const LIVE_NEAR: f32 = 16.0;
 
-type Built = (Vec3, Result<(PreparedCollision, usize, usize, Vec<crate::live::Seen>, u32), String>);
+/// Frees replaced collision off the simulation thread (freeing a ~500k-triangle world and its grind provider in place
+/// cost the 60 Hz tick 7-46 ms at every install, about every 5 s; the skater then caught up in a burst of frames). One lazily started thread, at normal priority: the frees take the runtime's private heap lock
+/// (private_heap.rs), and a below-normal thread preempted while holding it would stall the above-normal simulation
+/// (priority inversion; the game keeps the CPU busy). ~3 ms of frees per 560k triangles (offline). If the thread cannot
+/// start, the drop happens here as before.
+fn retire(old: PreparedCollision) {
+    static DROPPER: std::sync::OnceLock<Option<Mutex<mpsc::Sender<PreparedCollision>>>> = std::sync::OnceLock::new();
+    let tx = DROPPER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<PreparedCollision>();
+        std::thread::Builder::new()
+            .name("skatev-collision-free".into())
+            .spawn(move || {
+                for old in rx {
+                    drop(old);
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(tx))
+    });
+    if let Some(tx) = tx {
+        if let Err(mpsc::SendError(old)) = tx.lock().unwrap_or_else(|e| e.into_inner()).send(old) {
+            drop(old);
+        }
+    }
+}
+
+/// Rail layer gating (metres from the skater to a changed rail; seconds between composes).
+const RAILS_URGENT: f32 = 8.0;
+const RAILS_NEAR: f32 = 30.0;
+const RAILS_GAP: f32 = 3.0;
+/// The arrival-deadline compose looks no farther than this (m)
+const RAILS_DUE_MAX: f32 = 60.0;
+
+/// A finished build: its centre, what asked for it, the rail layer composed into it, the result.
+type Built = (Vec3, BuildKind, Option<Arc<crate::overlay::RailSet>>, Result<(PreparedCollision, usize, usize, Vec<crate::live::Seen>, u32, Option<world::Floor>, Arc<crate::diag::Snapshot>), String>);
+
+/// What the collision builder thread is asked for.
+pub enum BuildJob {
+    /// The area around a centre (the static base, with the newest rail layer composed over it).
+    Base(Vec3),
+    /// The newest rail set over the last base (no base rebuild).
+    Rails,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BuildKind {
+    Base,
+    Rails,
+}
 
 fn run(
     data_root: PathBuf,
     cache: PathBuf,
+    prop_cache: Option<PathBuf>,
+    game_dir: Option<PathBuf>,
+    prop_counts: Arc<crate::prop_store::ShapeCounts>,
     mesh_budget: usize,
     board_only: bool,
     hall_of_meat: (bool, bool),
@@ -630,7 +721,10 @@ fn run(
         started.elapsed().as_millis()
     ));
     let static_world = Arc::new(Mutex::new(StaticWorld::open(&cache)));
-    let mut prop_templates = crate::dynamic::Templates::new(&cache);
+    // a missing or stale prop bake is made in the background (the installed generator beside the cache,
+    // plugins\skate\bake, for the game folder the host gave) and swapped in when it lands
+    let bake_job = prop_cache.as_deref().and_then(|c| crate::prop_bake_job::BakePaths::for_cache(c, game_dir.as_deref()));
+    let mut prop_templates = crate::dynamic::Templates::open(prop_cache.as_deref(), prop_counts, bake_job, Arc::clone(log));
     // Vehicle models whose skitch line was logged (once each).
     let mut skitch_models = std::collections::HashSet::new();
     log(&format!(
@@ -651,7 +745,20 @@ fn run(
     let mut session: Option<Session> = None;
     let mut audio_state = crate::audio::map::State::default();
     let mut built_at = Vec3::ZERO;
-    let mut builder_jobs: Option<mpsc::Sender<Vec3>> = None;
+    // live_static_bounds=tiles: the installed area's floor (None: not reported; see `floor_of`)
+    let mut built_floor: Option<world::Floor> = None;
+    // the latest host set's tile cells (tiles mode recentres for floor only when the plugin pushed a needed cell)
+    let mut latest_host_cells: Option<Arc<Vec<(i32, i32)>>> = None;
+    let mut builder_jobs: Option<mpsc::Sender<BuildJob>> = None;
+    // the rail layer: the newest set the host sent, the one in the installed area, whether a compose is out,
+    // when one was last asked, and a rail-only result held until a grind ends
+    let mut rails_latest: Option<Arc<crate::overlay::RailSet>> = None;
+    crate::overlay::publish(None);
+    let mut rails_installed: Option<Arc<crate::overlay::RailSet>> = None;
+    let mut rails_pending = false;
+    let mut rails_asked_at = std::time::Instant::now();
+    let mut rails_compose_secs: f32 = 1.0; // recent, starts conservative
+    let mut rails_held: Option<Built> = None;
     let (built_send, built) = mpsc::channel::<Built>();
     // Preload: the one Skate session is built and warmed on a helper thread
     // from now on, while the collision builder already streams the player's
@@ -668,6 +775,7 @@ fn run(
         Ok(sender) => {
             builder_jobs = Some(sender);
             built_at = PRELOAD_AT;
+            built_floor = None;
             let (send, receive) = mpsc::channel();
             let (root, preload_log) = (data_root.clone(), Arc::clone(log));
             let spawned = std::thread::Builder::new()
@@ -696,6 +804,7 @@ fn run(
     let mut accumulated = 0.0f32;
     let mut steps_done = 0u64;
     let mut skater_at = Vec3::ZERO;
+    let mut loading_hold: Option<Hold> = None; // far teleport
     // The skater's GTA velocity (zero while inactive) and how long recent
     // collision builds took, for speed-aware streaming.
     let mut skater_velocity = Vec3::ZERO;
@@ -724,6 +833,7 @@ fn run(
     let live_bounds_shadow = crate::static_bounds::Shadow::start(log.clone());
     // ... and merged into the areas (SKATEV_LIVE_STATIC_BOUNDS=on; None otherwise: plain host builds as before)
     let live_bounds_on = crate::static_bounds::On::start(log.clone());
+    let tiles_mode = live_bounds_on.as_ref().is_some_and(|o| o.tiles_only());
     static_world.lock().unwrap().set_on(live_bounds_on.clone());
     let mut checking = false;
     let mut live_checked = std::time::Instant::now();
@@ -734,6 +844,7 @@ fn run(
     // Grind entries are logged as they happen (rolling along
     // sidewalk / planter edges caught grinds); the 2 s state line misses them.
     let mut last_state = String::new();
+    let mut grind_from: Option<(u64, Vec3)> = None; // diag: where the current grind started
     let mut bail_limit: Option<f32> = None;
     let mut air_limit: Option<f32> = None;
     let mut lip_rule = true;
@@ -749,7 +860,7 @@ fn run(
     // The right stick Skate was fed last (the Trick Analyzer replays it).
     let mut right_stick = [0i16; 2];
     let mut line_player = crate::line::Player::default();
-    let mut latest_dynamic = Vec::new();
+    let mut latest_dynamic = crate::dynamic::Geometry::default();
     // Skitch grab lines as last sampled by the host, and when. Skate ticks at
     // 60 Hz while host batches arrive at the game's frame rate; each tick
     // carries the lines forward by the car's velocity (`extrapolated_lines`),
@@ -829,12 +940,13 @@ fn run(
                     preload = None;
                     builder_jobs = None;
                     built_at = Vec3::ZERO;
+                    built_floor = None;
                     pending_centre = None;
                 }
             }
         }
         let mut stepped = false;
-        let mut dynamic: Option<Vec<([[f32; 3]; 3], u32, u32)>> = None;
+        let mut dynamic: Option<crate::dynamic::Geometry> = None;
         let mut host_bodies: Option<Vec<skate_host::bridge::HostBody>> = None;
         let mut grab_lines: Option<Vec<skate_host::bridge::GrabLine>> = None;
         let mut track: Option<(Vec3, f32)> = None;
@@ -870,6 +982,7 @@ fn run(
                         session = Some(s);
                         audio_state = crate::audio::map::State::default();
                         built_at = spawn;
+                        built_floor = None;
                     } else if world::needs_recentre(built_at, spawn) {
                         let s = session.as_mut().expect("session");
                         // The working set may already be on its way here
@@ -882,11 +995,15 @@ fn run(
                                 "finishing Los Santos collision here",
                             );
                             match built.recv_timeout(std::time::Duration::from_secs(60)) {
-                                Ok((centre, Ok((prepared, n, r, bounds, host_gen)))) => {
-                                    s.install_collision(prepared)?;
+                                Ok((centre, _, rails_used, Ok((prepared, n, r, bounds, host_gen, floor, snap)))) => {
+                                    retire(s.install_collision(prepared)?);
+                                    crate::diag::installed(Some(snap));
+                                    rails_installed = rails_used;
                                     crate::stats::set(crate::stats::INSTALLED_HOST_GEN, host_gen as u64);
                                     built_at = centre;
+                                    built_floor = floor;
                                     installed_bounds = Arc::new(bounds);
+                                    crate::ground_at::promote(centre); // its ground goes live with it
                                     life(shared, |l| {
                                         l.collision_builds += 1;
                                         l.collision_centre = centre;
@@ -898,7 +1015,7 @@ fn run(
                                         t.elapsed().as_millis()
                                     ));
                                 }
-                                Ok((_, Err(e))) => log(&format!("collision stream failed: {e}")),
+                                Ok((_, _, _, Err(e))) => log(&format!("collision stream failed: {e}")),
                                 Err(e) => log(&format!("collision stream wait: {e}")),
                             }
                             pending_centre = None;
@@ -910,14 +1027,18 @@ fn run(
                                 Ok(area) => {
                                     log_source(log, spawn, &area.note);
                                     let (n, r) = (area.triangles.len(), area.rails.len());
-                                    s.install_collision(s.collision_builder().build_tagged(
+                                    crate::diag::installed(Some(Arc::new(crate::diag::Snapshot::new(&area.rails, &area.triangles, &area.tags))));
+                                    retire(s.install_collision(s.collision_builder().build_tagged(
                                         area.triangles,
                                         area.tags,
                                         area.rails,
-                                    )?)?;
+                                    )?)?);
+                        rails_installed = None; // the rail layer is built here without it (the gating composes it next)
                                     crate::stats::set(crate::stats::INSTALLED_HOST_GEN, area.host_gen as u64);
                                     built_at = spawn;
+                                    built_floor = area.floor;
                                     installed_bounds = Arc::new(area.bounds);
+                                    crate::ground_at::promote(spawn); // its ground goes live with it
                                     life(shared, |l| {
                                         l.collision_builds += 1;
                                         l.collision_centre = spawn;
@@ -974,9 +1095,11 @@ fn run(
                     ));
                 }
                 Job::DynamicBodies(bodies) => {
-                    let (triangles, messages) = prop_templates.triangles(&bodies, live_level.as_ref());
+                    prop_templates.compare_live_reads = verbose();
+                    let (geometry, messages) = prop_templates.geometry(&bodies);
                     for message in messages { log(&message); }
-                    dynamic = Some(triangles);
+                    dynamic = Some(geometry);
+                    crate::dynamic::publish_static_sources(Some(prop_templates.static_sources(&bodies)));
                     entity_proxies = prop_templates.proxies(&bodies);
                     let lines = prop_templates.grab_lines(&bodies);
                     for l in &lines {
@@ -1093,6 +1216,10 @@ fn run(
                     }
                 }
                 Job::PhysicsLevel(level) => pending_live = Some(level),
+                Job::HostRails(set) => {
+                    crate::overlay::publish(Some(Arc::clone(&set)));
+                    rails_latest = Some(set);
+                }
                 Job::HostWorld(host) => {
                     if let Some(s) = &live_bounds_shadow {
                         s.offer(&host);
@@ -1140,15 +1267,19 @@ fn run(
                         let t = std::time::Instant::now();
                         let area = static_world.lock().unwrap().around(line.start)?;
                         let (n, r) = (area.triangles.len(), area.rails.len());
-                        s.install_collision(s.collision_builder().build_tagged(
+                        crate::diag::installed(Some(Arc::new(crate::diag::Snapshot::new(&area.rails, &area.triangles, &area.tags))));
+                        retire(s.install_collision(s.collision_builder().build_tagged(
                             area.triangles,
                             area.tags,
                             area.rails,
-                        )?)?;
+                        )?)?);
+                        rails_installed = None; // the rail layer is built here without it (the gating composes it next)
                         crate::stats::set(crate::stats::INSTALLED_HOST_GEN, area.host_gen as u64);
-                        s.set_dynamic_surfaces(&latest_dynamic);
+                        latest_dynamic.install(s);
                         built_at = line.start;
+                        built_floor = area.floor;
                         installed_bounds = Arc::new(area.bounds);
+                        crate::ground_at::promote(line.start); // its ground goes live with it
                         life(shared, |l| {
                             l.collision_builds += 1;
                             l.collision_centre = line.start;
@@ -1209,7 +1340,11 @@ fn run(
                     accumulated = 0.0;
                     crate::audio::deactivate();
                     hud.suspend(shared);
-                    life(shared, |l| l.phase = Phase::Inactive as u32);
+                    life(shared, |l| {
+                        l.phase = Phase::Inactive as u32;
+                        l.loading = false;
+                    });
+                    loading_hold = None;
                     set(shared, STATUS_READY, "ready");
                 }
                 Job::Step { dt, pad, aspect } => {
@@ -1258,6 +1393,11 @@ fn run(
                     } else {
                         InputFrame::neutral()
                     };
+                    if loading_hold.is_some() {
+                        // loading hold: no input piles up (the marker hold timer would fast-forward)
+                        stepped = true;
+                        continue;
+                    }
                     s.collect(frame, dt);
                     // Same clamp as the mashup host: a hitch never fast-forwards Skate.
                     accumulated = (accumulated + dt.max(0.0)).min(0.15);
@@ -1294,6 +1434,7 @@ fn run(
                         session = Some(s);
                         audio_state = crate::audio::map::State::default();
                         built_at = at;
+                        built_floor = None;
                         prepare_failed_at = None;
                     }
                     Err(e) => {
@@ -1307,9 +1448,9 @@ fn run(
                 }
             }
         }
-        if let (Some(s), Some(triangles)) = (session.as_mut(), dynamic) {
-            latest_dynamic = triangles;
-            s.set_dynamic_surfaces(&latest_dynamic);
+        if let (Some(s), Some(geometry)) = (session.as_mut(), dynamic) {
+            latest_dynamic = geometry;
+            latest_dynamic.install(s);
         }
         if let (Some(s), Some(bodies)) = (session.as_mut(), host_bodies) {
             host_groups = bodies.iter().map(|b| (b.tag, b.collision_group)).collect();
@@ -1324,11 +1465,37 @@ fn run(
         }
         let target = if active { Some(skater_at) } else { tracked };
         // Finished builds wait in the channel until the session exists.
+        let grinding = last_state.starts_with("Grind");
         if let Some(s) = session.as_mut() {
-            if let Ok((centre, result)) = built.try_recv() {
+            // a rail-only result waits out a grind (installing swaps the world under the grind); a base result
+            // installs at once (it carries the newest rails too) and drops a held one
+            let next = match rails_held.take() {
+                Some(h) if !grinding => Some(h),
+                held => {
+                    rails_held = held;
+                    let got = built.try_recv().ok();
+                    // compose time (the deadline rule below), recent maximum decaying
+                    if got.as_ref().is_some_and(|b| b.1 == BuildKind::Rails) {
+                        rails_compose_secs = rails_asked_at.elapsed().as_secs_f32().max(rails_compose_secs * 0.8);
+                    }
+                    got
+                }
+            };
+            let next = match next {
+                Some(b) if b.1 == BuildKind::Rails && b.3.is_ok() && grinding => {
+                    rails_held = Some(b);
+                    None
+                }
+                other => other,
+            };
+            if let Some((centre, kind, rails_used, result)) = next {
+                rails_pending = false;
+                if kind == BuildKind::Base {
+                    rails_held = None;
+                }
                 // Only moved areas time the lead: a rebuild in place reuses
                 // most of the last one and runs faster.
-                let moved = pending_centre.take().is_some() && centre.truncate() != built_at.truncate();
+                let moved = kind == BuildKind::Base && pending_centre.take().is_some() && centre.truncate() != built_at.truncate();
                 match result {
                     // A build the player has already left (driving on, or
                     // an activation elsewhere) is dropped; the next request
@@ -1342,11 +1509,14 @@ fn run(
                             centre.x, centre.y
                         ))
                     }
-                    Ok((prepared, n, r, bounds, host_gen)) => {
+                    Ok((prepared, n, r, bounds, host_gen, floor, snap)) => {
                         let t = std::time::Instant::now();
-                        s.install_collision(prepared)?;
+                        retire(s.install_collision(prepared)?);
+                        crate::diag::installed(Some(snap));
+                        rails_installed = rails_used;
                         crate::stats::set(crate::stats::INSTALLED_HOST_GEN, host_gen as u64); // 2026-12-11 bridge-static
-                        s.set_dynamic_surfaces(&latest_dynamic);
+                        built_floor = floor;
+                        latest_dynamic.install(s);
                         perf.install(t.elapsed());
                         crate::stats::install(t.elapsed(), n, r); // 2026-12-11 live stats
                         let first = built_at == PRELOAD_AT;
@@ -1358,6 +1528,7 @@ fn run(
                         built_at = centre;
                         installed_bounds = Arc::new(bounds);
                         stream_failed_at = None;
+                        crate::ground_at::promote(centre); // its ground goes live with it
                         life(shared, |l| {
                             l.collision_builds += 1;
                             l.collision_centre = centre;
@@ -1372,7 +1543,11 @@ fn run(
                                 started.elapsed().as_secs_f32()
                             ));
                         }
-                        if verbose() {
+                        if verbose() && kind == BuildKind::Rails {
+                            // a rail-layer install is not a streamed area; the request time below is the base
+                            // area's, which would make every rail install read as a growing wait
+                            log(&format!("rail layer installed around ({:.0}, {:.0}): {n} triangles, {r} rails", centre.x, centre.y));
+                        } else if verbose() {
                             log(&format!(
                                 "collision streamed around ({:.0}, {:.0}){}: {n} triangles, {r} rails, {}ms after the request, build_secs {:.2}",
                                 centre.x,
@@ -1383,6 +1558,7 @@ fn run(
                             ));
                         }
                     }
+                    Err(e) if kind == BuildKind::Rails => log(&format!("rail layer compose failed: {e}")),
                     Err(e) => {
                         // Once until a stream succeeds (it retries while GTA's collision loads).
                         if stream_failed_at.is_none() {
@@ -1431,6 +1607,7 @@ fn run(
                         crate::stats::set(crate::stats::HOST_GEN, h.generation as u64); // 2026-12-11 live stats
                         crate::stats::set(crate::stats::HOST_WORLD_TRIS, h.tris.len() as u64);
                     }
+                    latest_host_cells = host.as_ref().map(|h| Arc::new(h.cells.clone()));
                     w.set_host(host);
                     // live_static_bounds=on with a merged area installed: the live-bounds thread decides whether this
                     // set changes anything the area uses (static_bounds::host_sig), not every push
@@ -1497,12 +1674,58 @@ fn run(
         if let Some(t) = target
             && pending_centre.is_none()
             && stream_failed_at.is_none_or(|f| world::needs_recentre(f, t) || rebuild_area)
-            && let Some(centre) = world::request_centre(built_at, t, velocity, build_secs, rebuild_area)
+            && let Some(centre) = match (&built_floor, tiles_mode) {
+                (Some(f), _) => world::request_centre_floor(built_at, f, latest_host_cells.as_deref().map(|v| v.as_slice()), t, velocity, build_secs, rebuild_area),
+                // tiles mode before a builder install reported its floor: none known (one build on the next push)
+                (None, true) => world::request_centre_floor(built_at, &world::Floor::default(), latest_host_cells.as_deref().map(|v| v.as_slice()), t, velocity, build_secs, rebuild_area),
+                (None, false) => world::request_centre(built_at, t, velocity, build_secs, rebuild_area),
+            }
         {
-            if builder_jobs.as_ref().is_some_and(|b| b.send(centre).is_ok()) {
+            if builder_jobs.as_ref().is_some_and(|b| b.send(BuildJob::Base(centre)).is_ok()) {
                 pending_centre = Some(centre);
                 requested_at = std::time::Instant::now();
                 rebuild_area = false;
+            }
+        }
+        // rail layer: a compose (no base rebuild) when rails near the skater changed: within RAILS_URGENT
+        // at once, within RAILS_NEAR at most every RAILS_GAP, and (interaction reach) whenever the skater could reach
+        // the nearest change before a compose would be in: d / speed - 1.5 x the recent compose time <= 1 s. Farther
+        // changes wait (a base build composes the newest rails anyway). Not while a build is out;
+        // during a grind the compose runs and its result waits for the grind to end (rails_held above).
+        if let (Some(latest), Some(t)) = (&rails_latest, target)
+            && !rails_pending
+            && pending_centre.is_none()
+            && built_at != PRELOAD_AT
+            && rails_installed.as_ref().map(|r| r.hash) != Some(latest.hash)
+        {
+            let changed = latest.changed_from(rails_installed.as_deref());
+            let d = crate::overlay::nearest(&changed, t);
+            // only changes ahead count, at the approach speed toward them; at most one deadline compose a second
+            let since = rails_asked_at.elapsed().as_secs_f32();
+            let arrive = crate::overlay::soonest(&changed, t, velocity) - 1.5 * rails_compose_secs;
+            if (d <= RAILS_URGENT
+                || (d <= RAILS_NEAR && since >= RAILS_GAP)
+                || (d <= RAILS_DUE_MAX && arrive <= 1.0 && since >= 1.0))
+                && builder_jobs.as_ref().is_some_and(|b| b.send(BuildJob::Rails).is_ok())
+            {
+                rails_pending = true;
+                rails_asked_at = std::time::Instant::now();
+                // diag: which rails near the skater changed (what churns the layer)
+                let mut near: Vec<(f32, Vec3)> = changed
+                    .iter()
+                    .map(|b| (crate::overlay::nearest(std::slice::from_ref(b), t), (b.0 + b.1) * 0.5))
+                    .filter(|x| x.0 <= RAILS_NEAR)
+                    .collect();
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let list: Vec<String> =
+                    near.iter().take(6).map(|(d, c)| format!("{d:.0} m at ({:.1}, {:.1}, {:.1})", c.x, c.y, c.z)).collect();
+                log(&format!(
+                    "rail layer g{}: {} rails changed ({} within {RAILS_NEAR:.0} m of the skater): {}",
+                    latest.generation,
+                    changed.len(),
+                    near.len(),
+                    list.join(", ")
+                ));
             }
         }
         if builder_jobs.is_some() {
@@ -1512,6 +1735,65 @@ fn run(
         let Some(s) = session.as_mut().filter(|_| active && stepped) else {
             continue;
         };
+        // loading hold, so a far marker return does not fall into the map: a skater beyond the installed area's live
+        // floor (a far marker return / teleport, or a build that fell behind) is held, no ticks, until an area around
+        // them installs (the build request above is already due: outside COVER) and that area has ground under them,
+        // published as SvLifecycleState::loading. Bounded: ground may legitimately be absent (over a gap mid-air), so
+        // the hold ends HOLD_GROUND_SECS after the area is in anyway, and HOLD_MAX_SECS after it started whatever
+        // happens (a build that keeps failing must not freeze the rider for good).
+        // the live floor is a square of half-size HOLD_AWAY around the installed centre
+        let away = (skater_at.x - built_at.x).abs().max((skater_at.y - built_at.y).abs());
+        let area_in = built_at == PRELOAD_AT || away <= HOLD_AWAY;
+        let ground_under =
+            || crate::ground_at::at(skater_at + Vec3::new(0.0, 0.0, HOLD_PROBE_UP), HOLD_PROBE_DEPTH).is_some();
+        let hold = if let Some(h) = loading_hold.as_mut() {
+            let elapsed = h.started.elapsed().as_secs_f32();
+            if area_in && h.area_in.is_none() {
+                h.area_in = Some(std::time::Instant::now());
+            }
+            let ground = area_in && ground_under();
+            // a build that failed next to the frozen skater must not block the next request (GTA's collision is
+            // often not streamed in right after a teleport): retry about every second
+            if h.retried.elapsed().as_secs_f32() >= 1.0 {
+                h.retried = std::time::Instant::now();
+                stream_failed_at = None;
+            }
+            let ground_wait_over = h.area_in.is_some_and(|t| t.elapsed().as_secs_f32() >= HOLD_GROUND_SECS);
+            let why = if ground {
+                Some("the area around the skater is in, with ground under them")
+            } else if ground_wait_over {
+                Some("the area is in but has no ground under the skater (mid-air over a gap?): riding on anyway")
+            } else if elapsed >= HOLD_MAX_SECS {
+                Some("TIMED OUT before the area around the skater installed: riding on anyway (may fall)")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                log(&format!("loading hold ended after {} ms: {why}", h.started.elapsed().as_millis()));
+                loading_hold = None;
+                life(shared, |l| l.loading = false);
+                false
+            } else {
+                true
+            }
+        } else if !area_in && !ground_under() {
+            // (installed ground under the skater, e.g. host tiles beyond the live square: no hold)
+            stream_failed_at = None;
+            loading_hold = Some(Hold { started: std::time::Instant::now(), area_in: None, retried: std::time::Instant::now() });
+            life(shared, |l| l.loading = true);
+            log(&format!(
+                "loading hold: the skater is {away:.0} m from the collision area around ({:.0}, {:.0}) (a far teleport?): \
+                 physics paused until the area around ({:.0}, {:.0}) installs",
+                built_at.x, built_at.y, skater_at.x, skater_at.y
+            ));
+            true
+        } else {
+            false
+        };
+        if hold {
+            accumulated = 0.0;
+            continue;
+        }
 
         let period = s.period();
         // The pose after the last tick advanced (published below).
@@ -1592,8 +1874,9 @@ fn run(
                     let _ = s.set_grab_lines(&lines);
                 }
             }
+            let c0 = thread_cycles();
             s.advance()?;
-            perf.tick(t.elapsed());
+            perf.tick(t.elapsed(), thread_cycles().wrapping_sub(c0));
             crate::stats::step(t.elapsed()); // 2026-12-11 live stats
             let boost_report = s.take_velocity_boost_report();
             if let Some(r) = &boost_report {
@@ -1672,6 +1955,84 @@ fn run(
                         snap.state,
                         snap.score.trick_name
                     ));
+                    grind_from = Some((snap.tick as u64, snap.root));
+                    if let Some(d) = crate::diag::current() {
+                        log(&format!("grind entry rails: {}", d.rails_near(snap.root, 1.0)));
+                        if let Some(f) = d.dump_obj(snap.root, 5.0, crate::diag::DumpEvent::Grind, snap.tick as u64, &latest_dynamic) {
+                            log(&format!("grind entry: collision within 5 m written to diag\\{f}"));
+                        }
+                    }
+                }
+                // diag: where and how a grind ended, and the rails there (ran off an end, or left midway)
+                if last_state.starts_with("Grind") && !snap.state.starts_with("Grind") {
+                    let (t0, p0) = grind_from.take().unwrap_or((snap.tick as u64, snap.root));
+                    log(&format!(
+                        "grind exit tick={} pos=({:.2}, {:.2}, {:.2}) speed={:.2} from={} to={} after {} ticks, {:.2} m from the entry",
+                        snap.tick,
+                        snap.root.x,
+                        snap.root.y,
+                        snap.root.z,
+                        snap.velocity.length(),
+                        last_state,
+                        snap.state,
+                        (snap.tick as u64).saturating_sub(t0),
+                        (snap.root - p0).length()
+                    ));
+                    if let Some(d) = crate::diag::current() {
+                        log(&format!("grind exit rails: {}", d.rails_near(snap.root, 1.0)));
+                    }
+                    // diag: Skate's own grind geometry verdicts over the last frames (why it let go)
+                    let frames: Vec<String> = s
+                        .grind_trace()
+                        .iter()
+                        .rev()
+                        .take(12)
+                        .rev()
+                        .map(|f| {
+                            let kind = match f.kind {
+                                0 => "thin",
+                                1 => "fat",
+                                2 => "ledge",
+                                3 => "IMPOSSIBLE",
+                                _ => "-",
+                            };
+                            let hs = crate::coords::from_skate(Vec3::from_array(f.high_side));
+                            let pt = crate::coords::from_skate(Vec3::from_array(f.point));
+                            format!(
+                                "[{} {}{}{} {kind}{}{}{}{} fam{} lean{:.0} hs({:.2},{:.2}) at({:.2},{:.2},{:.2}) h{:+.3} lat{:+.3} vy{:+.2} vlat{:+.2} up{:.2}]",
+                                f.state,
+                                if f.found {
+                                    "found".to_string()
+                                } else {
+                                    format!(
+                                        "NOT-FOUND({} edges{}, {})",
+                                        f.edges,
+                                        if f.forbidden { ", FORBIDDEN" } else { "" },
+                                        ["no contact", "truck touching", "deck touching"][f.proximity.min(2) as usize]
+                                    )
+                                },
+                                if f.valid { "" } else { " INVALID" },
+                                if f.found && !f.valid { "!" } else { "" },
+                                if f.blocked { " blocked" } else { "" },
+                                if f.exit_side { " exit-side" } else { "" },
+                                if f.transverse { " transverse" } else { "" },
+                                if f.force_exit { " FORCE-EXIT" } else { "" },
+                                f.family,
+                                f.exit_angle,
+                                hs.x,
+                                hs.y,
+                                pt.x,
+                                pt.y,
+                                pt.z,
+                                f.geo[0],
+                                f.geo[1],
+                                f.geo[2],
+                                f.geo[4],
+                                f.geo[3]
+                            )
+                        })
+                        .collect();
+                    log(&format!("grind exit verdicts (oldest first): {}", frames.join(" ")));
                 }
                 if snap.state.starts_with("Wipeout") && !last_state.starts_with("Wipeout") {
                     // 2026-12-10 (patch 0054): which of the 34 request reasons asked (index=value)
@@ -1689,6 +2050,14 @@ fn run(
                         snap.state,
                         if reasons.is_empty() { "engine flag".to_string() } else { reasons.join(" ") }
                     ));
+                    // diag: what the skater was on (a steep face reads as "not ground": reason 31)
+                    if let Some(d) = crate::diag::current() {
+                        log(&format!("bail ground: {}", d.ground_near(snap.root, 0.6)));
+                        log(&format!("bail rails: {}", d.rails_near(snap.root, 1.0)));
+                        if let Some(f) = d.dump_obj(snap.root, 5.0, crate::diag::DumpEvent::Bail, snap.tick as u64, &latest_dynamic) {
+                            log(&format!("bail: collision within 5 m written to diag\\{f}"));
+                        }
+                    }
                 }
                 if last_state.starts_with("Wipeout") && !snap.state.starts_with("Wipeout") {
                     let r = s.bail_recovery();
@@ -1706,8 +2075,9 @@ fn run(
                 last_state.clone_from(&snap.state);
             }
             // A sudden stop while rolling (board caught on an edge): over 3 m/s
-            // lost in one published frame, on the ground.
-            let speed = snap.velocity.length();
+            // lost in one published frame, on the ground. Horizontal speed (with the 3D speed, 13 of 16
+            // flat-ground "stops" were landings: the fall speed ending at touchdown).
+            let speed = snap.velocity.truncate().length();
             // GTA's own floor under the root (no bevels): an on-ground root far above it stands on added geometry (bowl lip, 2026-12-13).
             let floor = crate::ground_at::at(snap.root, 3.0).map(|g| g.height);
             let floor_text = floor.map_or("none within 3 m".to_string(), |z| format!("{z:.2}"));
@@ -1719,7 +2089,8 @@ fn run(
                     snap.tick, snap.root.x, snap.root.y, snap.root.z, snap.state
                 ));
             }
-            if last_speed - speed > 3.0 && grounded {
+            let on_foot = snap.state.starts_with("Biped"); // most on-foot stops were walking
+            if last_speed - speed > 3.0 && grounded && !on_foot {
                 log(&format!(
                     "stop tick={} pos=({:.2}, {:.2}, {:.2}) prev=({:.2}, {:.2}, {:.2}) speed {:.2} -> {:.2} map floor {floor_text} state={}",
                     snap.tick,
@@ -1733,6 +2104,30 @@ fn run(
                     speed,
                     snap.state
                 ));
+                // diag: what it caught on (teleports, a jump of metres, are not snags)
+                if (snap.root - last_root).length() < 2.0
+                    && let Some(d) = crate::diag::current()
+                {
+                    log(&format!("stop ground: {}", d.ground_near(snap.root, 0.6)));
+                    log(&format!("stop rails: {}", d.rails_near(snap.root, 1.0)));
+                    // props and cars it may have hit (the static ground above cannot show them)
+                    let q = crate::coords::to_skate(snap.root);
+                    let mut near: Vec<(u32, usize, f32)> = Vec::new();
+                    for (t, tag, _, _) in &crate::diag::dynamic_triangles(&latest_dynamic) {
+                        let [a, b, c] = t.map(Vec3::from_array);
+                        let dist = (crate::diag::closest(q, a, b, c) - q).length();
+                        if dist > crate::diag::MOVING_GEOMETRY_NEAR { continue; }
+                        match near.iter_mut().find(|e| e.0 == *tag) {
+                            Some(e) => { e.1 += 1; e.2 = e.2.min(dist); }
+                            None => near.push((*tag, 1, dist)),
+                        }
+                    }
+                    let list: Vec<String> = near.iter().map(|(t, k, d)| format!("{t:08x}: {k} triangles, nearest {d:.2} m")).collect();
+                    log(&format!("stop props/cars within {} m: {}", crate::diag::MOVING_GEOMETRY_NEAR, if list.is_empty() { "none".to_string() } else { list.join("; ") }));
+                    if let Some(f) = d.dump_obj(snap.root, 5.0, crate::diag::DumpEvent::Stop, snap.tick as u64, &latest_dynamic) {
+                        log(&format!("stop: collision within 5 m written to diag\\{f}"));
+                    }
+                }
             }
             last_speed = speed;
             last_root = snap.root;
@@ -1857,7 +2252,7 @@ fn exchange_impulses(
             point: v(i.point),
             impulse: v(i.impulse),
             mass_kg: if inv > 0.0 { 1.0 / inv } else { 0.0 },
-            reserved: 0,
+            body_flags: if i.no_reply { crate::SV_BODY_NO_REPLY } else { 0 },
             angular_velocity_change: v(spin),
             reserved2: 0,
         });
@@ -1991,13 +2386,13 @@ fn prepare_session(
     natural_stance: u32,
     shared: &Mutex<Shared>,
     log: &Log,
-) -> Result<(Session, mpsc::Sender<Vec3>), String> {
+) -> Result<(Session, mpsc::Sender<BuildJob>), String> {
     let t = std::time::Instant::now();
     life(shared, |l| l.preparing = true);
     let area = static_world.lock().unwrap().around(at)?;
     log_source(log, at, &area.note);
     log(&format!(
-        "collision around ({:.1}, {:.1}, {:.1}): {} triangles, rails: {} candidates {} lips {} runs {} rails; curb bevels {} on {} top edges",
+        "collision around ({:.1}, {:.1}, {:.1}): {} triangles, rails: {} candidates {} lips {} runs {} rails ({} narrow tops centred); curb bevels {} on {} top edges",
         at.x,
         at.y,
         at.z,
@@ -2006,6 +2401,7 @@ fn prepare_session(
         area.census.lips,
         area.census.runs,
         area.census.rails,
+        area.census.narrow_tops,
         area.bevels.bevels,
         area.bevels.edges
     ));
@@ -2018,6 +2414,7 @@ fn prepare_session(
     }
     let skate_at = coords::to_skate(at).to_array();
     let skate_heading = coords::skate_heading(heading);
+    crate::diag::installed(Some(Arc::new(crate::diag::Snapshot::new(&area.rails, &area.triangles, &area.tags))));
     let mut s = Session::new_tagged(
         data_root,
         area.triangles,
@@ -2067,6 +2464,22 @@ fn prepare_session(
 /// Collision centre of a preloaded session that has no player collision yet:
 /// far enough from any GTA point that the first tracked position streams.
 const PRELOAD_AT: Vec3 = Vec3::new(1.0e7, 1.0e7, 0.0);
+/// Loading hold: a skater farther than this from the installed area's centre is past its live floor
+/// (static_bounds::LIVE_HALF). Published as SvLifecycleState::loading.
+pub const HOLD_AWAY: f32 = crate::static_bounds::LIVE_HALF;
+/// longer than the live store's settle time after a teleport (5 s)
+const HOLD_GROUND_SECS: f32 = 6.0;
+const HOLD_MAX_SECS: f32 = 20.0;
+/// The ground probe under a held skater: from this far above their root, this deep.
+const HOLD_PROBE_UP: f32 = 2.0;
+const HOLD_PROBE_DEPTH: f32 = 60.0;
+struct Hold {
+    started: std::time::Instant,
+    /// when an area containing the skater first installed during this hold
+    area_in: Option<std::time::Instant>,
+    /// the last time a failed build's block on new requests was cleared
+    retried: std::time::Instant,
+}
 
 /// Builds the one Skate session before the player is known, on a helper
 /// thread (see `run`): its data, physics, skater and camera do not depend on
@@ -2100,9 +2513,13 @@ fn preload_session(data_root: &std::path::Path, natural_stance: u32, log: &Log) 
 /// Worker timing over a 2 s window: Skate tick cost against its fixed period.
 struct Perf {
     window: std::time::Instant,
+    /// the TSC at `window`: cycles per ms over the window convert the steps' CPU cycles to time
+    window_tsc: u64,
     ticks: u32,
     tick_total: f64,
     tick_max: f64,
+    /// the steps' CPU cycles on this thread (thread_cycles around each step)
+    tick_cycles: u64,
     publish_max: f64,
     batches: u32,
     batch_max: usize,
@@ -2113,20 +2530,23 @@ impl Perf {
     fn new() -> Self {
         Self {
             window: std::time::Instant::now(),
+            window_tsc: tsc(),
             ticks: 0,
             tick_total: 0.0,
             tick_max: 0.0,
+            tick_cycles: 0,
             publish_max: 0.0,
             batches: 0,
             batch_max: 0,
             install_max: 0.0,
         }
     }
-    fn tick(&mut self, d: std::time::Duration) {
+    fn tick(&mut self, d: std::time::Duration, cycles: u64) {
         let ms = d.as_secs_f64() * 1000.0;
         self.ticks += 1;
         self.tick_total += ms;
         self.tick_max = self.tick_max.max(ms);
+        self.tick_cycles += cycles;
     }
     fn publish(&mut self, d: std::time::Duration) {
         self.publish_max = self.publish_max.max(d.as_secs_f64() * 1000.0);
@@ -2143,8 +2563,16 @@ impl Perf {
         if elapsed < 2.0 {
             return None;
         }
+        // CPU time the steps actually ran (cycles / TSC rate over the window) against their wall time: well under
+        // 100% means the step thread waited for a core (GTA and our builders), not that Skate did more work
+        let per_ms = tsc().wrapping_sub(self.window_tsc) as f64 / (elapsed * 1000.0);
+        let cpu = if per_ms > 0.0 && self.tick_total > 0.0 {
+            format!(", on CPU {:.0}% of it", 100.0 * self.tick_cycles as f64 / per_ms / self.tick_total)
+        } else {
+            String::new()
+        };
         let line = format!(
-            "perf {:.1}s: {} ticks ({:.1}/s, period {:.2}ms) tick avg {:.2}ms max {:.2}ms, publish max {:.2}ms, {} batches max {} frames, install max {:.1}ms",
+            "perf {:.1}s: {} ticks ({:.1}/s, period {:.2}ms) tick avg {:.2}ms max {:.2}ms{cpu}, publish max {:.2}ms, {} batches max {} frames, install max {:.1}ms",
             elapsed,
             self.ticks,
             self.ticks as f64 / elapsed,
@@ -2197,34 +2625,71 @@ fn start_builder(
     static_world: Arc<Mutex<StaticWorld>>,
     out: mpsc::Sender<Built>,
     log: Log,
-) -> Result<mpsc::Sender<Vec3>, String> {
-    let (send, jobs) = mpsc::channel::<Vec3>();
+) -> Result<mpsc::Sender<BuildJob>, String> {
+    let (send, jobs) = mpsc::channel::<BuildJob>();
     std::thread::Builder::new()
         .name("skatev-collision".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             set_thread_priority(THREAD_PRIORITY_BELOW_NORMAL);
-            while let Ok(mut centre) = jobs.recv() {
+            // rail layer: the last base build (centre, input, bounds, host generation, floor); rail-only
+            // jobs compose over it with the base caches the static world kept
+            let mut base: Option<(Vec3, Arc<world::BaseInput>, Vec<crate::live::Seen>, u32, Option<world::Floor>)> = None;
+            // the caches of the last compose (a compose redoes only what changed since it)
+            let mut composed = crate::reuse::AreaCache::default();
+            while let Ok(first) = jobs.recv() {
+                // queued jobs collapse: the newest base centre wins, and a base build composes the newest rails too
+                let mut centre = match first {
+                    BuildJob::Base(c) => Some(c),
+                    BuildJob::Rails => None,
+                };
                 while let Ok(newer) = jobs.try_recv() {
-                    centre = newer;
+                    if let BuildJob::Base(c) = newer {
+                        centre = Some(c);
+                    }
                 }
+                let kind = if centre.is_some() { BuildKind::Base } else { BuildKind::Rails };
+                let rails = crate::overlay::latest().filter(|r| !r.is_empty());
+                let at = centre.or(base.as_ref().map(|b| b.0)).unwrap_or(Vec3::ZERO);
                 let result = catch_unwind(AssertUnwindSafe(|| -> Result<_, String> {
-                    let area = static_world
-                        .lock()
-                        .map_err(|_| "world cache poisoned")?
-                        .around(centre)?;
-                    log_source(&log, centre, &area.note);
+                    let mut w = static_world.lock().map_err(|_| "world cache poisoned")?;
+                    let area = match centre {
+                        Some(c) => {
+                            let area = w.around(c)?;
+                            log_source(&log, c, &area.note);
+                            // a new base: the next compose starts from a fresh copy of its caches (bake_tests
+                            // recentre_compose_cost: the same output, 30-40% cheaper than diffing against the previous
+                            // area's compose)
+                            composed = crate::reuse::AreaCache::default();
+                            base = area.input.clone().map(|i| (c, i, area.bounds.clone(), area.host_gen, area.floor.clone()));
+                            match (&area.input, &rails) {
+                                (Some(input), Some(r)) => {
+                                    let mut a = world::compose_overlay(c, input, w.base_cache(), r, &mut composed);
+                                    log(&format!("collision around ({:.0}, {:.0}): {}", c.x, c.y, a.note));
+                                    (a.bounds, a.host_gen, a.floor) = (area.bounds, area.host_gen, area.floor);
+                                    a
+                                }
+                                _ => area,
+                            }
+                        }
+                        None => {
+                            let Some((c, input, bounds, host_gen, floor)) = base.as_ref() else {
+                                return Err("rail layer: no base area built yet".into());
+                            };
+                            let empty = crate::overlay::RailSet::default();
+                            let mut a = world::compose_overlay(*c, input, w.base_cache(), rails.as_deref().unwrap_or(&empty), &mut composed);
+                            log(&format!("collision around ({:.0}, {:.0}): {}", c.x, c.y, a.note));
+                            (a.bounds, a.host_gen, a.floor) = (bounds.clone(), *host_gen, floor.clone());
+                            a
+                        }
+                    };
+                    drop(w);
                     let (n, r) = (area.triangles.len(), area.rails.len());
-                    Ok((
-                        builder.build_tagged(area.triangles, area.tags, area.rails)?,
-                        n,
-                        r,
-                        area.bounds,
-                        area.host_gen,
-                    ))
+                    let snap = Arc::new(crate::diag::Snapshot::new(&area.rails, &area.triangles, &area.tags));
+                    Ok((builder.build_tagged(area.triangles, area.tags, area.rails)?, n, r, area.bounds, area.host_gen, area.floor, snap))
                 }))
                 .unwrap_or_else(|_| Err("collision builder panicked".into()));
-                if out.send((centre, result)).is_err() {
+                if out.send((at, kind, rails, result)).is_err() {
                     break;
                 }
             }
@@ -2602,5 +3067,35 @@ mod shown_tests {
         assert_eq!(s.at_step(3).0.tick, 3, "its own step done too: still the one before");
         assert_eq!(s.at_step(9).0.tick, 4, "worker behind: the newest it has");
         assert_eq!(s.at_step(1).0.tick, 5, "nothing kept that early: the latest");
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod cpu_share_tests {
+    use super::{thread_cycles, tsc};
+
+    /// thread cycles track the TSC while the thread runs and stand still while it sleeps (the perf line's on-CPU %)
+    #[test]
+    fn thread_cycles_count_running_not_sleeping() {
+        let share = |work: &dyn Fn()| {
+            let (c0, t0) = (thread_cycles(), tsc());
+            work();
+            thread_cycles().wrapping_sub(c0) as f64 / tsc().wrapping_sub(t0) as f64
+        };
+        // Best of three: on a loaded machine (the game running) one 60 ms spin can lose half its time to preemption.
+        let busy = (0..3)
+            .map(|_| {
+                share(&|| {
+                    let end = std::time::Instant::now() + std::time::Duration::from_millis(60);
+                    let mut x = 0u64;
+                    while std::time::Instant::now() < end {
+                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                    }
+                })
+            })
+            .fold(0.0f64, f64::max);
+        let idle = share(&|| std::thread::sleep(std::time::Duration::from_millis(60)));
+        assert!(busy > 0.5, "busy share {busy}");
+        assert!(idle < 0.2, "sleeping share {idle}");
     }
 }

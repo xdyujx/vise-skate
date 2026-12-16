@@ -125,6 +125,112 @@ int main() {
         settle(next, lowered);      // it stood still dyn_mover_static_ms: lowered from now on (and cached)
         CHECK(emits(next, true) && !mover::moved(mover::delta(lowered, next.pose, 0)));
     }
+    {  // the runtime's shape of a bound leaf vs the site's file template, both boxed in the leaf's frame
+        // arrange: bridge 11's deck template, and a runtime copy of it posed at a raised (30 deg) pose
+        mover::Pose raised = a.pose;
+        const float c = std::cos(0.5236f), s = std::sin(0.5236f);
+        for (int k = 0; k < 3; ++k) {
+            const float r = a.pose.ax[0][k], u = a.pose.ax[2][k];
+            raised.ax[0][k] = c * r + s * u, raised.ax[2][k] = -s * r + c * u;
+        }
+        const float deck[2][3] = {{-29.2f, -3.0f, -0.5f}, {0.0f, 3.0f, 0.5f}};
+        Box file;
+        for (const auto& p : deck) grow(file, p);
+        auto copy_box = [&](float top_off_m) {
+            Box b;
+            for (const auto& p : deck) {
+                float l[3] = {p[0], p[1], p[2] + (&p == &deck[1] ? top_off_m : 0.0f)}, w[3], back[3];
+                world(raised, l, w);
+                to_frame(raised, w, back);
+                grow(b, back);
+            }
+            return b;
+        };
+        const Box matching = copy_box(0.09f), gate_arm = copy_box(13.0f), not_yet;
+        float matching_gap = -1, gate_arm_gap = -1, not_yet_gap = -1;
+        // act
+        const File matched = shape_check(matching, file, &matching_gap);
+        const File refused = shape_check(gate_arm, file, &gate_arm_gap);
+        const File waits = shape_check(not_yet, file, &not_yet_gap);
+        // assert: 0.09 m off (upstream's drawbridge log) is the template, 13 m off is not, no copy yet waits
+        CHECK(matched == File::kTrue && near(matching_gap, 0.09f));
+        CHECK(refused == File::kRefused && near(gate_arm_gap, 13.0f));
+        CHECK(waits == File::kPending);
+    }
+    {  // the tolerance's edge: a face exactly kShapeBoxTolM off is the template, 0.11 m off is not
+        // arrange
+        Box file, at_tol, past_tol;
+        const float lo[3] = {0, 0, 0}, hi[3] = {2, 2, 2};
+        const float lo_at[3] = {-kShapeBoxTolM, 0, 0}, lo_past[3] = {-0.11f, 0, 0};
+        grow(file, lo), grow(file, hi);
+        grow(at_tol, lo_at), grow(at_tol, hi);
+        grow(past_tol, lo_past), grow(past_tol, hi);
+        float at_gap = -1, past_gap = -1;
+        // act
+        const File at = shape_check(at_tol, file, &at_gap);
+        const File past = shape_check(past_tol, file, &past_gap);
+        // assert
+        CHECK(at == File::kTrue && at_gap == kShapeBoxTolM);
+        CHECK(past == File::kRefused && near(past_gap, 0.11f));
+    }
+    {  // a scaled axis: a world point comes back to the template point it was posed from
+        // arrange: yawed 30 deg, the right axis twice as long, the up axis half
+        mover::Pose scaled;
+        const float c = std::cos(0.5236f), s = std::sin(0.5236f);
+        scaled.ax[0][0] = 2 * c, scaled.ax[0][1] = 2 * s, scaled.ax[0][2] = 0;
+        scaled.ax[1][0] = -s, scaled.ax[1][1] = c, scaled.ax[1][2] = 0;
+        scaled.ax[2][0] = 0, scaled.ax[2][1] = 0, scaled.ax[2][2] = 0.5f;
+        scaled.o[0] = 100, scaled.o[1] = -50, scaled.o[2] = 10;
+        const float l[3] = {3.0f, -4.0f, 6.0f};
+        float w[3], back[3];
+        world(scaled, l, w);
+        // act
+        to_frame(scaled, w, back);
+        // assert
+        CHECK(near(back[0], 3.0f) && near(back[1], -4.0f) && near(back[2], 6.0f));
+    }
+    {  // why the leaf's frame: a leaf yawed 45 deg whose runtime shape is 0.09 m wider on two faces matches in its
+       // own frame, while world-aligned boxes of the same two shapes are 0.127 m apart and would refuse it
+        // arrange
+        mover::Pose yawed;
+        const float c = std::cos(0.7854f), s = std::sin(0.7854f);
+        yawed.ax[0][0] = c, yawed.ax[0][1] = s, yawed.ax[0][2] = 0;
+        yawed.ax[1][0] = -s, yawed.ax[1][1] = c, yawed.ax[1][2] = 0;
+        yawed.o[0] = 1178.29f, yawed.o[1] = 90.34f, yawed.o[2] = 16.56f;
+        const float file_lo[3] = {-29.2f, -3.0f, -0.5f}, file_hi[3] = {0.0f, 3.0f, 0.5f};
+        const float copy_lo[3] = {-29.2f, -3.09f, -0.5f}, copy_hi[3] = {0.09f, 3.0f, 0.5f};
+        auto boxes = [&](const float lo[3], const float hi[3], Box& frame, Box& world_aligned) {
+            for (int i = 0; i < 8; ++i) {
+                const float l[3] = {i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]};
+                float w[3], back[3];
+                world(yawed, l, w);
+                to_frame(yawed, w, back);
+                grow(frame, back);
+                grow(world_aligned, w);
+            }
+        };
+        Box file_frame, file_world, copy_frame, copy_world;
+        boxes(file_lo, file_hi, file_frame, file_world);
+        boxes(copy_lo, copy_hi, copy_frame, copy_world);
+        float frame_gap = -1, world_gap = -1;
+        // act
+        const File in_frame = shape_check(copy_frame, file_frame, &frame_gap);
+        const File in_world = shape_check(copy_world, file_world, &world_gap);
+        // assert
+        CHECK(in_frame == File::kTrue && near(frame_gap, 0.09f));
+        CHECK(in_world == File::kRefused && near(world_gap, 0.09f * (c + s)));
+    }
+    {  // a shape is kept for the bind only when it cannot come from a copy posed at an older send: a refusal only
+       // once the leaf stood still for the idle time, a match at once; nothing while it moves
+        // act / assert
+        CHECK(kept_shape(File::kRefused, false, 0, 3000) == File::kPending);     // just bound: measured again
+        CHECK(kept_shape(File::kRefused, false, 2999, 3000) == File::kPending);
+        CHECK(kept_shape(File::kRefused, false, 3000, 3000) == File::kRefused);  // settled: the gate arm stays dynamic
+        CHECK(kept_shape(File::kTrue, false, 0, 3000) == File::kTrue);
+        CHECK(kept_shape(File::kTrue, true, 5000, 3000) == File::kPending);      // moving: the copy lags the pose
+        CHECK(kept_shape(File::kRefused, true, 5000, 3000) == File::kPending);
+        CHECK(kept_shape(File::kPending, false, 5000, 3000) == File::kPending);  // no copy yet
+    }
     std::printf(g_fail ? "bridge_sites_test: %d FAILED\n" : "bridge_sites_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

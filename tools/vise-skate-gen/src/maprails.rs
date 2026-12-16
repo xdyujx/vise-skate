@@ -29,6 +29,10 @@ const H_MAX: f64 = 1.30;
 const BOX_H_MIN_TOP: f64 = 0.30;
 const BURY: f64 = 0.46;
 const BURY_SIDE: f64 = 0.10;
+/// A burying surface that ends within this far of the rail's side (the plugin's clearance volume reaches
+/// 0.11 m beyond each strip edge, rails_clear_side) is a cap the clearance cuts away in game (a coarse ped box around a
+/// detailed handrail tube), not a wall the rail is inside: the rail is kept.
+const CAP_OUT: f64 = 0.13;
 const LIP_DROP: f64 = 0.076;
 const SIDE_OFF: f64 = 0.06;
 const OPEN_MIN: u32 = 1;
@@ -87,6 +91,8 @@ enum Prim {
 struct Geo {
     mat: Mat,
     flags: u64,
+    /// Debug trace only.
+    include_flags: u64,
     bbox: (V3, V3),
     nv: usize,
     np: usize,
@@ -102,7 +108,7 @@ impl Geo {
         let (uq, ctr) = (zbn::vec3_at(b, o + 0x90)?, zbn::vec3_at(b, o + 0xA0)?);
         let (vp, pp) = (zbn::ptr_at(b, o + 0xB0)?, zbn::ptr_at(b, o + 0x88)?);
         let (mn, mx) = (zbn::vec3_at(b, o + 0x30)?, zbn::vec3_at(b, o + 0x20)?);
-        Ok(Geo { bbox: zbn::corners_bbox(&mat, mn, mx), mat, flags, nv, np, uq, ctr, vp, pp })
+        Ok(Geo { bbox: zbn::corners_bbox(&mat, mn, mx), mat, flags, include_flags: 0, nv, np, uq, ctr, vp, pp })
     }
     fn vert(&self, b: &[u8], i: usize) -> R<V3> {
         let q = self.vp.ok_or(Bad)? + 6 * i;
@@ -157,11 +163,15 @@ fn walk(b: &[u8], o: usize, mat: &Mat, flags: u64, geos: &mut Vec<Geo>, prims: &
         for i in 0..zbn::u16_at(b, o + 0x9A)? as usize {
             let Some(c) = zbn::ptr_at(b, arr.ok_or(Bad)? + 8 * i)? else { continue };
             let m = zbn::child_mat(b, mats, i)?;
-            let f = match fl {
-                Some(f) => zbn::u64_at(b, f + 16 * i)?,
-                None => 0,
+            let (f, include_flags) = match fl {
+                Some(f) => (zbn::u64_at(b, f + 16 * i)?, zbn::u64_at(b, f + 16 * i + 8)?),
+                None => (0, 0),
             };
+            let first_child_geo = geos.len();
             walk(b, c, &zbn::mul(mat, &m), f, geos, prims)?;
+            for g in &mut geos[first_child_geo..] {
+                g.include_flags = include_flags;
+            }
         }
     } else if t == zbn::T_BVH || t == zbn::T_GEOM {
         geos.push(Geo::new(b, o, *mat, flags)?);
@@ -324,12 +334,25 @@ fn judge(c: &Line, g: &Ground) -> Vec<(V3, V3, f64)> {
             _ => return (false, h),
         }
         let (lo, hi) = (p[2] + 0.02, p[2] + BURY);
-        if zs.iter().any(|&z| lo < z && z < hi) {
-            return (false, h);
-        }
+        let mut buried = zs.iter().any(|&z| lo < z && z < hi);
         for s in [-BURY_SIDE, BURY_SIDE] {
+            if buried {
+                break;
+            }
             g.zs(p[0] + nx * s, p[1] + ny * s, &mut zs2);
-            if zs2.iter().any(|&z| lo < z && z < hi) {
+            buried = zs2.iter().any(|&z| lo < z && z < hi);
+        }
+        if buried {
+            // a cap the clearance removes: nothing just past the clearance volume on either side
+            let mut capped = true;
+            for s in [-(c.hw + CAP_OUT), c.hw + CAP_OUT] {
+                g.zs(p[0] + nx * s, p[1] + ny * s, &mut zs2);
+                if zs2.iter().any(|&z| lo < z && z < hi) {
+                    capped = false;
+                    break;
+                }
+            }
+            if !capped {
                 return (false, h);
             }
         }
@@ -413,7 +436,87 @@ fn files_of<'a>(game: &Game, a: &'a Archive, pat: &str) -> BTreeMap<String, &'a 
     m
 }
 
+/// Debug: SKATE_TRACE_AT="x,y,z,r" prints, for one spot, every rail-like primitive and triangle within r,
+/// and how each candidate there is judged (why a rail is or is not made). Unset: nothing.
+fn trace_at() -> Option<(V3, f64)> {
+    let v: Vec<f64> = std::env::var("SKATE_TRACE_AT").ok()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (v.len() == 4).then(|| ([v[0], v[1], v[2]], v[3]))
+}
+
+fn fmt3(p: V3) -> String {
+    format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
+}
+
+/// SKATE_TRACE_AT: the rail-like primitives and the triangles of one file within `r` of `q`.
+fn trace_parts_near((q, r): (V3, f64), label: &str, path: &str, b: &[u8], geos: &[Geo], prims: &[(Prim, u64)]) {
+    for (p, fl) in prims {
+        let (p0, p1, what) = match *p {
+            Prim::Tube { cyl, p0, p1, r } => (p0, p1, format!("{} r {:.3}", if cyl { "cylinder" } else { "capsule" }, r)),
+            Prim::Box(v) => (v[0], v[3], "box".to_string()),
+        };
+        if seg3_dist(q, p0, p1) > r {
+            continue;
+        }
+        let line = prim_line(p);
+        eprintln!(
+            "trace {} {path}: {what} {}->{} flags {fl:x}: line {}",
+            label,
+            fmt3(p0),
+            fmt3(p1),
+            match line {
+                Some((la, lb, hw, d, _)) => format!("{}->{} hw {hw:.3} depth {d:.3}, shape ok {}", fmt3(la), fmt3(lb), shape_ok(la, lb)),
+                None => "none (not thin / not a rail shape)".into(),
+            }
+        );
+    }
+    let mut n = 0;
+    for g in geos {
+        let (lo, hi) = g.bbox;
+        if (0..3).any(|k| q[k] < lo[k] - r || q[k] > hi[k] + r) {
+            continue;
+        }
+        let (Ok(v), Ok(ts)) = (g.verts(b), g.tris(b)) else { continue };
+        for [i0, i1, i2] in ts {
+            let (Some(&t0), Some(&t1), Some(&t2)) = (v.get(i0), v.get(i1), v.get(i2)) else { continue };
+            let c = [(t0[0] + t1[0] + t2[0]) / 3.0, (t0[1] + t1[1] + t2[1]) / 3.0, (t0[2] + t1[2] + t2[2]) / 3.0];
+            if length(zbn::sub(c, q)) > r {
+                continue;
+            }
+            n += 1;
+            if n <= 120 {
+                eprintln!("trace {} {path}: tri {} {} {} flags {:x} include {:x}", label, fmt3(t0), fmt3(t1), fmt3(t2), g.flags, g.include_flags);
+            }
+        }
+    }
+    if n > 0 {
+        eprintln!("trace {} {path}: {n} triangles within {r} m", label);
+    }
+}
+
+/// SKATE_TRACE_AT: how each candidate line within `r` of `q` is judged, and the ground heights along it.
+fn trace_judgements_near((q, r): (V3, f64), label: &str, uniq: &[Line], gr: &Ground) {
+    for c in uniq.iter().filter(|c| seg3_dist(q, c.a, c.b) <= r) {
+        let pieces = judge(c, gr);
+        eprintln!(
+            "trace {} judge {}->{} hw {:.3}: {} pieces {}",
+            label,
+            fmt3(c.a),
+            fmt3(c.b),
+            c.hw,
+            pieces.len(),
+            pieces.iter().map(|(pa, pb, h)| format!("{}->{} h {h:.2}", fmt3(*pa), fmt3(*pb))).collect::<Vec<_>>().join(", ")
+        );
+        let mut zs = Vec::new();
+        for f in [0.05, 0.25, 0.5, 0.75, 0.95] {
+            let p = [0, 1, 2].map(|k| c.a[k] + (c.b[k] - c.a[k]) * f);
+            gr.zs(p[0], p[1], &mut zs);
+            eprintln!("trace   at {f:.2} {}: ground z under {:?}", fmt3(p), zs.iter().map(|z| (z * 100.0).round() / 100.0).collect::<Vec<_>>());
+        }
+    }
+}
+
 fn do_container(game: &Game, a: &Archive) -> GeomOut {
+    let trace = trace_at();
     let mut res = GeomOut::default();
     let mut loaded: Vec<(Vec<Geo>, Vec<(Prim, u64)>, Vec<u8>)> = Vec::new();
     let mut lines: Vec<Line> = Vec::new();
@@ -439,6 +542,9 @@ fn do_container(game: &Game, a: &Archive) -> GeomOut {
                 if nt != g.np {
                     g.prims(&b, &mut prims)?;
                 }
+            }
+            if let Some(spot) = trace {
+                trace_parts_near(spot, &a.label, &path, &b, &geos, &prims);
             }
             for (p, _) in &prims {
                 let Some((a, b, hw, depth, prim)) = prim_line(p) else { continue };
@@ -536,6 +642,9 @@ fn do_container(game: &Game, a: &Archive) -> GeomOut {
     if r.is_err() {
         res.failed = Some("a geometry the Python cannot read either (its worker would stop)".into());
         return res;
+    }
+    if let Some(spot) = trace {
+        trace_judgements_near(spot, &a.label, &uniq, &gr);
     }
     for c in &uniq {
         for (pa, pb, h) in judge(c, &gr) {

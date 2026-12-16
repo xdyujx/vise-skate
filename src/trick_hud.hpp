@@ -1,4 +1,4 @@
-// vise-skate: Skate 3 trick display (trick names when a trick lands, bottom-left). 2026-12-08, written for 0.8.x.
+// vise-skate: Skate 3 trick display (the current trick live, bottom-left). 2026-12-08, written for 0.8.x.
 // Research and design: code/brain/world/skate/notes/2026-12-08-trick-display.md.
 //
 // Source of truth: Skate's own scorer in the runtime (sv_get_score_state, ABI 8): sequence_active, sequence_score,
@@ -8,6 +8,12 @@
 // and drawn with Skate 3's own bitmap fonts from the same movie (futuraheavy over futurashadow, RGBA atlases).
 // Without those assets it falls back to a prettified ID and GDI Segoe UI.
 //
+// 2026-12-13 names and layout (trick_names_core.hpp, tests/trick_names_test.cpp): as Skate's own trickdisplay movie,
+// the panel shows the CURRENT trick big, updated live (a spin in the same air joins its name: "FS 180 Kickflip"), and
+// the two tricks before it smaller and dimmer; names are never joined into a chain. Stance prefixes come from the
+// scorer's latched stance (switch feet, fakie travel) and the pop end in the label (nollie animation = nose pop):
+// "Nollie Kickflip", "Fakie 360 Flip", "Switch Heelflip", a fakie nose pop is "Switch Ollie" (never "Fakie Nollie").
+//
 // Threads:
 //  - plugin init (no natives): init() reads the ini and starts a one-shot loader thread (JSON + atlases).
 //  - script thread (tick): bind() after sv_create, tick() every tick; the only place that calls the runtime
@@ -16,9 +22,10 @@
 //    for UpdateLayeredWindow. Never calls natives or the runtime. Its log lines are queued and written by tick().
 //
 // ini [skate]: tricks=on|off (default on), tricks_x=0.015, tricks_y=0.74 (bottom-left corner of the panel, client
-// fractions), tricks_scale=1.0, tricks_hold_ms=2500, tricks_fade_ms=700, tricks_live=1 (show the chain while it is
-// being built), tricks_line=1 (line score row), tricks_font=skate|gdi, tricks_apt_probe=0 (diagnostic: switch the
-// runtime's own APT trickdisplay movie on and log its draw-list counts; nothing is drawn from it).
+// fractions), tricks_scale=1.0, tricks_hold_ms=2500, tricks_fade_ms=700, tricks_live=1 (show the current trick while
+// the line runs; 0: only the landed / bailed panel), tricks_line=1 (line score row), tricks_font=skate|gdi,
+// tricks_spin_flip=0 (1 swaps FS / BS), tricks_apt_probe=0 (diagnostic: switch the runtime's own APT trickdisplay
+// movie on and log its draw-list counts; nothing is drawn from it).
 #pragma once
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -47,6 +54,9 @@ void bind(HMODULE runtime_mod, void* rt);
 // faded (hides the panel). Reads the scorer, detects new tricks / landings / bails, publishes the panel, writes the
 // queued overlay-thread log lines.
 void tick(bool riding, bool paused);
+// Loading hold: while on, the panel shows LOADING (the runtime holds the physics until the
+// collision around the skater is in: a far marker return / teleport).
+void set_loading(bool on);
 
 // Plugin unload (no natives): joins the loader thread. Call after the overlay thread has stopped.
 void shutdown();

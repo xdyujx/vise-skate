@@ -2,6 +2,7 @@
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-09: the sv_set_host_world, sv_add_velocity, sv_get_collision_shapes and sv_set_world_collision exports (GTA VI port; Apache-2.0, see NOTICE).
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: static_bounds module (GTA VI StaticBounds store reader); host material bit 31 = world-cache tile.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: prop_shapes module and the sv_note_prop_entity export (prop / mover shapes from memory).
+// Modified by worthlessnorms for GTA VI (vise-skate): prop_store, prop_bake_job and prop_edge_tests modules; sv_get_static_copy and sv_prop_triangles exports; ABI 11; sv_prop_shape_verdict removed.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: sv_prop_shape_verdict export (a still mover goes static only when its file template is the shape in use); host material bit 30 = still mover, sv_installed_host_generation export.
 // Modified by xdyujx for GTA VI (vise-skate), 2026-12-11: stats module and the sv_get_stats export (live stats for tools/debug-view).
 #![allow(clippy::missing_safety_doc)]
@@ -16,6 +17,7 @@
 pub mod coords;
 pub mod board_pose;
 pub mod curbs;
+pub mod tiles;
 pub mod dynamic;
 pub mod ped;
 pub mod ped_bodies;
@@ -26,11 +28,39 @@ pub mod skin;
 mod worker;
 mod crash;
 #[cfg(test)]
+mod bake_tests;
+#[cfg(test)]
 mod boost_tests;
+#[cfg(test)]
+mod step_bench_tests;
+#[cfg(test)]
+mod park_bench_tests;
+#[cfg(test)]
+mod build_threads_tests;
+#[cfg(test)]
+mod grind_rail_tests;
+#[cfg(test)]
+mod deck_ground_tests;
+#[cfg(test)]
+mod dynamic_exchange_tests;
+#[cfg(test)]
+mod prop_edge_tests;
+
+/// The converted Skate data the ignored engine suites run on (`SKATEV_DATA_ROOT`). Those suites are run on purpose
+/// (`--ignored`) and are the only evidence for what they check, so a missing root fails them instead of letting them
+/// pass without running.
+#[cfg(test)]
+pub(crate) fn skate_data_root() -> std::path::PathBuf {
+    std::env::var_os("SKATEV_DATA_ROOT")
+        .map(Into::into)
+        .expect("SKATEV_DATA_ROOT is unset: the ignored engine tests need the converted Skate data (SKATEV_DATA_ROOT=<dir>\\assets)")
+}
 pub mod world;
 pub mod live;
 pub mod static_bounds;
 pub mod prop_shapes;
+pub mod prop_store;
+pub mod prop_bake_job;
 pub mod stats;
 pub mod materials;
 pub mod surfaces;
@@ -39,6 +69,8 @@ pub mod ground_at;
 pub mod grid;
 pub mod plies;
 pub mod reuse;
+pub mod overlay;
+pub mod diag;
 #[cfg(windows)]
 mod private_heap;
 /// All runtime allocations use a private heap (no lock shared with GTA).
@@ -85,7 +117,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use bevy_math::Vec3;
 use worker::{Job, Pad, Shared};
 
-pub const SKATEV_ABI_VERSION: u32 = 8;
+pub const SKATEV_ABI_VERSION: u32 = 11;
 /// Mashup lock commit; its skate/ crates come from donor cb79689.
 const SKATE_SOURCE: &str = "2010-rust-rewrite-mashup@ab43b8a9 (skate cb7968930)";
 
@@ -128,6 +160,12 @@ pub struct SvCreateInfo {
     /// slow-mo, the `homscoring` HUD). Bit 2: its metric panel. Bit 3: goofy
     /// profile stance (clear: regular).
     pub presentation_flags: u32,
+    /// The prop model cache directory (`plugins/skate/cache`: the bake `props.svpm` and the runtime's own
+    /// `props-runtime.svpm`), UTF-8; null: no cache files (prop shapes are read live and not kept).
+    pub prop_cache_dir_utf8: *const c_char,
+    /// The game folder (game_scarlett_master.exe and its archives: the runtime's prop bake reads them), UTF-8; null:
+    /// not known (no prop bake). ABI 11.
+    pub game_dir_utf8: *const c_char,
 }
 
 /// One shaded presentation triangle, GTA space: a flat colour and a smooth
@@ -374,6 +412,8 @@ struct Runtime {
     /// (each 16.7 ms), which put the ped one Skate tick off its board and
     /// camera (~16 cm at 10 m/s). The pose getters answer from this frame.
     frame: Mutex<Option<Frame>>,
+    /// The prop caches' triangle count per model (`sv_prop_triangles`), published by the worker's prop store.
+    prop_counts: Arc<prop_store::ShapeCounts>,
 }
 
 struct Frame {
@@ -492,15 +532,22 @@ pub unsafe extern "C" fn sv_create(info: *const SvCreateInfo) -> *mut c_void {
             return ptr::null_mut();
         };
         let log_path = unsafe { path_arg(info.log_path_utf8) };
+        let prop_cache = unsafe { path_arg(info.prop_cache_dir_utf8) };
+        let game_dir = unsafe { path_arg(info.game_dir_utf8) };
         crash::install(log_path.as_deref());
+        if let Some(d) = log_path.as_deref().and_then(|p| p.parent()) {
+            diag::set_dir(d);
+        }
         let log = file_logger(log_path);
         log(&format!(
             "SkateVRuntime ABI {SKATEV_ABI_VERSION}, Skate source {SKATE_SOURCE}"
         ));
         log(&format!(
-            "data {} cache {}",
+            "data {} cache {} prop cache {} game {}",
             root.display(),
-            cache.display()
+            cache.display(),
+            prop_cache.as_deref().map_or("(none)".into(), |p| p.display().to_string()),
+            game_dir.as_deref().map_or("(none)".into(), |p| p.display().to_string())
         ));
         let budget = info.skater_triangle_budget as usize;
         let board_only = info.presentation_flags & 1 != 0;
@@ -510,14 +557,26 @@ pub unsafe extern "C" fn sv_create(info: *const SvCreateInfo) -> *mut c_void {
         log(&format!("profile stance: {}", if natural_stance == 0 { "regular" } else { "goofy" }));
         // the DLL outlives asi hot reloads, whose push counter restarts at 0 (bridge-static handover)
         stats::set(stats::INSTALLED_HOST_GEN, 0);
-        let (jobs, shared) =
-            worker::spawn(root, cache, budget, board_only, hall_of_meat, natural_stance, Arc::clone(&log));
+        let prop_counts = Arc::new(prop_store::ShapeCounts::default());
+        let (jobs, shared) = worker::spawn(
+            root,
+            cache,
+            prop_cache,
+            game_dir,
+            Arc::clone(&prop_counts),
+            budget,
+            board_only,
+            hall_of_meat,
+            natural_stance,
+            Arc::clone(&log),
+        );
         Box::into_raw(Box::new(Runtime {
             jobs,
             shared,
             steps_sent: AtomicU64::new(0),
             log,
             frame: Mutex::new(None),
+            prop_counts,
         })) as *mut c_void
     })
 }
@@ -532,6 +591,7 @@ pub unsafe extern "C" fn sv_destroy(rt: *mut c_void) {
     guard((), || {
         let rt = unsafe { Box::from_raw(rt as *mut Runtime) };
         audio::shutdown();
+        dynamic::publish_static_sources(None); // no static copy outlives its runtime
         (rt.log)("runtime released");
     })
 }
@@ -681,6 +741,64 @@ pub unsafe extern "C" fn sv_get_score_state(rt: *const c_void, out: *mut SvScore
         }
         copy_str(&mut o.trick_utf8, &v.trick_name);
         *out = o;
+        1
+    })
+}
+
+/// Trick display spins (optional export): the current or last air's skater spin.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SvAirSpin {
+    /// The air in progress: multiples of 180 the scorer counts (its air metric), positive frontside, negative
+    /// backside, 0 none (0 on the ground).
+    pub degrees: i32,
+    /// 1 while the scorer's air collector runs (the spin is still counting).
+    pub in_air: u32,
+    /// The rotation's sign about up (+1 counterclockwise from above), before stance: for diagnostics.
+    pub raw_sign: i32,
+    /// Airs started so far (changes when a new air begins, even one too short for the host to see).
+    pub air_serial: u32,
+    /// The last finished air's spin as counted at its end (same sign rule as `degrees`).
+    pub last_degrees: i32,
+    /// Trick announces so far (a repeat of the same trick counts too).
+    pub announce_serial: u32,
+    /// The air serial the latest announce happened in (0: announced on the ground).
+    pub announce_air: u32,
+    pub reserved: u32,
+}
+
+/// Frontside or backside: for a regular skater rolling forward the chest faces right of travel and turns toward it
+/// counterclockwise (from above); goofy, switch and fakie each mirror that.
+fn frontside(raw_sign: i32, natural_stance: u32, switch: bool, fakie: bool) -> i32 {
+    let mut s = raw_sign;
+    for flip in [natural_stance == 1, switch, fakie] {
+        if flip {
+            s = -s;
+        }
+    }
+    s
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_get_air_spin(rt: *const c_void, out: *mut SvAirSpin) -> u32 {
+    guard(0, || {
+        let (Some(rt), Some(out)) = (unsafe { runtime(rt) }, unsafe { out.as_mut() }) else {
+            return 0;
+        };
+        let shared = rt.shared.lock().unwrap();
+        let v = &shared.snapshot.score;
+        let fs = frontside(v.spin_sign, v.natural_stance, v.switch, v.fakie);
+        let last = frontside(v.last_air_sign, v.natural_stance, v.switch, v.fakie);
+        *out = SvAirSpin {
+            degrees: if v.in_air { fs * v.spin_half_turns.max(0) * 180 } else { 0 },
+            in_air: v.in_air as u32,
+            raw_sign: if v.in_air { v.spin_sign } else { v.last_air_sign },
+            air_serial: v.air_serial,
+            last_degrees: last * v.last_air_half_turns.max(0) * 180,
+            announce_serial: v.announce_serial,
+            announce_air: v.announce_air,
+            reserved: 0,
+        };
         1
     })
 }
@@ -1070,6 +1188,8 @@ pub struct SvLifecycleState {
     pub last_activate_ms: f32,
     /// Centre of the installed collision working set (GTA space).
     pub collision_center: SvVec3,
+    /// The physics is held until collision around the skater installs (far teleport).
+    pub loading: u32,
 }
 
 /// Lifecycle: the GTA player's position while Skate is inactive. The first
@@ -1332,21 +1452,87 @@ pub unsafe extern "C" fn sv_set_host_world(
     })
 }
 
+/// Rail layer: one clearance volume (`SvRailVol` in the header).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SvRailVol {
+    pub planes: [[f32; 4]; 6],
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+    pub rail: u32,
+}
+
+/// Rail layer: the host's rails (`SvRailSet` in the header).
+#[repr(C)]
+pub struct SvRailSet {
+    pub size: u32,
+    pub generation: u32,
+    pub strips: *const SvHostTri,
+    pub strip_count: u32,
+    pub vols: *const SvRailVol,
+    pub vol_count: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<SvRailVol>() == 124 && std::mem::size_of::<SvRailSet>() == 40);
+
+/// Most strip triangles / volumes one `sv_set_host_rails` call takes.
+const HOST_RAILS_MAX: u32 = 1 << 18;
+
+/// Rail layer (optional export): the host's emitted rails, apart from its static set (`overlay.rs`).
+/// Copied here, on the caller's thread. Returns 1 when queued.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_set_host_rails(rt: *mut c_void, set: *const SvRailSet) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let Some(set) = (unsafe { set.as_ref() }) else { return 0 };
+        if (set.size as usize) < std::mem::size_of::<SvRailSet>() || set.strip_count > HOST_RAILS_MAX || set.vol_count > HOST_RAILS_MAX {
+            return 0;
+        }
+        let strips: &[SvHostTri] =
+            if set.strips.is_null() || set.strip_count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(set.strips, set.strip_count as usize) } };
+        let vols: &[SvRailVol] = if set.vols.is_null() || set.vol_count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(set.vols, set.vol_count as usize) } };
+        let arr = |v: SvVec3| [v.x, v.y, v.z];
+        let strips = strips
+            .iter()
+            .map(|t| ([arr(t.a), arr(t.b), arr(t.c)], (t.material & 0xFF) as u8))
+            .filter(|(t, _)| t.iter().flatten().all(|f| f.is_finite()))
+            .collect();
+        let vols = vols
+            .iter()
+            .filter(|v| v.planes.iter().flatten().chain(&v.lo).chain(&v.hi).all(|f| f.is_finite()))
+            .map(|v| overlay::Vol { planes: v.planes, lo: Vec3::from_array(v.lo), hi: Vec3::from_array(v.hi), rail: v.rail })
+            .collect();
+        let set = overlay::RailSet::new(set.generation, strips, vols);
+        rt.jobs.send(Job::HostRails(Arc::new(set))).is_ok() as u32
+    })
+}
+
 fn host_world(src: &[SvHostTri], center: SvVec3, generation: u32) -> world::HostWorld {
     let arr = |v: SvVec3| [v.x, v.y, v.z];
     let (mut tris, mut tile, mut mover) = (Vec::with_capacity(src.len()), Vec::with_capacity(src.len()), Vec::with_capacity(src.len()));
+    let mut clipped = Vec::with_capacity(src.len());
     for t in src {
         let tri = svwc::Tri { v: [arr(t.a), arr(t.b), arr(t.c)], material: (t.material & 0xFF) as u8 };
         if tri.v.iter().flatten().all(|f| f.is_finite()) {
             tris.push(tri);
             tile.push(t.material & 0x8000_0000 != 0);
             mover.push(t.material & 0x4000_0000 != 0);
+            clipped.push(t.material & 0x2000_0000 != 0);
         }
     }
     // material bit 31: a world-cache tile triangle (the plugin sets it only with live_static_bounds=on); bit 30: a
-    // still mover's static copy (2026-12-11 bridge-static)
+    // still mover's static copy (bridge-static); bit 29: a tile piece cut by the rail clearance
+    // tiles mode: the world-cache cells present (by each tile triangle's box corner, as reuse::seed_cell)
+    // (only in tiles mode: one entry per tile triangle, 300-400k, sorted on the send thread each push)
+    let mut cells: Vec<(i32, i32)> = if static_bounds::mode() == "tiles" {
+        tris.iter().zip(&tile).filter(|(_, t)| **t).map(|(t, _)| world::tri_cell(&t.v)).collect()
+    } else {
+        Vec::new()
+    };
+    cells.sort_unstable();
+    cells.dedup();
     let any = |v: Vec<bool>| if v.iter().any(|&b| b) { v } else { Vec::new() };
-    world::HostWorld { center: Vec3::new(center.x, center.y, center.z), generation, tris, tile: any(tile), mover: any(mover) }
+    world::HostWorld { center: Vec3::new(center.x, center.y, center.z), generation, tris, tile: any(tile), mover: any(mover), clipped: any(clipped), cells }
 }
 
 /// GTA handle of the vehicle being skitched, 0 when none (ABI 8 optional
@@ -1632,6 +1818,7 @@ pub unsafe extern "C" fn sv_lifecycle_get_state(
             last_prepare_ms: l.last_prepare_ms,
             last_activate_ms: l.last_activate_ms,
             collision_center: v3(l.collision_centre),
+            loading: u32::from(l.loading),
         };
         1
     })
@@ -1676,10 +1863,11 @@ mod lifecycle_abi_tests {
         assert_eq!(size_of::<SvLifecycleTrack>(), 24);
         assert_eq!(offset_of!(SvLifecycleTrack, position), 8);
         assert_eq!(offset_of!(SvLifecycleTrack, heading_degrees), 20);
-        assert_eq!(size_of::<SvLifecycleState>(), 56);
+        assert_eq!(size_of::<SvLifecycleState>(), 60);
         assert_eq!(offset_of!(SvLifecycleState, skate_state), 20);
         assert_eq!(offset_of!(SvLifecycleState, last_prepare_ms), 36);
         assert_eq!(offset_of!(SvLifecycleState, collision_center), 44);
+        assert_eq!(offset_of!(SvLifecycleState, loading), 56);
         assert_eq!(lifecycle::Phase::Released as u32, LIFECYCLE_RELEASED);
     }
 
@@ -1813,7 +2001,19 @@ pub struct SvDynamicBody {
     /// Vehicle `bumper_r` bone, GTA world; valid iff `grab_flags & 1`.
     pub grab_point: SvVec3,
     pub grab_flags: u32,
+    /// GTA's mass for the entity, kg (0: unknown, kinematic in the solve).
+    pub mass_kg: f32,
+    /// `SV_BODY_*` bits.
+    pub body_flags: u32,
 }
+
+/// GTA holds the body in place: immovable in the solve.
+pub const SV_BODY_HELD: u32 = 1;
+/// Mission entity or mover: the solve does not carry it, and its impulses are reported flagged
+/// (`SvDynamicImpulse::body_flags`), never to be applied.
+pub const SV_BODY_NO_REPLY: u32 = 2;
+/// A vehicle with someone in the driver seat: its motion is its driver's, never the rider's pushes coming back.
+pub const SV_BODY_DRIVEN: u32 = 4;
 
 /// Impulse the board/skater applied to a host entity (contact exchange).
 /// GTA world space; newton-seconds. `mass_kg` is the mass the solve used
@@ -1829,7 +2029,8 @@ pub struct SvDynamicImpulse {
     pub point: SvVec3,
     pub impulse: SvVec3,
     pub mass_kg: f32,
-    pub reserved: u32,
+    /// The struck body's `SV_BODY_NO_REPLY` bit: the host records it (what struck the rider) but never applies it.
+    pub body_flags: u32,
     /// The angular velocity change (GTA world, rad/s) the impulse gives
     /// the rigid body the solve used (a ped: its posed ragdoll compound,
     /// I^-1 (r x J) about its centre of mass). Zero for other bodies.
@@ -1858,8 +2059,8 @@ pub unsafe extern "C" fn sv_set_dynamic_bodies(rt: *mut c_void, bodies: *const S
 
 /// 2026-12-11 live prop shapes (optional export): the CObject entity of a prop / mover whose model (`model_hash`,
 /// low 32 bits of the key) has a body, at its native position. Reads the model's bound from memory once (game thread,
-/// this call). Returns 0 off (stop calling), 1 retry with another object of the model, 2 settled (no memory shape
-/// used), 0x80000000 | triangles: on mode uses the memory shape (send the body with its model key).
+/// this call). Returns 0 off (stop calling), 1 retry with another object of the model, 2 settled (no memory shape),
+/// 0x80000000 | triangles: the memory shape is read (send the body with its model key).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sv_note_prop_entity(rt: *mut c_void, model_hash: u32, entity: u64, x: f32, y: f32, z: f32) -> u32 {
     guard(prop_shapes::OFF, || {
@@ -1867,6 +2068,18 @@ pub unsafe extern "C" fn sv_note_prop_entity(rt: *mut c_void, model_hash: u32, e
             return prop_shapes::OFF;
         }
         prop_shapes::note(model_hash, entity, [x, y, z])
+    })
+}
+
+/// Optional export: the triangles the runtime installs for `model_hash` from its prop caches (the bake's index, the
+/// runtime cache as loaded: `PropModel::triangle_count`, the mesh and each primitive's probe triangles), known before
+/// the model is read. 0: the caches have no usable record of it (a live read's count is `sv_note_prop_entity`'s). For
+/// the plugin's triangle budgets, per body per tick: a short lock, no IO.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_prop_triangles(rt: *const c_void, model_hash: u32) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        rt.prop_counts.triangles(model_hash)
     })
 }
 
@@ -1891,6 +2104,28 @@ pub unsafe extern "C" fn sv_installed_host_generation(_rt: *const c_void) -> u32
     guard(0, || stats::get(stats::INSTALLED_HOST_GEN) as u32)
 }
 
+/// Bridge-static (optional export): a still mover's static copy. The runtime builds it from the model it
+/// installed for the body tagged `tag` (`SvDynamicBody::fallback.tag`) posed at that body's last sent pose
+/// (`dynamic::static_copy`: the model's mesh and its primitives tessellated, GTA space, materials.dat index). Writes
+/// at most `cap` triangles to `out` (may be null with `cap` 0) and returns the copy's triangle count; 0 when the body
+/// was not in the latest dynamic-bodies job or has no installed model (a box fallback: no copy).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_get_static_copy(rt: *const c_void, tag: u32, out: *mut SvHostTri, cap: u32) -> u32 {
+    guard(0, || {
+        if rt.is_null() {
+            return 0;
+        }
+        let Some(copy) = dynamic::static_copy_of(tag) else { return 0 };
+        if !out.is_null() {
+            let v = |p: [f32; 3]| SvVec3 { x: p[0], y: p[1], z: p[2] };
+            for (i, t) in copy.iter().take(cap as usize).enumerate() {
+                unsafe { *out.add(i) = SvHostTri { a: v(t.v[0]), b: v(t.v[1]), c: v(t.v[2]), material: u32::from(t.material) } };
+            }
+        }
+        copy.len().min(u32::MAX as usize) as u32
+    })
+}
+
 /// 2026-12-11 (optional export): one object of a model whose memory shape is in use. Returns 0 (send the model key)
 /// or a key of the object's own shape (a fragment with pieces broken off); `parts` (may be null) gets broken |
 /// model's children << 16 | 0x80000000 when the object has its own bound (`prop_shapes::instance`).
@@ -1906,13 +2141,6 @@ pub unsafe extern "C" fn sv_note_prop_instance(rt: *mut c_void, model_hash: u32,
         }
         key
     })
-}
-
-/// 2026-12-11 (optional export, bridge-static): memory shape vs file template of a model (low 32 bits of the key):
-/// 0 not compared yet, 1 matched, 2 differ, 3 memory only, 4 memory read failed (`prop_shapes::verdict`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sv_prop_shape_verdict(_rt: *const c_void, model_hash: u32) -> u32 {
-    guard(0, || prop_shapes::verdict(model_hash))
 }
 
 /// What Skate's audio engine is playing (sound classes with level and share
@@ -2047,21 +2275,29 @@ mod tests {
     #[test]
     fn abi_layout_matches_header() {
         assert_eq!(size_of::<SvBoardPose>(), 528);
+        assert_eq!(size_of::<SvAirSpin>(), 32);
+        assert_eq!(offset_of!(SvAirSpin, announce_air), 24);
         // Contact exchange (header static_asserts).
-        assert_eq!(size_of::<SvDynamicBody>(), 144);
+        assert_eq!(size_of::<SvDynamicBody>(), 152);
         assert_eq!(offset_of!(SvDynamicBody, linear_velocity), 104);
         assert_eq!(offset_of!(SvDynamicBody, grab_point), 128);
+        assert_eq!(offset_of!(SvDynamicBody, mass_kg), 144);
+        assert_eq!(offset_of!(SvDynamicBody, body_flags), 148);
         assert_eq!(size_of::<SvDynamicImpulse>(), 64);
         assert_eq!(offset_of!(SvDynamicImpulse, angular_velocity_change), 48);
         assert_eq!(offset_of!(SvDynamicImpulse, tick), 8);
         assert_eq!(offset_of!(SvDynamicImpulse, point), 16);
         assert_eq!(offset_of!(SvDynamicImpulse, mass_kg), 40);
+        assert_eq!(offset_of!(SvDynamicImpulse, body_flags), 44);
         assert_eq!(offset_of!(SvBoardPose, entity), 16);
         assert_eq!(offset_of!(SvBoardPose, world), 80);
         assert_eq!(size_of::<SvVec3>(), 12);
         assert_eq!(size_of::<SvQuat>(), 16);
         assert_eq!(offset_of!(SvCreateInfo, reserved), 8);
-        assert_eq!(size_of::<SvCreateInfo>(), 72);
+        assert_eq!(size_of::<SvCreateInfo>(), 88);
+        assert_eq!(offset_of!(SvCreateInfo, prop_cache_dir_utf8), 72);
+        assert_eq!(offset_of!(SvCreateInfo, game_dir_utf8), 80);
+        assert_eq!(SKATEV_ABI_VERSION, 11);
         assert_eq!(offset_of!(SvCreateInfo, skater_triangle_budget), 64);
         assert_eq!(size_of::<SvColorTri>(), 84);
         assert_eq!(size_of::<SvXrayVertex>(), 28);
@@ -2111,6 +2347,36 @@ mod tests {
     }
 
     #[test]
+    fn spin_direction_follows_stance() {
+        // regular, forward: counterclockwise = frontside; each of goofy / switch / fakie mirrors it
+        assert_eq!(frontside(1, 0, false, false), 1);
+        assert_eq!(frontside(1, 1, false, false), -1);
+        assert_eq!(frontside(1, 0, true, false), -1);
+        assert_eq!(frontside(1, 0, false, true), -1);
+        assert_eq!(frontside(-1, 1, true, false), -1);
+        assert_eq!(frontside(0, 1, true, true), 0);
+    }
+
+    #[test]
+    fn spin_direction_agrees_with_the_trick_names() {
+        // Arrange: the trick display names a fakie nose pop "Switch" and a switch-fakie trick by the natural stance
+        // (trick_names_core.hpp), so FS / BS must read the same as in those stances, for regular and goofy alike.
+        for natural in [0u32, 1] {
+            for raw in [1i32, -1] {
+                // Act
+                let fakie_natural_feet = frontside(raw, natural, false, true);
+                let switch_forward = frontside(raw, natural, true, false);
+                let switch_fakie = frontside(raw, natural, true, true);
+                let natural_forward = frontside(raw, natural, false, false);
+                // Assert
+                assert_eq!(fakie_natural_feet, switch_forward, "natural {natural}, raw {raw}");
+                assert_eq!(switch_fakie, natural_forward, "natural {natural}, raw {raw}");
+                assert_eq!(natural_forward, if natural == 0 { raw } else { -raw });
+            }
+        }
+    }
+
+    #[test]
     fn host_world_rejects_bad_arguments_and_drops_non_finite_triangles() {
         let tri = SvHostTri {
             a: SvVec3 { x: 0.0, y: 0.0, z: 0.0 },
@@ -2129,6 +2395,38 @@ mod tests {
     }
 
     #[test]
+    fn static_copy_export_writes_the_installed_model_at_the_last_pose() {
+        // Arrange: body tag 0x2000_0005 (a prop) published with a one-triangle model at (10, 0, 0).
+        let m = svwc::prop_model::build_prop_model(Vec::new(), vec![([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], 4)]);
+        let body = dynamic::HostBody {
+            model: 1,
+            position: Vec3::new(10., 0., 0.),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            fallback: dynamic::HostBox { tag: 0x2000_0005, center: Vec3::ZERO, rotation: bevy_math::Quat::IDENTITY, half_extents: Vec3::ONE },
+            allow_box: false,
+            velocity: None,
+            grab_point: None,
+            mass_kg: 0.,
+            held: false,
+            no_reply: true,
+            driven: false,
+        };
+        dynamic::publish_static_sources(Some([(0x2000_0005, (Arc::new(m), body))].into_iter().collect()));
+        let rt = 1usize as *const c_void; // not dereferenced: the copy is process-wide
+        let mut out = [SvHostTri::default(); 2];
+
+        // Act
+        let n = unsafe { sv_get_static_copy(rt, 0x2000_0005, out.as_mut_ptr(), 2) };
+        let missing = unsafe { sv_get_static_copy(rt, 0x2000_0006, out.as_mut_ptr(), 2) };
+        dynamic::publish_static_sources(None);
+
+        // Assert
+        let v = |x, y| SvVec3 { x, y, z: 0. };
+        assert_eq!((n, missing), (1, 0));
+        assert_eq!(out[0], SvHostTri { a: v(10., 0.), b: v(11., 0.), c: v(10., 1.), material: 4 });
+    }
+
+    #[test]
     fn create_rejects_bad_abi_and_missing_paths() {
         assert_eq!(sv_api_version(), SKATEV_ABI_VERSION);
         let mut info = SvCreateInfo {
@@ -2140,6 +2438,8 @@ mod tests {
             log_path_utf8: ptr::null(),
             skater_triangle_budget: 0,
             presentation_flags: 0,
+            prop_cache_dir_utf8: ptr::null(),
+            game_dir_utf8: ptr::null(),
         };
         assert!(unsafe { sv_create(&info) }.is_null());
         info.abi_version = SKATEV_ABI_VERSION;
@@ -2160,6 +2460,8 @@ mod tests {
             log_path_utf8: ptr::null(),
             skater_triangle_budget: 0,
             presentation_flags: 0,
+            prop_cache_dir_utf8: ptr::null(),
+            game_dir_utf8: ptr::null(),
         };
         let rt = unsafe { sv_create(&info) };
         assert!(!rt.is_null());

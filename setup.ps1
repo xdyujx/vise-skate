@@ -16,8 +16,8 @@
 #   .\setup.ps1 -CheckOnly          only check the dependencies (with -SkateData: also the Skate data ones)
 #   .\setup.ps1 -SkipGenerate / -SkipBuild   (-SkipBuild skips the runtime and the plugin build)
 #   .\setup.ps1 -From <step>        skip the steps before <step> (ids: python, runtime, skatedata, census, gen-tool, gen-zdr,
-#                                   gen-boards, gen-ramps, gen-previews, gen-parkrails, world-index, world-cache, world-rails,
-#                                   world-bounds, plugin, install); the dependency check always runs. The wizard's Retry.
+#                                   gen-boards, gen-ramps, gen-previews, gen-parkrails, world-index, prop-bake, world-cache,
+#                                   world-rails, world-bounds, plugin, install); the dependency check always runs. The wizard's Retry.
 #   .\setup.ps1 -Mode Player|Dev    Player (default in a release folder, whose bin\ holds the prebuilt plugin, runtime,
 #                                   xex_image and skate-xma): no compilers; Python (the portable one from downloads\ when
 #                                   none with numpy + Pillow is found: tools\get-python.ps1), -SkateData, the board model,
@@ -56,6 +56,11 @@
 #      -WorldData adds (the world cache is the world collision source; recommended):
 #        g. world-index   vise-skate-gen.exe placement-index (prop placement index, used by h; -PythonWorldData:
 #                         gen_skate_object_rails.py index, same rows)
+#        g2. prop-bake    vise-skate-gen.exe prop-bake -> generated\data\props.svpm (every props-folder and vehicle
+#                         model's collision model for the runtime, installed to plugins\skate\cache\; no Python
+#                         reference; re-done when the file's format_version or generator_version is not the one
+#                         vise-skate-gen --version-number prints). Without it the runtime makes the same bake at game
+#                         start (the generator and names.txt installed in plugins\skate\bake\, step 5).
 #        h. world-cache   vise-skate-gen.exe world-cache   -> generated\world\worldcache\tiles\*.skwc
 #                         (Rust, tools\vise-skate-gen; Dev builds it in step gen-tool, a release ships it in bin\;
 #                         -PythonWorldData: gen_skate_world_cache.py, the reference, writes the same bytes)
@@ -103,6 +108,7 @@ $WorldCacheEst = if ($PythonWorldData) { 3300 } else { 360 }
 $WorldIndexEst = if ($PythonWorldData) { 300 } else { 15 }
 $WorldRailsEst = if ($PythonWorldData) { 900 } else { 120 }
 $WorldBoundsEst = if ($PythonWorldData) { 600 } else { 10 }
+$PropBakeEst = 120   # measured with 16 threads: 7 s with the archives in the file cache, ~5.5 min cold
 $plan = @(@{ Id = 'deps'; Title = 'Check dependencies'; Est = 5 })
 if (-not $CheckOnly -and -not (Test-Path (Join-Path $Gen 'work\names.txt'))) { $plan += @{ Id = 'names'; Title = 'Archive name list (vicerpf)'; Est = 200 } }
 if (-not $CheckOnly -and $Player) {
@@ -120,6 +126,7 @@ if (-not $CheckOnly -and $Player) {
         if ($WorldData) {
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = $WorldIndexEst },
+                @{ Id = 'prop-bake'; Title = 'Prop / vehicle collision models'; Est = $PropBakeEst },
                 @{ Id = 'world-cache'; Title = 'World collision cache'; Est = $WorldCacheEst },
                 @{ Id = 'world-rails'; Title = 'Map grind rails'; Est = $WorldRailsEst },
                 @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = $WorldBoundsEst })
@@ -142,6 +149,7 @@ if (-not $CheckOnly -and $Player) {
         if ($WorldData) {
             $plan += @(
                 @{ Id = 'world-index'; Title = 'Prop placement index'; Est = $WorldIndexEst },
+                @{ Id = 'prop-bake'; Title = 'Prop / vehicle collision models'; Est = $PropBakeEst },
                 @{ Id = 'world-cache'; Title = 'World collision cache'; Est = $WorldCacheEst },
                 @{ Id = 'world-rails'; Title = 'Map grind rails'; Est = $WorldRailsEst },
                 @{ Id = 'world-bounds'; Title = 'Vehicle / prop templates'; Est = $WorldBoundsEst })
@@ -413,6 +421,33 @@ try {
             $world = Join-Path $Gen 'world'
             $jobs = [Math]::Max(1, [Environment]::ProcessorCount - 1)
             Invoke-GenTool 'world-index' @(Join-Path $Gen 'work\extracted\_analysis\objrails\placements.sqlite') 'gen_skate_object_rails.py' @('index', '--jobs', "$jobs") @('placement-index', '--jobs', "$jobs")
+            # prop-bake: vise-skate-gen only (no Python reference). Skipped while
+            # props.svpm carries the format and generator_version this vise-skate-gen writes (--version-number prints
+            # both); another one of either rebakes.
+            if (Enter-Step 'prop-bake') {
+                $bake = Join-Path $data 'props.svpm'
+                if (-not (Test-Path $GenTool)) {
+                    if ($Player) { throw "$GenTool not found: unpack the release zip again (it ships the generators)" }
+                    End-VsStep skip "no ${GenTool} (build it: step gen-tool): no prop bake, the runtime reads models live"
+                } else {
+                    $want = "$(& $GenTool --version-number)".Trim()
+                    # an old vise-skate-gen without --version-number prints nothing; never compare ''
+                    if ($want -notmatch '^\d+ \d+$') { throw "$GenTool --version-number printed '$want', not '<format> <translation>': rebuild it (step gen-tool)" }
+                    $have = Get-PropBakeVersion $bake
+                    if ("$have" -eq $want -and -not $Force) { End-VsStep skip "format / generator $want; -Force rebakes" }
+                    else {
+                        if ($null -ne $have) { Write-Host "    props.svpm is format / generator $have, this vise-skate-gen writes ${want}: rebaking" }
+                        # no --placements: every placed model is in the props folder (measured: the
+                        # bake without it holds all 13,381 models of the bake with it), and the runtime's own bake has none
+                        $genArgs = @('prop-bake', '--jobs', "$jobs", '--out', $bake)
+                        Write-Host "  run   vise-skate-gen $($genArgs -join ' ')"
+                        $rc = Invoke-Native $GenTool $genArgs
+                        if ($rc -ne 0) { throw "vise-skate-gen prop-bake failed (exit $rc)" }
+                        if ("$(Get-PropBakeVersion $bake)" -ne $want) { throw "vise-skate-gen finished but $bake is missing or not format / generator $want" }
+                        End-VsStep done "format / generator $want"
+                    }
+                }
+            }
             Invoke-GenTool 'world-cache' @(Join-Path $world 'worldcache\index.tsv') 'gen_skate_world_cache.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'worldcache')) @('world-cache', '--jobs', "$jobs", '--out', (Join-Path $world 'worldcache'))
             Invoke-GenTool 'world-rails' @(Join-Path $world 'rails_prebake') 'gen_skate_map_rails.py' @('--jobs', "$jobs", '--out', (Join-Path $world 'rails_prebake')) @('map-rails', '--jobs', "$jobs", '--out', (Join-Path $world 'rails_prebake'))
             # bridges.tsv (the bridge sites) only comes from vise-skate-gen: an older world-bounds run reruns for it (templates are kept)

@@ -1,6 +1,10 @@
 use super::*;
 use skate_core::physics::grind_contact::admission::EntryKind;
 
+fn dot3(a: V, b: V) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 impl GrindInputState {
     ///82D8AB08's meaningful order. Geometry consumes the pre-submitted hits;
     /// material application has already happened. The complete snapshot is
@@ -18,6 +22,17 @@ impl GrindInputState {
             geometry,
             metadata,
         } = pending;
+        let found_in = fields.valid_1488;
+        let mut trace = GrindTraceFrame {
+            state: p.state_2508,
+            found: found_in,
+            kind: 255,
+            edges: self.skatev_pre.0,
+            forbidden: self.skatev_pre.1,
+            proximity: self.skatev_pre.2,
+            geo: self.skatev_pre.3,
+            ..Default::default()
+        };
         let surface = if let Some(work) = geometry {
             let surface = if let Some(plan) = &work.plan {
                 grind_surface::resolve(plan, &work.hits, fields.geometry_flags_1476)
@@ -58,6 +73,25 @@ impl GrindInputState {
                 },
                 &mut self.secondary_history,
             );
+            {
+                // diagnostic: tweak_geometry's own exit-side / transverse tests, recomputed from its inputs
+                let hs = surface.high_side;
+                let v = float(p.vectors_400_416[0]);
+                let d = float(fields.direction_1136);
+                let exit_side = self.balance.exit_angle_degrees > 0.
+                    && surface.kind as u32 != 2
+                    && dot3(self.balance.exit_direction, hs) < 0.;
+                let along = dot3(d, v);
+                let mut tr = [d[0] * along - v[0], 0., d[2] * along - v[2], 0.];
+                tr[1] = 0.;
+                let transverse = surface.kind as u32 != 0 && dot3(tr, tr) > 12.25 && dot3(v, hs) < 0.;
+                trace.kind = surface.kind as u8;
+                trace.blocked = surface.flags & GrindSurface::BLOCKED_CROSS_SECTION != 0;
+                trace.exit_side = exit_side;
+                trace.transverse = transverse;
+                trace.high_side = [hs[0], hs[1], hs[2]];
+                trace.exit_angle = self.balance.exit_angle_degrees;
+            }
             fields.valid_1488 = output.valid;
             fields.family_1248 = output.family;
             fields.flags_1516 = output.flags;
@@ -119,6 +153,15 @@ impl GrindInputState {
             &mut fields.flags_1516,
             |probe| host.force_exit_line(world, [p.actor_query_2948, p.actor_query_2952], probe),
         )?;
+        trace.valid = fields.valid_1488;
+        trace.family = fields.family_1248;
+        trace.force_exit = fields.flags_1516 & 0x8000_0000 != 0;
+        let pt = float(fields.point_1120);
+        trace.point = [pt[0], pt[1], pt[2]];
+        if self.skatev_trace.len() == 24 {
+            self.skatev_trace.pop_front();
+        }
+        self.skatev_trace.push_back(trace);
 
         let engagement = self.engagement.update(entry::Input {
             valid: fields.valid_1488,

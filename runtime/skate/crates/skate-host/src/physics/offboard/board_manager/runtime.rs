@@ -1,3 +1,4 @@
+// Modified by worthlessnorms for GTA VI (vise-skate): released_material() for host prop proxies. Apache-2.0, see runtime/NOTICE.
 //! Live bindings for TU3 SkateboardController, 82DB6150 and 82D76D20.
 use super::super::board_possession::{Effects, Materials, VolumeFlags, settings, vector};
 use super::native;
@@ -55,6 +56,14 @@ impl LiveState {
             standard_drag: settings::standard_angular_drag(data)?,
             output: None,
         })
+    }
+
+    /// Skate's material for a loose rigid object on the ground: the released
+    /// skateboard (physics_wipeout SkateboardFriction / SkateboardRestitution).
+    /// SkateV: host prop proxies rest on the static world with it
+    /// (host_bodies::support).
+    pub(crate) fn released_material(&self) -> RetailContactMaterial {
+        self.released_material
     }
 
     pub(crate) fn effects<'a>(

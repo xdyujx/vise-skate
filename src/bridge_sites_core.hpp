@@ -19,6 +19,11 @@ namespace bsite {
 constexpr float kBindM = 1.0f;  // a listed entity of the site's model within this of its origin is the site's
 constexpr float kScanR = 2.0f;  // the site scan's radius around the origin (never near the native's 256 cap)
 constexpr float kOffExtra = 16.0f;  // active within the on radius (wcache_radius), off past it + this
+// The runtime's static copy of a bound leaf is its file template when every box face agrees within this: the runtime's
+// memory-vs-file shape verdict, runtime/skatev-runtime/src/prop_shapes.rs BOX_TOL (0.14.0).
+constexpr float kShapeBoxTolM = 0.10f;
+
+enum class File { kTrue, kNoPose, kPending, kRefused };
 
 struct Site {
     uint64_t model = 0;
@@ -30,6 +35,7 @@ struct Site {
     uint32_t bound = 0;    // id of the tracked entity bound to it (0: none)
     uint32_t ver = 1;      // pose version (static_sig)
     uint32_t gen = 0;      // host push that carried this version (0: not sent yet)
+    File shape = File::kPending;  // the bound entity's runtime shape vs the file template (shape_check), per bind
     std::string name;
 };
 
@@ -120,16 +126,57 @@ inline bool emits(const Site& s, bool template_ready) { return s.active && !s.dy
 // copy (already sent: gen) is, so it is static at once (no still timer); kGoDynamic: it stands elsewhere or its shape
 // is not the file template, the site's copy leaves the push and the entity is a dynamic body until it settles
 // (settle()). kNoPose (no pose / template read yet): wait, the site's copy stays. kPending (the pose is read, the shape
-// verdict is not, or never comes: no verdict / installed-generation export, or it faulted): a pose elsewhere still
+// check is not, or never comes: no static copy / installed-generation export, or it faulted): a pose elsewhere still
 // takes the copy out at once (review 2026-12-14 finding 1: a stale raised cache over a lowered bridge is a wall); the
 // same pose waits.
 enum class Bind { kKeep, kStartStatic, kGoDynamic };
-enum class File { kTrue, kNoPose, kPending, kRefused };
 inline Bind on_bound(const Site& s, bool promoted, File file, const mover::Pose& live) {
     if (promoted || s.dyn || file == File::kNoPose) return Bind::kKeep;
     if (file == File::kRefused || mover::moved(mover::delta(s.pose, live, 0))) return Bind::kGoDynamic;
     if (file == File::kPending) return Bind::kKeep;
     return s.gen ? Bind::kStartStatic : Bind::kKeep;
+}
+
+struct Box {
+    float lo[3] = {INFINITY, INFINITY, INFINITY};
+    float hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+};
+
+inline void grow(Box& b, const float p[3]) {
+    for (int k = 0; k < 3; ++k) b.lo[k] = std::fmin(b.lo[k], p[k]), b.hi[k] = std::fmax(b.hi[k], p[k]);
+}
+
+// A world point in the frame of `p` (its axes are orthogonal and may carry scale), where a file template's points are.
+inline void to_frame(const mover::Pose& p, const float w[3], float l[3]) {
+    const float d[3] = {w[0] - p.o[0], w[1] - p.o[1], w[2] - p.o[2]};
+    for (int i = 0; i < 3; ++i) {
+        const float* a = p.ax[i];
+        const float n = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+        l[i] = n > 0 ? (d[0] * a[0] + d[1] * a[1] + d[2] * a[2]) / n : 0.0f;
+    }
+}
+
+// The runtime's static copy of a bound leaf vs the site's file template, both boxed in the leaf's frame at its last
+// sent pose (a frame-aligned box keeps the face gaps the tolerance was measured on; a world box of a turned leaf
+// widens them). kPending: no copy from the runtime yet (empty box); kRefused: a face more than kShapeBoxTolM off, the
+// static file copy would stand where the leaf is not; kTrue: the template is the shape in use. *gap: the largest face
+// gap (m).
+inline File shape_check(const Box& copy, const Box& file, float* gap = nullptr) {
+    if (copy.lo[0] > copy.hi[0] || file.lo[0] > file.hi[0]) return File::kPending;
+    float off = 0;
+    for (int k = 0; k < 3; ++k)
+        off = std::fmax(off, std::fmax(std::fabs(copy.lo[k] - file.lo[k]), std::fabs(copy.hi[k] - file.hi[k])));
+    if (gap) *gap = off;
+    return off <= kShapeBoxTolM ? File::kTrue : File::kRefused;
+}
+
+// The shape_check result a bind keeps. The runtime poses its copy at the latest send its worker processed, which can
+// be older than the send it is boxed against: while the leaf moves nothing is kept, and a refusal is kept only once
+// the leaf stood still for `idle_ms` (every recent send at the same pose), else it is measured again. A match is kept
+// at once: a lagging copy moves the whole copy box, which in practice only adds to the gap.
+inline File kept_shape(File measured, bool moving, uint64_t still_ms, uint64_t idle_ms) {
+    if (moving) return File::kPending;
+    return measured == File::kRefused && still_ms < idle_ms ? File::kPending : measured;
 }
 
 // The bound entity was promoted (still dyn_mover_static_ms) at `p`: the site's static pose from now on (and cached).

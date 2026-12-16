@@ -150,10 +150,11 @@ inline size_t cell_count(const std::vector<Arg>& a) {
     return n;
 }
 
-// Natives the bridge refuses: their last argument is a script callback (CLAUDE.md rule 6, crashed the game) or they
-// are async (task-token pattern, rule 5; a bare call would leave an unpinned task).
-// The list: rule 6's two natives, GIVE_WEAPON_TO_PED (async in 1.0.2.1) and every *_ASYNC name in VISE's
-// profiles/natives.1.0.2.1.json (31; includes PERSCHAR force spawn, CLAUDE.md rule 7).
+// Natives the bridge refuses: their last argument is a script callback (CLAUDE.md rule 6, crashed the game), they
+// are async (task-token pattern, rule 5; a bare call would leave an unpinned task), or a bare call faults inside the
+// game's own code.
+// The list: rule 6's two natives, GIVE_WEAPON_TO_PED (async in 1.0.2.1), every *_ASYNC name in VISE's
+// profiles/natives.1.0.2.1.json (31; includes PERSCHAR force spawn, CLAUDE.md rule 7) and GET_CLOSEST_VEHICLE.
 // shortcut: name-based, so an async native without _ASYNC in its DB name (TASK_* with a token cell) is not caught;
 // a real fix needs the program's task-type table.
 inline bool refused(uint64_t hash) {
@@ -169,6 +170,7 @@ inline bool refused(uint64_t hash) {
         0x0DD97259FFBCB442ull, 0x8D3BF9249A7145EEull, 0x7C6958A17E7DE0FAull, 0xBD5AB7AE2F0DABE6ull,
         0x6321D48241F15CF0ull, 0x60C8B2411C930723ull, 0xD726B338CE1546BFull, 0xE964952958DEF7B3ull,
         0xD4FDD90280068F62ull, 0x369B62E9F091CA37ull,
+        0xC9BAE7E4AD0BA2FCull,  // VEHICLE::GET_CLOSEST_VEHICLE: a bare call can fault inside the native (null read)
     };
     return std::find(std::begin(kRefused), std::end(kRefused), hash) != std::end(kRefused);
 }

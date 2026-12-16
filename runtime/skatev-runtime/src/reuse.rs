@@ -113,6 +113,14 @@ impl Dirty {
 
     pub fn mark_box(&mut self, lo: Vec3, hi: Vec3) {
         self.changed += 1;
+        self.mark_region(lo, hi);
+    }
+
+    /// As `mark_box`, not counted as a changed triangle (seeding seams).
+    pub fn mark_region(&mut self, lo: Vec3, hi: Vec3) {
+        if self.all {
+            return;
+        }
         for x in cell(lo.x)..=cell(hi.x) {
             for y in cell(lo.y)..=cell(hi.y) {
                 self.cells.insert((x, y));
@@ -156,7 +164,7 @@ pub fn filter_near(
     grid: &XyGrid,
     pad: f32,
     prev: &mut FxHashSet<u64>,
-    filter: &dyn Fn(&[[Vec3; 3]], &dyn Fn(usize, f32) -> bool) -> Vec<usize>,
+    filter: &dyn Fn(&[[Vec3; 3]], &(dyn Fn(usize, f32) -> bool + Sync)) -> Vec<usize>,
 ) -> Vec<usize> {
     let (seed, near) = dirty.reach(tris, grid, pad);
     let sub: Vec<[Vec3; 3]> = near.iter().map(|&i| tris[i]).collect();
@@ -176,7 +184,7 @@ pub fn filter_near(
 }
 
 /// What the last area build found, by item, for `Dirty`-clean reuse.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct AreaCache {
     /// The last build's triangles: key -> box (for the area a gone one
     /// covered), how many copies, and the index of the first.
@@ -187,9 +195,143 @@ pub struct AreaCache {
     pub interior: FxHashSet<u64>,
     pub caps: FxHashSet<u64>,
     pub buried: FxHashSet<u64>,
+    /// Stage 2 seeding, used only when a build seeds: the seed cells present in the last build, its
+    /// triangles (for extracting the cells that leave), and how many builds seeded so far (seed context).
+    pub cells: FxHashSet<(i32, i32)>,
+    pub last: Vec<[Vec3; 3]>,
+    pub builds: u64,
+}
+
+/// Side of a seed cell: the world-cache tile (metres).
+pub const SEED_CELL: f32 = 64.0;
+
+pub fn seed_cell(x: f32, y: f32) -> (i32, i32) {
+    ((x / SEED_CELL).floor() as i32, (y / SEED_CELL).floor() as i32)
+}
+
+fn square(c: (i32, i32)) -> ([f32; 2], [f32; 2]) {
+    let lo = [c.0 as f32 * SEED_CELL, c.1 as f32 * SEED_CELL];
+    (lo, [lo[0] + SEED_CELL, lo[1] + SEED_CELL])
+}
+
+/// A triangle belongs to cell `c` when its box lies in the closed square and its min corner is in `c` (tile
+/// triangles end exactly on cell lines: a face on the line belongs to one cell, the one east / north of it).
+fn inside(b: (Vec3, Vec3), c: (i32, i32)) -> bool {
+    let (lo, hi) = square(c);
+    seed_cell(b.0.x, b.0.y) == c && b.1.x <= hi[0] && b.1.y <= hi[1] && b.0.x >= lo[0] && b.0.y >= lo[1]
+}
+
+/// The box meets the square's open interior (touching its border does not count: neighbour tiles end on it).
+fn overlaps(b: (Vec3, Vec3), lo: [f32; 2], hi: [f32; 2]) -> bool {
+    b.1.x > lo[0] && b.0.x < hi[0] && b.1.y > lo[1] && b.0.y < hi[1]
+}
+
+fn tri_box(t: &[Vec3; 3]) -> (Vec3, Vec3) {
+    (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))
+}
+
+/// One cell's share of a build (Stage 2): what the cache held for the triangles and items in that 64 m
+/// cell in one context (a build, or the bake of the raw tile with its neighbours). Seeding it before a build whose
+/// last build lacked the cell gives the result of a build from scratch: its triangles count as the last build's, so
+/// `diff` marks every difference from the context inside the cell; triangles that overlap the cell without lying in
+/// it (`straddle`, and the last build's) are marked; and a seam strip is marked along every side and corner whose
+/// neighbour is not seeded in the same build from the same context (items there read the other side).
+pub struct CellSeed {
+    pub cell: (i32, i32),
+    /// Seeds of one context agree with each other at their common borders. 0: the bake (raw tiles); n: build n.
+    pub context: u64,
+    /// The context's triangles whose box lies in the cell's closed square, copies included.
+    pub tris: Vec<[Vec3; 3]>,
+    /// Boxes of the context's triangles that overlap the cell's square without lying in it.
+    pub straddle: Vec<(Vec3, Vec3)>,
+    pub rails: Vec<crate::rails::RailItem>,
+    pub curbs: Vec<crate::curbs::CurbItem>,
+    pub interior: Vec<u64>,
+    pub caps: Vec<u64>,
+    pub buried: Vec<u64>,
+}
+
+/// Where seeds come from and go (memory near the skater, the bake on disk).
+pub trait SeedStore {
+    /// The seed of a cell entering the area, if one is held.
+    fn take(&mut self, cell: (i32, i32)) -> Option<CellSeed>;
+    /// A cell leaving the area: its seed as the last build had it.
+    fn keep(&mut self, seed: CellSeed);
 }
 
 impl AreaCache {
+    /// Cell `c`'s seed from the last build (`last` must hold its triangles), in context `context`.
+    pub fn extract(&self, c: (i32, i32), context: u64) -> CellSeed {
+        let (lo, hi) = square(c);
+        let (mut tris, mut straddle) = (Vec::new(), Vec::new());
+        for t in &self.last {
+            let b = tri_box(t);
+            if inside(b, c) {
+                tris.push(*t);
+            } else if overlaps(b, lo, hi) {
+                straddle.push(b);
+            }
+        }
+        let own = |p: Vec3| seed_cell(p.x, p.y) == c;
+        let keys: FxHashSet<u64> = tris.iter().map(tri_key).collect();
+        let pick = |set: &FxHashSet<u64>| keys.iter().copied().filter(|k| set.contains(k)).collect::<Vec<u64>>();
+        CellSeed {
+            cell: c,
+            context,
+            rails: self.rails.owned(own),
+            curbs: self.curbs.owned(own),
+            interior: pick(&self.interior),
+            caps: pick(&self.caps),
+            buried: pick(&self.buried),
+            tris,
+            straddle,
+        }
+    }
+
+    /// Seeds `seeds` into the last build's record (before `diff`; there must be a last build). Returns the regions
+    /// to mark once `diff` made the `Dirty` (`Dirty::mark_region`).
+    pub fn seed(&mut self, seeds: Vec<CellSeed>) -> Vec<(Vec3, Vec3)> {
+        let ctx: FxHashMap<(i32, i32), u64> = seeds.iter().map(|s| (s.cell, s.context)).collect();
+        let mut marks = Vec::new();
+        // the last build's triangles overlapping a seeded cell: straddlers, host triangles inside it
+        for ((lo, hi), _, _) in self.boxes.values() {
+            let (a, b) = (seed_cell(lo.x, lo.y), seed_cell(hi.x, hi.y));
+            if (a.0..=b.0).any(|x| (a.1..=b.1).any(|y| ctx.contains_key(&(x, y)) && overlaps((*lo, *hi), square((x, y)).0, square((x, y)).1))) {
+                marks.push((*lo, *hi));
+            }
+        }
+        for s in seeds {
+            for t in &s.tris {
+                self.boxes.entry(tri_key(t)).or_insert((tri_box(t), 0, usize::MAX)).1 += 1;
+            }
+            marks.extend(s.straddle);
+            self.rails.insert(s.rails);
+            self.curbs.insert(s.curbs);
+            self.interior.extend(s.interior);
+            self.caps.extend(s.caps);
+            self.buried.extend(s.buried);
+            // seams: a strip one Dirty cell wide inside the cell along each side / corner whose neighbour is not
+            // seeded from the same context (any item reading across that border touches it)
+            let (lo, hi) = square(s.cell);
+            let w = CELL - 1e-3;
+            for dx in -1i32..=1 {
+                for dy in -1i32..=1 {
+                    if (dx, dy) == (0, 0) || ctx.get(&(s.cell.0 + dx, s.cell.1 + dy)) == Some(&s.context) {
+                        continue;
+                    }
+                    let span = |d: i32, k: usize| match d {
+                        -1 => (lo[k], lo[k] + w),
+                        1 => (hi[k] - CELL, hi[k] - 1e-3),
+                        _ => (lo[k], hi[k] - 1e-3),
+                    };
+                    let ((x0, x1), (y0, y1)) = (span(dx, 0), span(dy, 1));
+                    marks.push((Vec3::new(x0, y0, f32::MIN), Vec3::new(x1, y1, f32::MAX)));
+                }
+            }
+        }
+        marks
+    }
+
     /// The change from the last build to `now`, recording `now` for the next,
     /// and `now`'s keys (`tri_key`).
     pub fn diff(&mut self, now: &[[Vec3; 3]]) -> (Dirty, Vec<u64>) {

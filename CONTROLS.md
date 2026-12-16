@@ -43,6 +43,10 @@ Almost everything starts from **LB**. Hold it while the board is out and the but
 | **LB** + **A** / **LB** + **X** | Speed / jump boost |
 | **LB** + **B** | Aim gun: gun mode on / off (not while **RB** is held: **LB** + **RB** + **B** is the emergency stop) |
 
+A PS5 DualSense or PS4 DualShock 4 works too (USB or Bluetooth, no Steam needed): Cross = A, Circle = B, Square = X,
+Triangle = Y, L1 / R1 = LB / RB, L2 / R2 = LT / RT, Create / Share = Back, Options = Start. The on-screen card then
+shows PlayStation button names.
+
 ## Your first ride (1 minute)
 
 1. Stand somewhere flat, on foot, out of a car.
@@ -136,6 +140,13 @@ Riding uses Skate 3's own controls; vise-skate passes your pad straight to Skate
 | Off the board: **LT** / **RT** | Drop / throw the board |
 
 If you fall through the map, vise-skate puts you back at the last safe spot you rode and restarts skating by itself.
+
+The trick display (bottom left) works like Skate 3's: it names the trick you are doing right now, big, and keeps the
+two before it smaller and dimmer above the score. A body spin in the same air is part of the trick's name: **FS 180
+Kickflip**, **Switch FS 180**, or just **BS 180** for a plain spin. Stance is named the Skate way: **Nollie Kickflip**
+(popped off the nose rolling forward), **Fakie 360 Flip** (rolling backwards, popped off the tail), **Switch Heelflip**
+(the other stance; also an ollie after a 180, when you pop the nose rolling backwards). If FS and BS read backwards for
+you, set `tricks_spin_flip=1`.
 
 ## I want to...
 
@@ -388,7 +399,6 @@ worth changing:
 | `gesture_up` / `_down` / `_left` / `_right` | `23` / `7` / `24` / `22` | Which Skate 3 gesture each D-pad direction plays (37 or more = off) |
 | `deck_coll_skating` | `0` | Board deck collision while skating |
 | `live_static_bounds` | `on` | Use the game's own loaded map collision (experimental) |
-| `live_prop_shapes` | `on` | Read prop and moving-object collision from the game (drawbridges, gates, broken objects) |
 | `bnd_props_all` | `cover` | Solid street objects near you (poles, signs, benches, tables, trees off) block the board: `off`, `cover` or `all` |
 | `wcache` | `1` | Use the world-cache tiles together with the game's live map collision |
 | `ramps`, `forge` | `1` | Ramp models in the park editor, and the park editor, on / off |

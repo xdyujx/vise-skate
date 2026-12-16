@@ -43,11 +43,37 @@ pub struct AttachedStep<'a> {
     /// entities (GTA vehicles/props). Board reports treat them like the world
     /// (another owner) with their own velocity. `usize::MAX`: none.
     pub external_from: usize,
+    /// SkateV: per host proxy (from `external_from` on), the share of a board
+    /// part's inverse mass and inverse inertia it meets that proxy with in a
+    /// contact (a missing entry: 1, the part as it is). The skater riding the
+    /// board hangs on drive targets, so none of his mass is in the contact
+    /// rows: with the board's share of the assembly's mass the jointed board
+    /// answers the contact as a board of the assembly's mass.
+    pub host_contact_scale: &'a [f32],
 }
 impl AttachedStep<'_> {
     pub fn world_reaction(&self) -> usize {
         ATTACHED_REACTION_BASE + self.bodies.len()
     }
+
+    /// The share a board part's response takes in `collision`: a board part
+    /// (body A) against a host proxy (body B) with a `host_contact_scale`
+    /// entry. None for any other contact.
+    fn board_share(&self, collision: &BoardCollision) -> Option<f32> {
+        let (CollisionBody::Board(_), CollisionBody::Attached(index)) = (collision.body_a, collision.body_b) else {
+            return None;
+        };
+        self.host_contact_scale.get(index.checked_sub(self.external_from)?).copied()
+    }
+}
+
+/// `body` answering a contact with its inverse mass and inverse inertia scaled by `share`.
+fn with_response_scaled(mut body: RetailContactBodyState, share: f32) -> RetailContactBodyState {
+    let scale = |v: Vector3| Vector3::new(v.x * share, v.y * share, v.z * share);
+    body.inverse_mass *= share;
+    body.inverse_inertia_full = scale(body.inverse_inertia_full);
+    body.inverse_inertia_split = scale(body.inverse_inertia_split);
+    body
 }
 
 /// Narrow-phase output, in the collision provider's original A/B order.
@@ -144,6 +170,7 @@ impl BoardStep {
                 joints: &mut [],
                 drives: &mut [],
                 external_from: usize::MAX,
+                host_contact_scale: &[],
             },
         );
     }
@@ -186,9 +213,13 @@ impl BoardStep {
         for collision in collisions {
             // Copy force/torque workspaces AFTER force accumulation. Otherwise
             // ContactBatchBuild cannot oppose this frame's applied forces.
+            let mut body_a = contact_body(collision.body_a, bodies, &attached.bodies, world_reaction);
+            if let Some(share) = attached.board_share(collision) {
+                body_a = with_response_scaled(body_a, share);
+            }
             let contact = generate_contact(
                 collision.contact,
-                contact_body(collision.body_a, bodies, &attached.bodies, world_reaction),
+                body_a,
                 contact_body(collision.body_b, bodies, &attached.bodies, world_reaction),
             );
             self.contacts

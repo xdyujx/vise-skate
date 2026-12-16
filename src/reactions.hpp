@@ -6,9 +6,10 @@
 //    pushed along the skater's velocity (SET_ENTITY_VELOCITY by default, APPLY_FORCE_TO_ENTITY optional), scaled by the
 //    hit speed. Skipped: the player, peds in vehicles, dead / dying peds, mission entities (ini), hits below
 //    react_min_speed; a per-ped cooldown keeps one contact from firing every tick.
-// B. Vehicles get the impulse Skate's solve applied to them (sv_get_dynamic_impulses, N s, GTA world), summed per
-//    vehicle, clamped and applied with APPLY_FORCE_TO_ENTITY (type 1 = impulse, not mass-scaled), at most once per
-//    react_car_cooldown_ms; the velocity before and 2 ticks after is logged.
+// B. Vehicles (and props) get the impulse Skate's solve applied to them (sv_get_dynamic_impulses, N s, GTA world),
+//    summed per entity per tick and applied unchanged with APPLY_FORCE_TO_ENTITY (type 3 = external impulse, not
+//    mass-scaled):
+//    world_dynamic.cpp through apply_world_impulse below. Only the Hulk debug toggle keeps a car path in here.
 // Also the shared ragdoll / velocity helpers the bail handoff (plugin_entry.cpp) uses. Natives only from the tick.
 //
 // 2026-12-09 nativebump (code/brain/world/skate/notes/2026-12-09-native-bump.md): ped contacts are scaled by the
@@ -74,6 +75,10 @@ void on_impulse(uint32_t kind, const vise::NativeHandle& h, uint32_t id, const S
 void tick(ULONGLONG now);
 
 // ---- shared helpers (tick only) ----
+// APPLY_FORCE_TO_ENTITY(h, type 3 external impulse, j, offset, ...): j in world axes (N s), offset from the entity origin
+// in world axes (contact point - origin), not scaled by mass. GTA wakes, uproots or holds the entity as a collision would
+// (reactions.cpp kApplyTypeExternalImpulse). False = the call itself failed.
+bool apply_world_impulse(const vise::NativeHandle& h, const vise::Vec3& j, const vise::Vec3& offset, bool audio);
 uint32_t ragdoll_type(const std::string& name);  // "relax" / "script" / 0x... -> hash (default relax)
 const char* ragdoll_type_name(uint32_t hash);
 // _REQUEST_RAGDOLL_FOR_PED(ped, &params): params = 128-byte RagdollParams (+0 type, +4 min ms, +8 max ms, +0xC

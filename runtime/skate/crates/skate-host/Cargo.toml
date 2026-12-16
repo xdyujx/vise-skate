@@ -4,6 +4,9 @@ version="0.1.0"
 edition="2024"
 publish=false
 [workspace]
+[features]
+# Test builds only (a dev-dependency feature of skatev-runtime): Session::set_host_support.
+test-hooks=[]
 [dependencies]
 bevy={version="0.19",default-features=false,features=["std","multi_threaded","bevy_log"]}
 skate-core={path="../skate-core"}

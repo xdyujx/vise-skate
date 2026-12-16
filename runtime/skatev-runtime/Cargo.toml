@@ -24,3 +24,8 @@ libm = "0.2.16"
 png = "0.17"
 # Skate 3 AEMS audio port (docs/AEMS.md); the live engine renders dry voices.
 skate-aems = { path = "../skate-aems" }
+
+[dev-dependencies]
+# Test builds only: Session::set_host_support (the dynamic exchange tests' free-body reference). Dev-dependency
+# features are not unified into the shipped build (resolver 3).
+skate-host = { path = "../skate/crates/skate-host", features = ["test-hooks"] }

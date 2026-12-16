@@ -172,6 +172,29 @@ int main(int argc, char** argv) {
         else std::printf("probe %.3f %.3f: none\n", x, y);
         return 0;
     }
+    // Stage 2 bake: --bits <tile>...: FNV-1a over every decoded float's bits, in triangle order, for the
+    // runtime's tiles.rs decoder to match (its test bits_match_the_plugin prints the same line)
+    if (std::string(argv[1]) == "--bits") {
+        for (int i = 2; i < argc; ++i) {
+            int cx = 0, cy = 0;
+            std::vector<uint8_t> b;
+            Tile t;
+            std::string why;
+            if (!cell_from_name(argv[i], cx, cy) || !read_file(argv[i], b) || !parse(b.data(), b.size(), cx, cy, t, why)) {
+                std::printf("tile %s: BAD %s\n", argv[i], why.c_str());
+                continue;
+            }
+            uint64_t h = 0xCBF29CE484222325ull;
+            for (const SvHostTri& tr : t.tris)
+                for (float f : {tr.a.x, tr.a.y, tr.a.z, tr.b.x, tr.b.y, tr.b.z, tr.c.x, tr.c.y, tr.c.z}) {
+                    uint32_t u;
+                    std::memcpy(&u, &f, 4);
+                    h = (h ^ u) * 0x100000001B3ull;
+                }
+            std::printf("bits %d_%d %zu %016llX\n", cx, cy, t.tris.size(), static_cast<unsigned long long>(h));
+        }
+        return 0;
+    }
     int bad = 0;
     for (int i = 1; i < argc; ++i) {
         int cx = 0, cy = 0;

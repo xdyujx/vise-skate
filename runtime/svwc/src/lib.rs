@@ -22,6 +22,9 @@
 pub mod bounds;
 pub mod clean;
 pub mod ground;
+pub mod prop_cache;
+pub mod prop_model;
+pub mod zbn;
 pub mod surfaces;
 mod packed;
 

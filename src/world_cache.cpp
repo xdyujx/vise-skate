@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cwctype>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
@@ -30,9 +31,11 @@ struct Cfg {
     float radius = 96.0f;      // tiles read within this plan distance (m)
     float push_radius = 64.0f; // tiles pushed within this plan distance
     uint32_t max_tris = 400000;
+    uint64_t cache_max = 1024ull << 20;  // wcache_cache_max_mb, memory of the loaded tiles (bytes)
     float walk_nz = 0.5f;      // walkable: unit normal z at least this
     float below = 4.0f, above = 2.0f;  // coverage band around the player's height
     bool wins = true;          // the cache wins over user bakes where it covers
+    bool tiles_mode = false;   // live_static_bounds=tiles (the tiles are the only static floor)
     int log = 1;               // 0 off, 1 a line per second while in use, 2 + every tile
 };
 
@@ -63,15 +66,19 @@ struct State {
     bool last_on = true;
     Worker* w = nullptr;
     uint32_t files = 0;
-    // 0 requested, 1 loaded, 2 no file / bad
+    // 0 requested, 1 loaded, 2 no file / bad, 3 dropped for wcache_cache_max_mb
     std::map<std::pair<int, int>, uint8_t> cells;
     std::map<std::pair<int, int>, std::shared_ptr<Tile>> tiles;
     std::vector<std::shared_ptr<Tile>> pushed;  // tiles in the push set, nearest first
     uint64_t pushed_tris = 0;
     float px = 0, py = 0, pz = 0;
     bool have_pos = false;
+    float push_x = 0, push_y = 0;  // where the push set was last recomputed
+    bool push_have = false;
     // stats
     uint32_t loads = 0, absent = 0, bad = 0, unloads = 0, capped = 0;
+    uint32_t evicted = 0;    // tiles dropped for wcache_cache_max_mb
+    uint64_t cache_mem = 0;  // memory of the loaded tiles after the last tick (estimate, bytes)
     double read_us = 0, read_us_max = 0;
     uint64_t replaced = 0, replaced_s = 0, user_dropped_s = 0, prebake_skipped = 0;
     ULONGLONG next_log = 0;
@@ -122,6 +129,12 @@ float plan_dist(int cx, int cy, float px, float py) {
     return std::hypot(dx, dy);
 }
 
+// What a loaded tile holds in memory (estimate for wcache_cache_max_mb).
+uint64_t tile_mem(const Tile& t) {
+    return sizeof(Tile) + t.tris.capacity() * sizeof(SvHostTri) + t.mat.capacity() + t.mats.capacity() * sizeof(uint64_t) +
+           t.sq_off.capacity() * sizeof(uint32_t) + t.sq_z.capacity() * sizeof(float);
+}
+
 void read_tile(const std::wstring& dir, float walk_nz, Done& d, const LARGE_INTEGER& freq) {
     LARGE_INTEGER t0, t1;
     QueryPerformanceCounter(&t0);
@@ -153,6 +166,9 @@ void read_tile(const std::wstring& dir, float walk_nz, Done& d, const LARGE_INTE
             d.bad = true, d.err = why;
         } else {
             wcache_core::build_surfaces(*t, walk_nz);
+            t->hash = wcache_core::hash_mix(wcache_core::hash_tris(t->tris.data(), t->tris.size(), 1469598103934665603ull),
+                                            (static_cast<uint64_t>(static_cast<uint32_t>(d.cx)) << 32) |
+                                                static_cast<uint32_t>(d.cy));  // perf: push signature
             d.tile = std::move(t);
         }
     }
@@ -197,7 +213,9 @@ void rebuild_push_set() {
     g.pushed_tris = 0;
     g.capped = 0;
     for (auto& [d, t] : v) {
-        if (g.pushed_tris + t->tris.size() > g.cfg.max_tris && !g.pushed.empty()) {
+        // tiles within 24 m of the player are always pushed (the runtime's floor needs the cells around
+        // the skater; nothing would ask for a capped one again)
+        if (g.pushed_tris + t->tris.size() > g.cfg.max_tris && !g.pushed.empty() && d > 24.0f) {
             ++g.capped;
             continue;
         }
@@ -233,9 +251,22 @@ void init(const vise_host_api_v1* host, const std::wstring& ini_path, const std:
     std::wstring d = ini_wstr(ini_path, "wcache_dir", L"worldcache");
     if (d.size() < 2 || d[1] != L':') d = skate_dir + L"\\" + d;
     c.dir = d + L"\\tiles";
+    // tiles mode: the runtime looks up cells without a tile here (world.rs tile_missing: water is not a hole)
+    SetEnvironmentVariableW(L"SKATEV_TILES_DIR", c.dir.c_str());
     c.radius = static_cast<float>(std::clamp(ini_num(ini_path, "wcache_radius", 96.0), 16.0, 512.0));
     c.push_radius = static_cast<float>(std::clamp(ini_num(ini_path, "wcache_push_radius", 64.0), 0.0, static_cast<double>(c.radius)));
     c.max_tris = static_cast<uint32_t>(std::clamp(ini_num(ini_path, "wcache_max_tris", 400000.0), 1000.0, 900000.0));
+    c.cache_max = static_cast<uint64_t>(std::clamp(ini_num(ini_path, "wcache_cache_max_mb", 1024.0), 64.0, 16384.0)) << 20;
+    {  // tiles mode: the tiles are the only static floor, so every neighbour cell (up to 64 * sqrt 2 =
+       // 90.5 m away) stays pushed and the set is recomputed every few metres, not only on cell crossings
+        std::wstring m = ini_wstr(ini_path, "live_static_bounds", L"on");
+        for (auto& ch : m) ch = static_cast<wchar_t>(towlower(ch));
+        c.tiles_mode = m == L"tiles";
+        if (c.tiles_mode) {
+            c.push_radius = std::max(c.push_radius, 96.0f);
+            c.radius = std::max(c.radius, c.push_radius + 32.0f);
+        }
+    }
     c.walk_nz = static_cast<float>(std::clamp(ini_num(ini_path, "wcache_walk_nz", 0.5), 0.05, 1.0));
     c.below = static_cast<float>(std::clamp(ini_num(ini_path, "wcache_band_below", 4.0), 0.0, 100.0));
     c.above = static_cast<float>(std::clamp(ini_num(ini_path, "wcache_band_above", 2.0), 0.0, 100.0));
@@ -262,10 +293,13 @@ void init(const vise_host_api_v1* host, const std::wstring& ini_path, const std:
         std::thread(worker_main, g.w).detach();
     }
     WLOGI("init: ON, %u tiles in %s (read radius %.0f m, push radius %.0f m, at most %u triangles, walkable nz >= %.2f, "
-          "coverage band -%.1f / +%.1f m around the player, cache %s user bakes; generator "
+          "coverage band -%.1f / +%.1f m around the player, cache %s user bakes, loaded tiles at most %llu MB; generator "
           "code/tools/re/gen_skate_world_cache.py; tiles read by a worker thread)",
           g.files, narrow(c.dir).c_str(), c.radius, c.push_radius, c.max_tris, c.walk_nz, c.below, c.above,
-          c.wins ? "wins over" : "ranks below");
+          c.wins ? "wins over" : "ranks below", static_cast<unsigned long long>(c.cache_max >> 20));
+    if (c.tiles_mode)
+        WLOGI("init: live_static_bounds=tiles: push radius at least 96 m (all 8 neighbour cells), push set recomputed "
+              "every 8 m, tiles within 24 m never capped");
     if (!g.files)
         WLOGW("init: no tile files: copy the generator output (code/data/skate/worldcache\\tiles) to %s (PORT.md "
               "section 44); the probe sampler works alone meanwhile",
@@ -329,7 +363,9 @@ bool tick(float px, float py, float pz, bool in_use) {
             for (int cy = cell_of(py - R); cy <= cell_of(py + R); ++cy) {
                 const float d = plan_dist(cx, cy, px, py);
                 if (d > R) continue;
-                if (g.cells.emplace(std::make_pair(cx, cy), static_cast<uint8_t>(0)).second) req.push_back({d, {cx, cy}});
+                auto [it, fresh] = g.cells.emplace(std::make_pair(cx, cy), static_cast<uint8_t>(0));
+                if (!fresh && it->second == 3 && d <= g.cfg.push_radius) it->second = 0, fresh = true;  // evicted, needed again
+                if (fresh) req.push_back({d, {cx, cy}});
             }
         if (!req.empty()) {
             std::sort(req.begin(), req.end());
@@ -352,8 +388,41 @@ bool tick(float px, float py, float pz, bool in_use) {
             if (g.cfg.log >= 2) WLOGI("%u tiles unloaded (beyond %.0f m)", gone, R + kCell);
         }
     }
+    // memory cap (wcache_cache_max_mb): over it, the farthest tiles outside the push radius go first (cell
+    // state 3: not read again until it is within the push radius or leaves the read radius). Pushed tiles stay.
+    {
+        uint64_t mem = 0;
+        for (const auto& kv : g.tiles) mem += tile_mem(*kv.second);
+        if (mem > g.cfg.cache_max) {
+            std::vector<std::pair<float, std::pair<int, int>>> drop;
+            for (const auto& kv : g.tiles) {
+                const float d = plan_dist(kv.first.first, kv.first.second, px, py);
+                if (d > g.cfg.push_radius && std::find(g.pushed.begin(), g.pushed.end(), kv.second) == g.pushed.end())
+                    drop.push_back({d, kv.first});
+            }
+            std::sort(drop.begin(), drop.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            uint32_t n = 0;
+            for (const auto& f : drop) {
+                if (mem <= g.cfg.cache_max) break;
+                auto it = g.tiles.find(f.second);
+                mem -= tile_mem(*it->second);
+                g.tiles.erase(it);
+                g.cells[f.second] = 3;
+                ++n;
+            }
+            if (n) {
+                g.evicted += n;
+                changed = true;
+                WLOGI("%u tiles dropped for wcache_cache_max_mb (%llu MB): loaded tiles now %llu MB", n,
+                      static_cast<unsigned long long>(g.cfg.cache_max >> 20), static_cast<unsigned long long>(mem >> 20));
+            }
+        }
+        g.cache_mem = mem;
+    }
     // the pushed set follows the player tile by tile (a set change asks for a push)
-    if (changed || moved_cell) {
+    const bool moved_push = !g.push_have || std::hypot(px - g.push_x, py - g.push_y) >= 8.0f;
+    if (changed || moved_cell || (g.cfg.tiles_mode && moved_push)) {
+        g.push_x = px, g.push_y = py, g.push_have = true;
         std::vector<const Tile*> before;
         for (const auto& t : g.pushed) before.push_back(t.get());
         rebuild_push_set();
@@ -461,15 +530,61 @@ uint32_t append(std::vector<SvHostTri>& out, std::vector<uint8_t>* kinds) {
     return n;
 }
 
+static_assert(kCellM == wcache_core::kCell, "wcache::kCellM");
+
+uint32_t snapshot(std::vector<SvHostTri>& out, std::vector<uint8_t>* kinds, Snap& snap) {
+    snap.clear();
+    if (!active()) return 0;
+    const size_t before = out.size();
+    uint64_t skipped = 0;
+    for (const auto& t : g.pushed) {
+        const int src = bake::cell_sources(t->cx, t->cy);
+        const bool check = (src & 2) != 0 || (!g.cfg.wins && (src & 1) != 0);
+        if (!check) {  // whole tile: listed only, its triangles go in off the script thread (insert)
+            snap.keep.push_back(t);
+            snap.tiles.push_back({t->cx, t->cy, &t->tris, t->hash});
+            snap.tris += t->tris.size();
+            continue;
+        }
+        for (const SvHostTri& tr : t->tris) {  // cut by a bake layer: as append(), now (rare: the prebake park)
+            const float x = (tr.a.x + tr.b.x + tr.c.x) / 3.0f, y = (tr.a.y + tr.b.y + tr.c.y) / 3.0f;
+            if (bake::covered_layer(x, y, true) || (!g.cfg.wins && bake::covered_layer(x, y, false))) {
+                ++skipped;
+                continue;
+            }
+            out.push_back(tr);
+        }
+    }
+    g.prebake_skipped = skipped;
+    if (kinds) kinds->resize(out.size(), 21);
+    return static_cast<uint32_t>(out.size() - before + snap.tris);
+}
+
+void insert(const Snap& snap, std::vector<SvHostTri>& v, std::vector<uint8_t>& kinds, size_t at) {
+    if (snap.tiles.empty()) return;
+    at = std::min(at, v.size());
+    kinds.resize(v.size(), 0);
+    std::vector<SvHostTri> tail(v.begin() + static_cast<std::ptrdiff_t>(at), v.end());
+    std::vector<uint8_t> tail_k(kinds.begin() + static_cast<std::ptrdiff_t>(at), kinds.end());
+    v.resize(at);
+    kinds.resize(at);
+    v.reserve(at + snap.tris + tail.size());
+    for (const SnapTile& t : snap.tiles) v.insert(v.end(), t.tris->begin(), t.tris->end());
+    kinds.resize(v.size(), 21);
+    v.insert(v.end(), tail.begin(), tail.end());
+    kinds.insert(kinds.end(), tail_k.begin(), tail_k.end());
+}
+
 void log_stats(const char* why) {
     if (!g.w) {
         WLOGI("stats (%s): off", why);
         return;
     }
-    WLOGI("stats (%s): %s, %zu tiles loaded, %zu pushed (%llu triangles), %u loads, %u absent, %u bad, %u unloads, "
-          "%llu live triangles replaced in all, reads avg %.1f ms max %.1f ms",
-          why, g.on.load() ? "on" : "off", g.tiles.size(), g.pushed.size(), static_cast<unsigned long long>(g.pushed_tris),
-          g.loads, g.absent, g.bad, g.unloads, static_cast<unsigned long long>(g.replaced),
+    WLOGI("stats (%s): %s, %zu tiles loaded (%llu MB of %llu), %zu pushed (%llu triangles), %u loads, %u absent, %u bad, "
+          "%u unloads, %u dropped for the memory cap, %llu live triangles replaced in all, reads avg %.1f ms max %.1f ms",
+          why, g.on.load() ? "on" : "off", g.tiles.size(), static_cast<unsigned long long>(g.cache_mem >> 20),
+          static_cast<unsigned long long>(g.cfg.cache_max >> 20), g.pushed.size(), static_cast<unsigned long long>(g.pushed_tris),
+          g.loads, g.absent, g.bad, g.unloads, g.evicted, static_cast<unsigned long long>(g.replaced),
           g.loads ? g.read_us / g.loads / 1000.0 : 0.0, g.read_us_max / 1000.0);
 }
 

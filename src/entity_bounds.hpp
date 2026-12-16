@@ -14,9 +14,7 @@
 // ECS entities, while the file path is the same data the game loads (see the brain note).
 //
 // This module (no natives except the object scan):
-// - init: reads the index, copies every <key64>.svwc to the runtime's template folder
-//   (<world_cache with extension "prop-models">\<low32 %08x>.svwc, dynamic.rs Templates) before the runtime meets a
-//   model, so the runtime loads exact shapes by itself. Low-32 collisions are skipped (logged).
+// - init: reads the index (the runtime does not read these templates: it has its own prop caches).
 // - model(key): the template (triangles, unique edges for the collision view, rails, bbox), read lazily from the
 //   cache folder (a few files per tick at most).
 // - note_missing: models met without a template go to cache\bounds\wanted.txt (once each); the generator reads it.
@@ -58,7 +56,6 @@ struct Model {
     float lo[3] = {}, hi[3] = {};
     uint32_t n_tris = 0;
     uint8_t material = 0;        // 2026-12-11 bridge-static: the file's first record's material (one per model)
-    bool copied = false;         // the runtime's <low32>.svwc is in place (exact shape in the runtime)
     bool rejected = false;       // 2026-12-10: sticks out of GET_MODEL_DIMENSIONS by > bnd_mismatch_m: the box is used
 };
 
@@ -83,6 +80,11 @@ struct Cfg {
     int still_ms = 1000;          // bnd_rails_still_ms
     float still_speed = 0.15f;    // bnd_rails_still_speed
     float rails_radius = 30.0f;   // bnd_rails_radius
+    // lip cache by world pose
+    int rails_vehicle_still_ms = 10000;  // bnd_rails_vehicle_still_ms: a vehicle still this long gets lips
+    int rails_cache_max = 2048;   // bnd_rails_cache_max: entities whose lips are kept (farthest dropped past it)
+    float rails_confirm_m = 12.0f;  // bnd_rails_confirm_m: within this, a cached spot no still entity confirms...
+    int rails_gone_ms = 3000;     // bnd_rails_gone_ms: ...for this long is dropped (the entity left / broke)
     float rail_width = 0.05f;     // bnd_rail_width
     bool view = true;             // bnd_view
     int view_max_lines = 30000;   // bnd_view_max_lines (2026-12-11: one drawbridge leaf alone has 11.7k edges)
@@ -92,6 +94,8 @@ struct Cfg {
 // Plugin entry (no natives): ini block bnd_*; index + template copy (file I/O only).
 void init(const vise_host_api_v1* host, const std::wstring& ini_path);
 const Cfg& cfg();
+// Plugin unload: the template loader thread ends after the load in hand and is joined.
+void shutdown();
 
 // Status of a model key. kReady: model() returns the template and the runtime has its file.
 enum Status : uint8_t { kNone = 0, kPending = 1, kReady = 2 };
@@ -121,7 +125,22 @@ struct Obj {
 };
 // count_out (2026-12-14): the native's entity count (-1: failed). At its cap (256) most items come back unusable
 // [game: vise.log 2026-12-14 :32886 / :37114, 16 of 256 became bodies], so a capped scan is not a reliable finder.
-bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out = nullptr, bool* cut = nullptr);
+bool scan_objects(const vise::Vec3& at, float radius, int max, std::vector<Obj>& out, int* count_out = nullptr);
+// scan_objects in parts. scan_begin creates the itemset and queries it (false: failed, nothing to abort); scan_step
+// reads up to `budget` more entries and returns 0 (more to read), 1 (done) or -1 (failed); done / failed end the job
+// (itemset destroyed); scan_abort ends an active job early. Begin and finish IN THE SAME TICK: an itemset kept across
+// ticks returned 0 entities from then on. With time_capped, a step that walks past bnd_scan_ms ends the job there
+// (done, `cut` set): the entries it did not reach are not read this scan.
+struct ScanJob {
+    uint64_t set = 0;
+    int count = 0, i = 0, produced = 0, max = 0;
+    bool active = false, ok = true, cut = false;
+    vise::Vec3 at{};
+    float radius = 0;
+};
+bool scan_begin(const vise::Vec3& at, float radius, int max, ScanJob& j);
+int scan_step(ScanJob& j, int budget, std::vector<Obj>& out, bool time_capped = false);
+void scan_abort(ScanJob& j);
 // 2026-12-14 bridge sites: the bounds cache folder (bridges.tsv, bridge_poses.tsv live there)
 const std::wstring& dir();
 

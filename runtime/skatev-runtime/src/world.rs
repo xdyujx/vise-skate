@@ -14,7 +14,7 @@
 use crate::{coords, curbs, rails};
 use bevy_math::Vec3;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Static collision the host sampled itself (GTA space, Z up, metres), used
 /// when no live physics level is set. A heightfield from ground probes, for
@@ -29,9 +29,14 @@ pub struct HostWorld {
     /// Per triangle: a world-cache tile triangle live StaticBounds may replace (material bit 31 from the host, set
     /// only with `live_static_bounds=on`); empty = none.
     pub tile: Vec<bool>,
-    /// Per triangle: a still mover's static copy (material bit 30, 2026-12-11 bridge-static): rebuilds at once, at any
+    /// Per triangle: a still mover's static copy (material bit 30, bridge-static): rebuilds at once, at any
     /// distance (`static_bounds::host_sig`); empty = none.
     pub mover: Vec<bool>,
+    /// Per triangle: a tile piece the host's rail clearance cut (material bit 29): it changes with the
+    /// rails, so `static_bounds::host_sig` gates it by distance like them; empty = none.
+    pub clipped: Vec<bool>,
+    /// The 64 m world-cache cells (`reuse::seed_cell`) the tile triangles come from, sorted (tiles mode).
+    pub cells: Vec<(i32, i32)>,
 }
 
 /// Half-size of the XY square of collision built around the skater.
@@ -58,8 +63,61 @@ pub struct Area {
     /// from scratch.
     pub changed: Option<usize>,
     /// The host set's generation it was built from (0: GTA's own level, no host set), reported once installed
-    /// (`sv_installed_host_generation`, 2026-12-11 bridge-static).
+    /// (`sv_installed_host_generation`, bridge-static).
     pub host_gen: u32,
+    /// live_static_bounds=tiles: where this area has floor, the tiles the plugin pushed around its host
+    /// set's centre (recentres are decided from it, `request_centre_floor`). None: the area square / live floor.
+    pub floor: Option<Floor>,
+    /// Rail layer: what this area was built from (GTA space, before the build's filters) when it came from
+    /// the host's set; `compose_overlay` cuts and extends it. None: GTA's own level, or a composed area.
+    pub input: Option<Arc<BaseInput>>,
+}
+
+/// The input of a base build (rail layer): the triangles with their tags; the first `live_n` are GTA's
+/// live StaticBounds (`live_static_bounds=on`), which the rail clearance never cut (only the host's own triangles).
+pub struct BaseInput {
+    pub tris: Vec<([[f32; 3]; 3], u32)>,
+    pub live_n: usize,
+}
+
+/// A triangle the build uses (finite, not degenerate).
+fn usable(p: &[Vec3; 3]) -> bool {
+    p.iter().all(|v| v.is_finite()) && (p[1] - p[0]).cross(p[2] - p[0]).length_squared() > 1e-10
+}
+
+/// Where an installed tiles-only area has floor: the world-cache cells its tiles came from (sorted).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Floor {
+    pub cells: Arc<Vec<(i32, i32)>>,
+}
+
+/// Floor needed around the skater and around the point they reach while the next area builds (m).
+const FLOOR_MARGIN: f32 = 16.0;
+
+/// The seed cell of a triangle: its box's min corner (`reuse::inside`).
+pub fn tri_cell(v: &[[f32; 3]; 3]) -> (i32, i32) {
+    crate::reuse::seed_cell(v[0][0].min(v[1][0]).min(v[2][0]), v[0][1].min(v[1][1]).min(v[2][1]))
+}
+
+/// Whether cell `c` meets the square `p +- margin`.
+fn meets(c: (i32, i32), p: [f32; 2], margin: f32) -> bool {
+    let (a, b) = (crate::reuse::seed_cell(p[0] - margin, p[1] - margin), crate::reuse::seed_cell(p[0] + margin, p[1] + margin));
+    (a.0..=b.0).contains(&c.0) && (a.1..=b.1).contains(&c.1)
+}
+
+/// Whether every 64 m cell meeting the square `p +- margin` is in `cells` or has no tile (`empty`).
+fn covered(cells: &[(i32, i32)], p: [f32; 2], margin: f32, empty: &dyn Fn((i32, i32)) -> bool) -> bool {
+    let (a, b) = (crate::reuse::seed_cell(p[0] - margin, p[1] - margin), crate::reuse::seed_cell(p[0] + margin, p[1] + margin));
+    (a.0..=b.0).all(|x| (a.1..=b.1).all(|y| cells.binary_search(&(x, y)).is_ok() || empty((x, y))))
+}
+
+/// A cell without a world-cache tile (none generated: water, out of the map), from `SKATEV_TILES_DIR` (the plugin's
+/// tiles folder), cached. Without the folder every cell counts as having a tile.
+pub fn tile_missing(c: (i32, i32)) -> bool {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    static SEEN: std::sync::OnceLock<Mutex<rustc_hash::FxHashMap<(i32, i32), bool>>> = std::sync::OnceLock::new();
+    let Some(dir) = DIR.get_or_init(|| std::env::var_os("SKATEV_TILES_DIR").map(std::path::PathBuf::from)) else { return false };
+    *SEEN.get_or_init(Default::default).lock().unwrap().entry(c).or_insert_with(|| !crate::tiles::path(dir, c.0, c.1).exists())
 }
 
 pub struct StaticWorld {
@@ -99,6 +157,11 @@ impl StaticWorld {
     }
 
     /// Where GTA's loaded collision is (None: it is not available).
+    /// Rail layer: the caches of the last base build (`compose_overlay` composes on a copy).
+    pub fn base_cache(&self) -> &crate::reuse::AreaCache {
+        &self.reuse
+    }
+
     pub fn set_live(&mut self, level: Option<crate::live::Level>) {
         self.live = level;
     }
@@ -145,7 +208,7 @@ impl StaticWorld {
             return match self.host.clone() {
                 Some(host) => match self.on.clone() {
                     Some(on) => self.around_on(&on, &host, center),
-                    None => self.around_host(&host, center),
+                    None => self.around_host(&host, center, 0),
                 },
                 None => Err("GTA's loaded collision (its physics level) has not been found yet, and the host sent no triangles".into()),
             };
@@ -175,7 +238,7 @@ impl StaticWorld {
                 recovered.get(&svwc::surfaces::key(&t.v)).map(|r| (t.v, r.families))
             })));
         }
-        crate::ground_at::publish(crate::ground_at::GroundIndex::build(tris.iter().map(|t| (t.v, t.material))));
+        crate::ground_at::stage(center, crate::ground_at::GroundIndex::build(tris.iter().map(|t| (t.v, t.material))));
         let (read, build) = (read.elapsed(), std::time::Instant::now());
         let mut area = build_area_reusing(
             center,
@@ -205,9 +268,16 @@ impl StaticWorld {
     fn around_on(&mut self, on: &crate::static_bounds::On, host: &Arc<HostWorld>, center: Vec3) -> Result<Area, String> {
         let t0 = std::time::Instant::now();
         let p = [center.x, center.y];
+        // live_static_bounds=tiles: the host set only, recorded as built so host pushes are gated
+        if on.tiles_only() {
+            let mut area = self.around_host(host, center, 0)?;
+            area.floor = Some(Floor { cells: Arc::new(host.cells.clone()) });
+            on.record_build(Some(crate::static_bounds::Built { pieces: Vec::new(), cells: Vec::new(), host: Arc::clone(host) }));
+            return Ok(area);
+        }
         let plain = |w: &mut Self, why: &str| {
             on.record_build(None);
-            let r = w.around_host(host, center);
+            let r = w.around_host(host, center, 0);
             on.log(&format!("live static bounds: tiles-only area around ({:.0}, {:.0}) ({why}): built {} ms", p[0], p[1], t0.elapsed().as_millis()));
             r
         };
@@ -226,8 +296,8 @@ impl StaticWorld {
         let walked = t0.elapsed();
         let (tris, m) = crate::static_bounds::merge(&walk.tris, &walk.fail_boxes, host, p, half);
         let merging = t0.elapsed() - walked;
-        let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new(), mover: Vec::new() };
-        let mut area = self.around_host(&merged, center)?;
+        let merged = HostWorld { center: host.center, generation: host.generation, tris, tile: Vec::new(), mover: Vec::new(), clipped: Vec::new(), cells: Vec::new() };
+        let mut area = self.around_host(&merged, center, m.live)?;
         let line = format!(
             "live static bounds: area around ({:.0}, {:.0}): {} pieces ({} failed, {} stale{}), {} live triangles + {} host (non-tile) + {} tile triangles kept ({} dropped, {} cells tiles-only, {} cells with tile fallback); walk {} ms, built {} ms{}",
             p[0],
@@ -262,7 +332,8 @@ impl StaticWorld {
     /// As `around`, from the host's triangles: those whose bounding box
     /// reaches into the RADIUS square around `center`. No sidecars (they are
     /// GTA V Los Santos data); surfaces come from the host's material index.
-    fn around_host(&mut self, host: &HostWorld, center: Vec3) -> Result<Area, String> {
+    /// `live_n`: the first `live_n` of `host.tris` are GTA's live StaticBounds (the rail layer does not cut them).
+    fn around_host(&mut self, host: &HostWorld, center: Vec3, live_n: usize) -> Result<Area, String> {
         let t = std::time::Instant::now();
         let p = [center.x, center.y];
         let inside = |tri: &svwc::Tri| {
@@ -275,6 +346,7 @@ impl StaticWorld {
             }
             (0..2).all(|k| hi[k] >= p[k] - RADIUS && lo[k] <= p[k] + RADIUS)
         };
+        let live_kept = host.tris[..live_n.min(host.tris.len())].iter().filter(|t| inside(t)).count();
         let tris: Vec<&svwc::Tri> = host.tris.iter().filter(|t| inside(t)).collect();
         if tris.is_empty() {
             return Err(format!(
@@ -299,9 +371,12 @@ impl StaticWorld {
             note.push_str(&format!("; NO FLOOR under ({:.1}, {:.1}, {:.1})", p[0], p[1], center.z));
         }
         let pick = t.elapsed();
-        crate::ground_at::publish(crate::ground_at::GroundIndex::build(tris.iter().map(|t| (t.v, t.material))));
+        crate::ground_at::stage(center, crate::ground_at::GroundIndex::build(tris.iter().map(|t| (t.v, t.material))));
         let ground = t.elapsed() - pick;
-        let mut area = build_area_reusing(center, tris.iter().map(|t| (t.v, crate::surfaces::tag(t.material, None))), &mut self.reuse);
+        // the input is kept for composing the host's rails over this area
+        let input: Vec<([[f32; 3]; 3], u32)> = tris.iter().map(|t| (t.v, crate::surfaces::tag(t.material, None))).collect();
+        let mut area = build_area_reusing(center, input.iter().copied(), &mut self.reuse);
+        area.input = Some(Arc::new(BaseInput { tris: input, live_n: live_kept }));
         if let Some(n) = area.changed {
             note.push_str(&format!("; {n} triangles changed since the last build, the rest reused"));
         }
@@ -336,6 +411,33 @@ pub fn build_area_tagged(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3]
 /// where the triangles changed since the build `cache` holds (`reuse`); the
 /// result is the same as a build from scratch.
 pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3], u32)>, cache: &mut crate::reuse::AreaCache) -> Area {
+    build_area_seeding(center, tris, cache, None)
+}
+
+/// A build that seeds. `present`: the 64 m seed cells (`reuse::seed_cell`) whose world-cache tiles this build's
+/// triangles come from; cells that were present in the last build and are not now go to `store`
+/// (`AreaCache::extract`), cells new to this build take their seed from it when it has one (`AreaCache::seed`).
+pub struct Seeding<'a> {
+    pub present: rustc_hash::FxHashSet<(i32, i32)>,
+    pub store: &'a mut dyn crate::reuse::SeedStore,
+}
+
+/// As `build_area_reusing`, seeding with `seeding` (None: exactly `build_area_reusing`). The result is the same as a
+/// build from scratch either way (bake_tests: seeded_builds_match_scratch).
+pub fn build_area_seeding(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3], u32)>, cache: &mut crate::reuse::AreaCache, seeding: Option<Seeding<'_>>) -> Area {
+    build_core(center, tris, cache, seeding, None)
+}
+
+/// The build. `solids`: Some for a rail-layer compose: the buried-faces answer of each usable input triangle (in
+/// order), inherited from the base (that filter reads 13 m around a change; the cuts and strips do not close or open
+/// solids except right at the rails), instead of redoing it.
+fn build_core(
+    center: Vec3,
+    tris: impl Iterator<Item = ([[f32; 3]; 3], u32)>,
+    cache: &mut crate::reuse::AreaCache,
+    mut seeding: Option<Seeding<'_>>,
+    solids: Option<&dyn Fn(usize) -> bool>,
+) -> Area {
     // stage split for the log (2026-12-11 rebuild cost): ms per stage since the previous lap
     let mut lap = std::time::Instant::now();
     let mut stages = String::from("stages ms:");
@@ -345,30 +447,104 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
     };
     let (gta, surfaces): (Vec<[Vec3; 3]>, Vec<u32>) = tris
         .map(|(t, tag)| (t.map(Vec3::from_array), tag))
-        .filter(|(p, _)| p.iter().all(|v| v.is_finite())
-            && (p[1] - p[0]).cross(p[2] - p[0]).length_squared() > 1e-10)
+        .filter(|(p, _)| usable(p))
         .unzip();
     mark("input");
-    let (dirty, keys) = cache.diff(&gta);
+    let (mut marks, mut seed_note) = (Vec::new(), String::new());
+    if let Some(sd) = seeding.as_mut()
+        && !cache.boxes.is_empty()
+        && !cache.last.is_empty()
+    {
+        let context = cache.builds;
+        let leaving: Vec<(i32, i32)> = cache.cells.iter().filter(|c| !sd.present.contains(c)).copied().collect();
+        for &c in &leaving {
+            sd.store.keep(cache.extract(c, context));
+        }
+        let entering: Vec<(i32, i32)> = sd.present.iter().filter(|c| !cache.cells.contains(c)).copied().collect();
+        let seeds: Vec<crate::reuse::CellSeed> = entering.iter().filter_map(|&c| sd.store.take(c)).collect();
+        seed_note = format!(" (cells: {} left, {} entered, {} seeded)", leaving.len(), entering.len(), seeds.len());
+        if !seeds.is_empty() {
+            marks = cache.seed(seeds);
+        }
+    }
+    mark("seed");
+    let (mut dirty, keys) = cache.diff(&gta);
+    for (lo, hi) in &marks {
+        dirty.mark_region(*lo, *hi);
+    }
+    if seeding.is_some() {
+        seed_note.push_str(&format!(" [dirty: {} changed triangles, {} marks]", dirty.changed, marks.len()));
+    }
     mark("diff");
     // Every stage redoes only what lies near a change (`reuse::Dirty::reach`), found with this grid.
     let grid = crate::grid::XyGrid::triangles(curbs::CELL, &gta);
     mark("grid");
-    let (found, census) = rails::find_metres_reusing(&gta, &dirty, &grid, &mut cache.rails);
-    mark("rails");
-    let boxes = &cache.boxes;
-    let index = |k| boxes[&k].2;
-    let curbs::Bevels { triangles: bevel_tris, sources, buried, census: bevels } = curbs::bevels_reusing(&gta, &dirty, &grid, index, &mut cache.curbs);
-    mark("curbs");
-    // The ply filters, each with the reach its `kept` pads name (0.1, 2.5, SOLID_SPAN + 1 m).
-    type Filter<'a> = &'a dyn Fn(&[[Vec3; 3]], &dyn Fn(usize, f32) -> bool) -> Vec<usize>;
-    let near = |pad, prev: &mut _, filter: Filter| crate::reuse::filter_near(&gta, &keys, &dirty, &grid, pad, prev, filter);
-    let interior = near(0.1, &mut cache.interior, &|sub, fresh| {
-        crate::plies::interior_reusing(sub, &crate::grid::XyGrid::triangles(curbs::CELL, sub), |i, pad| (!fresh(i, pad)).then_some(false))
-    });
-    let caps = near(2.5, &mut cache.caps, &|sub, fresh| crate::plies::abutting_caps_reusing(sub, |i, pad| (!fresh(i, pad)).then_some(false)));
-    let solids = near(13.0, &mut cache.buried, &|sub, fresh| crate::plies::buried_faces_reusing(sub, |i, pad| (!fresh(i, pad)).then_some(false)));
-    mark("plies");
+    // The rail finder, the curb bevels and the three ply filters read only the input, `dirty` and `grid`, each with its
+    // own cache, so they run side by side on helper threads at this thread's priority. Same answers as in sequence.
+    let crate::reuse::AreaCache { boxes, rails: rail_cache, curbs: curb_cache, interior: interior_prev, caps: caps_prev, buried: buried_prev, .. } = &mut *cache;
+    let boxes = &*boxes;
+    let inherited: Option<Vec<usize>> = solids.map(|f| (0..gta.len()).filter(|&i| f(i)).collect());
+    let priority = priority::current();
+    let timed = |f: &mut dyn FnMut()| {
+        priority::set(priority);
+        let t = std::time::Instant::now();
+        f();
+        t.elapsed().as_millis()
+    };
+    let (gta_r, dirty_r, grid_r, keys_r) = (&gta, &dirty, &grid, &keys);
+    let near = move |pad: f32, prev: &mut rustc_hash::FxHashSet<u64>, filter: &dyn Fn(&[[Vec3; 3]], &(dyn Fn(usize, f32) -> bool + Sync)) -> Vec<usize>| {
+        crate::reuse::filter_near(gta_r, keys_r, dirty_r, grid_r, pad, prev, filter)
+    };
+    let (mut rail_out, mut bevel_out, mut interior, mut caps, mut solids) = (None, None, Vec::new(), Vec::new(), inherited.clone().unwrap_or_default());
+    let mut split = [0u128; 5];
+    {
+        let [t_rails, t_curbs, t_interior, t_caps, t_buried] = &mut split;
+        let (rail_out, bevel_out, interior, caps, solids) = (&mut rail_out, &mut bevel_out, &mut interior, &mut caps, &mut solids);
+        let mut tasks: Vec<Box<dyn FnOnce() + Send + '_>> = vec![
+            Box::new(move || *t_rails = timed(&mut || *rail_out = Some(rails::find_metres_reusing(gta_r, dirty_r, grid_r, rail_cache)))),
+            Box::new(move || {
+                *t_curbs = timed(&mut || *bevel_out = Some(curbs::bevels_reusing(gta_r, dirty_r, grid_r, |k| boxes.get(&k).map(|b| b.2), curb_cache)))
+            }),
+            Box::new(move || {
+                *t_interior = timed(&mut || {
+                    *interior = near(0.1, interior_prev, &|sub, fresh| {
+                        crate::plies::interior_reusing(sub, &crate::grid::XyGrid::triangles(curbs::CELL, sub), |i, pad| (!fresh(i, pad)).then_some(false))
+                    })
+                })
+            }),
+            Box::new(move || {
+                *t_caps = timed(&mut || {
+                    *caps = near(2.5, caps_prev, &|sub, fresh| crate::plies::abutting_caps_reusing(sub, |i, pad| (!fresh(i, pad)).then_some(false)))
+                })
+            }),
+        ];
+        if inherited.is_none() {
+            tasks.push(Box::new(move || {
+                *t_buried = timed(&mut || {
+                    *solids = near(13.0, buried_prev, &|sub, fresh| crate::plies::buried_faces_reusing(sub, |i, pad| (!fresh(i, pad)).then_some(false)))
+                })
+            }));
+        }
+        if sequential() {
+            tasks.into_iter().for_each(|t| t());
+        } else {
+            std::thread::scope(|scope| {
+                let last = tasks.pop();
+                for t in tasks {
+                    scope.spawn(t);
+                }
+                if let Some(t) = last {
+                    t();
+                }
+            });
+        }
+    }
+    let ((found, census), curbs::Bevels { triangles: bevel_tris, sources, buried, census: bevels }) =
+        (rail_out.expect("rail finder ran"), bevel_out.expect("curb bevels ran"));
+    mark(&format!(
+        "[side by side: rails {} curbs {} plies.interior {} plies.caps {} plies.buried {}] rails+curbs+plies",
+        split[0], split[1], split[2], split[3], split[4]
+    ));
     // Rails were found on the full GTA set; buried risers then leave the
     // collision (their bevels cover them).
     let mut keep = vec![true; gta.len()];
@@ -385,6 +561,18 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
         .collect();
     spatial_order(&mut collision);
     mark("order");
+    stages.push_str(&seed_note);
+    match seeding {
+        Some(sd) => {
+            cache.cells = sd.present;
+            cache.last = gta;
+            cache.builds += 1;
+        }
+        None => {
+            cache.cells.clear();
+            cache.last = Vec::new();
+        }
+    }
     Area {
         tags: collision.iter().map(|(_, s)| *s).collect(),
         center,
@@ -403,7 +591,75 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
         bounds: Vec::new(),
         changed: dirty.compared().then_some(dirty.changed),
         host_gen: 0,
+        floor: None,
+        input: None,
     }
+}
+
+/// Rail layer (option B1): the base area (`input`, built with `base_cache`) with the host's rails over it:
+/// the host's triangles (not the live ones) cut out of the rails' clearance volumes, the strips appended, and every
+/// stage redone near what changed since the last compose, on `composed` (the caches of the last compose; the base's
+/// own caches never see the rails, so a rail change never dirties the base). An empty `composed` starts from a copy
+/// of the base's. The buried-faces filter is inherited from the base (`build_core`). Same rails as a build from
+/// scratch of the cut set (bake_tests: rail_layer_matches_scratch).
+pub fn compose_overlay(
+    center: Vec3,
+    input: &BaseInput,
+    base_cache: &crate::reuse::AreaCache,
+    rails: &crate::overlay::RailSet,
+    composed: &mut crate::reuse::AreaCache,
+) -> Area {
+    use crate::overlay::{Cut, Scratch, VolIndex, cut};
+    let t0 = std::time::Instant::now();
+    let index = VolIndex::new(&rails.vols);
+    let mut sc = Scratch::default();
+    let mut tris: Vec<([[f32; 3]; 3], u32)> = Vec::with_capacity(input.tris.len() + rails.strips.len());
+    let mut solid: Vec<bool> = Vec::with_capacity(tris.capacity());
+    let (mut cut_n, mut pieces) = (0usize, 0usize);
+    for (i, &(t, tag)) in input.tris.iter().enumerate() {
+        let p = t.map(Vec3::from_array);
+        if !usable(&p) {
+            continue;
+        }
+        let was = base_cache.buried.contains(&crate::reuse::tri_key(&p));
+        let ps = match (i < input.live_n).then_some(Cut::Whole).unwrap_or_else(|| cut(&p, &index, &mut sc)) {
+            Cut::Whole => {
+                tris.push((t, tag));
+                solid.push(was);
+                continue;
+            }
+            Cut::Pieces(ps) => ps,
+        };
+        cut_n += 1;
+        for q in ps.into_iter().filter(usable) {
+            tris.push((q.map(|v| v.to_array()), tag));
+            solid.push(was);
+            pieces += 1;
+        }
+    }
+    for (t, m) in &rails.strips {
+        if usable(&t.map(Vec3::from_array)) {
+            tris.push((*t, crate::surfaces::tag(*m, None)));
+            solid.push(false);
+        }
+    }
+    let clip = t0.elapsed();
+    if composed.boxes.is_empty() {
+        *composed = base_cache.clone();
+    }
+    let copy = t0.elapsed() - clip;
+    let mut area = build_core(center, tris.into_iter(), composed, None, Some(&|i| solid[i]));
+    area.note = format!(
+        "rail layer g{}: {} rails ({} volumes) cut {cut_n} triangles into {pieces} pieces, {} strip triangles; cut {} ms, cache copy {} ms, then {}",
+        rails.generation,
+        rails.rails.len(),
+        rails.vols.len(),
+        rails.strips.len(),
+        clip.as_millis(),
+        copy.as_millis(),
+        area.note
+    );
+    area
 }
 
 /// Sorts triangles along a Z-order (Morton) curve of their centroids.
@@ -578,8 +834,38 @@ pub fn request_centre(built: Vec3, skater: Vec3, velocity: Vec3, build_secs: f32
 /// Where to centre the next area: ahead of the skater by the distance they
 /// will travel while it builds, at most `MAX_LEAD`.
 pub fn lead_centre(skater: Vec3, velocity: Vec3, build_secs: f32) -> Vec3 {
+    lead_centre_max(skater, velocity, build_secs, MAX_LEAD)
+}
+
+fn lead_centre_max(skater: Vec3, velocity: Vec3, build_secs: f32, max: f32) -> Vec3 {
     let ahead = Vec3::new(velocity.x, velocity.y, 0.) * (build_secs * BUILD_LEAD);
-    skater + ahead.clamp_length_max(MAX_LEAD)
+    skater + ahead.clamp_length_max(max)
+}
+
+/// `request_centre` for a tiles-only area. Due when the area square rule is (`needs_recentre_moving` from the
+/// installed centre: the square the area keeps triangles in), or when the floor
+/// lacks a tile cell within FLOOR_MARGIN of the skater or of the point they reach while the next area builds, and
+/// the latest host set (`latest`: its tile cells) has one of those cells: building on the same push adds no floor.
+pub fn request_centre_floor(built: Vec3, floor: &Floor, latest: Option<&[(i32, i32)]>, skater: Vec3, velocity: Vec3, build_secs: f32, asked: bool) -> Option<Vec3> {
+    request_centre_floor_with(built, floor, latest, skater, velocity, build_secs, asked, &tile_missing)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_centre_floor_with(built: Vec3, floor: &Floor, latest: Option<&[(i32, i32)]>, skater: Vec3, velocity: Vec3, build_secs: f32, asked: bool, empty: &dyn Fn((i32, i32)) -> bool) -> Option<Vec3> {
+    let ahead = (velocity.truncate() * (build_secs * BUILD_LEAD)).clamp_length_max(MAX_LEAD);
+    let pts = [skater.truncate(), skater.truncate() + ahead].map(|p| [p.x, p.y]);
+    let floor_due = pts.iter().any(|&p| !covered(&floor.cells, p, FLOOR_MARGIN, empty))
+        && latest.is_some_and(|l| {
+            l.iter().any(|c| floor.cells.binary_search(c).is_err() && pts.iter().any(|&p| meets(*c, p, FLOOR_MARGIN)))
+        });
+    let area_due = needs_recentre_moving(built, skater, velocity, build_secs);
+    if floor_due || area_due {
+        let c = lead_centre(skater, velocity, build_secs);
+        if floor_due || (c - built).truncate().length() >= MIN_STEP {
+            return Some(c);
+        }
+    }
+    asked.then(|| Vec3::new(built.x, built.y, skater.z))
 }
 
 /// The build-time estimate after a moved build took `took` s: a longer build counts at once, a shorter one eases it
@@ -601,6 +887,35 @@ pub fn worth_installing(built: Vec3, installed: Vec3, skater: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_only_recentres_follow_the_floor() {
+        // live_static_bounds=tiles: the floor is the tile cells present; a recentre for floor needs a
+        // missing cell near the skater (or ahead of them) that the latest push has
+        let floor = Floor { cells: Arc::new(vec![(0, 0)]) };
+        let none = |_: (i32, i32)| false;
+        let (built, skater, v) = (Vec3::new(32.0, 32.0, 0.0), Vec3::new(40.0, 32.0, 0.0), Vec3::new(10.0, 0.0, 0.0));
+        // 13 m ahead -> 53 +- 16 reaches cell (1, 0), missing: due only when the latest push has it
+        assert_eq!(request_centre_floor_with(built, &floor, Some(&[(0, 0)]), skater, v, 1.0, false, &none), None);
+        assert_eq!(request_centre_floor_with(built, &floor, None, skater, v, 1.0, false, &none), None);
+        let c = request_centre_floor_with(built, &floor, Some(&[(0, 0), (1, 0)]), skater, v, 1.0, false, &none).unwrap();
+        assert!((c.x - 53.0).abs() < 1e-3 && c.y == 32.0, "{c:?}");
+        // a cell with no tile (water) counts as covered
+        assert_eq!(request_centre_floor_with(built, &floor, Some(&[(0, 0), (1, 0)]), skater, v, 1.0, false, &|c| c == (1, 0)), None);
+        // a pushed cell far from the skater does not ask
+        let still = Vec3::new(32.0, 32.0, 0.0);
+        assert_eq!(request_centre_floor_with(built, &floor, Some(&[(0, 0), (5, 5)]), still, Vec3::ZERO, 1.0, false, &none), None);
+        // asked: in place
+        assert_eq!(request_centre_floor_with(built, &floor, None, still, Vec3::ZERO, 1.0, true, &none), Some(built));
+        // past the area rule (COVER from the installed centre) a recentre is due whatever the floor says, so in-place
+        // builds do not keep re-anchoring the floor while the area square stays
+        let full = Floor { cells: Arc::new((-3..=3).flat_map(|x| (-3..=3).map(move |y| (x, y))).collect()) };
+        let slow = Vec3::new(3.0, 0.0, 0.0);
+        assert_eq!(request_centre_floor_with(Vec3::ZERO, &full, None, Vec3::new(60.0, 0.0, 0.0), slow, 1.0, false, &none), None);
+        assert!(request_centre_floor_with(Vec3::ZERO, &full, None, Vec3::new(85.0, 0.0, 0.0), slow, 1.0, false, &none).is_some());
+        // no floor known yet (tiles mode before the first builder install): one build on a push near the skater
+        assert!(request_centre_floor_with(built, &Floor::default(), Some(&[(0, 0)]), still, Vec3::ZERO, 1.0, false, &none).is_some());
+    }
 
     #[test]
     fn fast_skaters_get_their_next_area_ahead_and_in_time() {
@@ -776,7 +1091,7 @@ mod tests {
         assert_eq!(a.rails, full.rails, "{what}: rails");
         let census = |b: &curbs::BevelCensus| [b.edges, b.bevels, b.buried, b.slopes, b.curbs];
         assert_eq!(census(&a.bevels), census(&full.bevels), "{what}: bevel census");
-        assert_eq!((a.census.lips, a.census.runs, a.census.rails), (full.census.lips, full.census.runs, full.census.rails), "{what}: rail census");
+        assert_eq!((a.census.lips, a.census.runs, a.census.rails, a.census.narrow_tops), (full.census.lips, full.census.runs, full.census.rails, full.census.narrow_tops), "{what}: rail census");
     }
 
     /// Boxes (ledges and kerbs: rails, bevels) on stacked thin plies (interior faces), with abutting bars (caps), on a
@@ -807,6 +1122,7 @@ mod tests {
                 cuboid([x + 4.9, y - 0.1, 0.3], [x + 7.1, y + 2.1, 0.32], 9);
                 cuboid([x, y + 4.0, 0.6], [x + 1.0, y + 4.1, 0.7], 10); // two bars abutting
                 cuboid([x + 1.0, y + 4.0, 0.6], [x + 2.0, y + 4.1, 0.7], 10);
+                cuboid([x, y + 6.0, 0.0], [x + 3.0, y + 6.076, 1.0], 12); // a narrow stair wall (one centre rail)
             }
         }
         if extra {
@@ -827,6 +1143,7 @@ mod tests {
             let a = build_area_reusing(c, tris.iter().copied(), &mut cache);
             let full = build_area_tagged(c, tris.iter().copied());
             assert!(!full.rails.is_empty() && full.bevels.curbs > 0, "the scene exercises rails and curbs: {:?} {:?}", full.census, full.bevels);
+            assert!(full.census.narrow_tops >= 100, "the scene's narrow walls are centred: {:?}", full.census);
             assert_same(&a, &full, what);
             if what == "same" {
                 assert_eq!(a.changed, Some(0), "duplicates are not changes");
@@ -930,7 +1247,7 @@ mod tests {
                 tris.push(svwc::Tri { v: [[x0, y0, z], [x1, y1, z], [x0, y1, z]], material: 0 });
             }
         }
-        HostWorld { center: Vec3::ZERO, generation, tris, tile: Vec::new(), mover: Vec::new() }
+        HostWorld { center: Vec3::ZERO, generation, tris, tile: Vec::new(), mover: Vec::new(), clipped: Vec::new(), cells: Vec::new() }
     }
 
     #[test]
@@ -941,6 +1258,7 @@ mod tests {
         w.set_host(Some(Arc::new(host_grid(7))));
         assert!(w.has_source());
         let area = w.around(Vec3::new(0.5, 0.5, 0.0)).expect("host area");
+        crate::ground_at::promote(Vec3::new(0.5, 0.5, 0.0));
         assert!(!area.triangles.is_empty());
         assert!(audit(&area).ok(), "{}", audit(&area));
         assert!(area.note.contains("generation 7"), "{}", area.note);
@@ -977,6 +1295,7 @@ mod tests {
         let mut w = StaticWorld::open(Path::new("Z:/definitely/missing/host-world-walls.svwc"));
         w.set_host(Some(Arc::new(host)));
         let area = w.around(Vec3::new(0.5, 0.5, 0.0)).expect("host area with walls");
+        crate::ground_at::promote(Vec3::new(0.5, 0.5, 0.0));
         assert!(audit(&area).ok(), "{}", audit(&area));
         let floors = 2 * 16 * 16;
         assert_eq!(area.triangles.len() >= floors + 20, true, "walls kept: {} triangles", area.triangles.len());
@@ -993,4 +1312,71 @@ mod tests {
             Vec3::new(RECENTRE + 1.0, 0.0, 0.0)
         ));
     }
+}
+
+/// `f` over contiguous runs of `0..n` on helper threads at the caller's priority, the runs'
+/// outputs concatenated in order: for per-item work whose items do not depend on each other (same output as one
+/// loop). Small jobs run on the caller.
+pub(crate) fn parallel_runs<T: Send>(n: usize, f: impl Fn(std::ops::Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(4, |c| c.get()).clamp(1, 8);
+    if n < 1024 || threads == 1 || sequential() {
+        return f(0..n);
+    }
+    let run = n.div_ceil(threads);
+    let p = priority::current();
+    std::thread::scope(|scope| {
+        let f = &f;
+        let handles: Vec<_> = (0..n)
+            .step_by(run)
+            .map(|lo| {
+                scope.spawn(move || {
+                    priority::set(p);
+                    f(lo..(lo + run).min(n))
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().expect("area build helper thread")).collect()
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: this thread's area builds run every stage in sequence on it (the reference the threaded build matches).
+    pub(crate) static SEQUENTIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(test)]
+fn sequential() -> bool {
+    SEQUENTIAL.get()
+}
+#[cfg(not(test))]
+fn sequential() -> bool {
+    false
+}
+
+/// The calling thread's scheduling priority, for helper threads that work on its behalf (the area build
+/// runs below normal so GTA and the step keep their cores). No-ops off Windows.
+pub(crate) mod priority {
+    #[cfg(windows)]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn GetThreadPriority(thread: isize) -> i32;
+        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+    #[cfg(windows)]
+    pub fn current() -> i32 {
+        unsafe { GetThreadPriority(GetCurrentThread()) }
+    }
+    #[cfg(windows)]
+    pub fn set(priority: i32) {
+        // THREAD_PRIORITY_ERROR_RETURN: leave the default
+        if priority != 0x7fff_ffff {
+            unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+        }
+    }
+    #[cfg(not(windows))]
+    pub fn current() -> i32 {
+        0
+    }
+    #[cfg(not(windows))]
+    pub fn set(_: i32) {}
 }

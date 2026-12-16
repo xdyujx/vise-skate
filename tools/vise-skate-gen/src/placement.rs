@@ -53,7 +53,7 @@ pub fn find(game: &Game, archives: &[Archive], pattern: &str) -> Vec<String> {
 }
 
 /// name_index() of the Python: name64 -> archive entry path (.zft preferred over .zdr), props + every fragment.
-fn build_names(game: &Game, archives: &[Archive]) -> BTreeMap<u64, String> {
+pub fn build_names(game: &Game, archives: &[Archive]) -> BTreeMap<u64, String> {
     let props = |v: Vec<String>| v.into_iter().filter(|x| x.contains("levels/americas/props/")).collect::<Vec<_>>();
     let zft = find(game, archives, "*.zft");
     let mut lines = props(zft.clone());

@@ -31,31 +31,31 @@ pub fn solid_to_sight(type_flags: u32, include: u32) -> bool {
     !skater_collides(type_flags, include) && type_flags & FOLIAGE == 0 && include & (TEST_WEAPON | TEST_CAMERA) == TEST_WEAPON | TEST_CAMERA
 }
 
-fn add(a: V3, b: V3) -> V3 {
+pub(crate) fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
-fn sub(a: V3, b: V3) -> V3 {
+pub(crate) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn mul(a: V3, s: f32) -> V3 {
+pub(crate) fn mul(a: V3, s: f32) -> V3 {
     [a[0] * s, a[1] * s, a[2] * s]
 }
-fn neg(a: V3) -> V3 {
+pub(crate) fn neg(a: V3) -> V3 {
     [-a[0], -a[1], -a[2]]
 }
-fn dot(a: V3, b: V3) -> f32 {
+pub(crate) fn dot(a: V3, b: V3) -> f32 {
     (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2])
 }
-fn cross(a: V3, b: V3) -> V3 {
+pub(crate) fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - b[1] * a[2], a[2] * b[0] - b[2] * a[0], a[0] * b[1] - b[0] * a[1]]
 }
-fn length(a: V3) -> f32 {
+pub(crate) fn length(a: V3) -> f32 {
     dot(a, a).sqrt()
 }
-fn normalize(a: V3) -> V3 {
+pub(crate) fn normalize(a: V3) -> V3 {
     mul(a, 1.0 / length(a))
 }
-fn finite(a: V3) -> bool {
+pub(crate) fn finite(a: V3) -> bool {
     a.iter().all(|v| v.is_finite())
 }
 
@@ -133,38 +133,63 @@ fn solid_vegetation(shape: &[[V3; 3]], place: &Place, material: u8) -> bool {
         }
 }
 
-/// An authored primitive bound (sphere, capsule, box, disc, cylinder) from
-/// its first 0x60 header bytes: type `+0x10`, radius `+0x14`, AABB `+0x20` /
-/// `+0x30`, margin `+0x2C`, material `+0x4C`, centre `+0x50`.
-pub fn primitive(h: &[u8], place: &Place, clip: Clip, out: &mut Vec<Tri>, counts: &mut Counts) {
+/// An authored primitive bound's header (its first 0x60 bytes): type
+/// `+0x10`, radius `+0x14`, AABB `+0x20` / `+0x30`, margin `+0x2C`, material
+/// `+0x4C`, centre `+0x50`. None when a value is not finite.
+struct Header {
+    kind: u8,
+    lo: V3,
+    hi: V3,
+    c: V3,
+    radius: f32,
+    margin: f32,
+    material: u8,
+}
+
+fn header(h: &[u8]) -> Option<Header> {
     let (lo, hi, c) = (v3_at(h, 0x30), v3_at(h, 0x20), v3_at(h, 0x50));
     let (radius, margin, material) = (f32_at(h, 0x14), f32_at(h, 0x2C), h[0x4C]);
-    if !(finite(lo) && finite(hi) && finite(c) && radius.is_finite() && margin.is_finite()) {
-        return;
-    }
-    counts.primitives += 1;
+    (finite(lo) && finite(hi) && finite(c) && radius.is_finite() && margin.is_finite())
+        .then_some(Header { kind: h[0x10], lo, hi, c, radius, margin, material })
+}
+
+/// A primitive header's shape as model-space triangles (empty for an
+/// unknown or degenerate type).
+fn tessellate(p: &Header, out: &mut Vec<[V3; 3]>) {
+    let Header { lo, hi, c, radius, margin, .. } = *p;
     let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    let mut scratch: Vec<[V3; 3]> = Vec::new();
-    match h[0x10] {
-        0 if radius > 0.0 => shapes::sphere(c, radius, &mut scratch),
+    match p.kind {
+        0 if radius > 0.0 => shapes::sphere(c, radius, out),
         1 if margin > 0.0 && radius >= margin => {
             let half = mul(y, radius - margin);
-            shapes::capsule(sub(c, half), add(c, half), margin, &mut scratch);
+            shapes::capsule(sub(c, half), add(c, half), margin, out);
         }
         3 if hi[0] > lo[0] && hi[1] > lo[1] && hi[2] > lo[2] => shapes::box_from_corners(
             [lo, [hi[0], hi[1], lo[2]], [hi[0], lo[1], hi[2]], [lo[0], hi[1], hi[2]]],
-            &mut scratch,
+            out,
         ),
         12 if radius > 0.0 && margin > 0.0 => {
             let half = mul(x, margin);
-            shapes::cylinder(sub(c, half), add(c, half), radius, &mut scratch);
+            shapes::cylinder(sub(c, half), add(c, half), radius, out);
         }
         13 if hi[0] > lo[0] && hi[1] > lo[1] => {
             let half = mul(y, (hi[1] - lo[1]) * 0.5);
-            shapes::cylinder(sub(c, half), add(c, half), (hi[0] - lo[0]) * 0.5, &mut scratch);
+            shapes::cylinder(sub(c, half), add(c, half), (hi[0] - lo[0]) * 0.5, out);
         }
         _ => {}
     }
+}
+
+/// An authored primitive bound (sphere, capsule, box, disc, cylinder) from
+/// its first 0x60 header bytes (`Header`), as triangles: the static map.
+pub fn primitive(h: &[u8], place: &Place, clip: Clip, out: &mut Vec<Tri>, counts: &mut Counts) {
+    let Some(p) = header(h) else {
+        return;
+    };
+    let material = p.material;
+    counts.primitives += 1;
+    let mut scratch: Vec<[V3; 3]> = Vec::new();
+    tessellate(&p, &mut scratch);
     let full = Place { identity: false, ..*place };
     if crate::clean::soft_vegetation(material) && !solid_vegetation(&scratch, &full, material) {
         counts.vegetation += 1;
@@ -290,7 +315,7 @@ pub mod shapes {
     }
 
     /// Orthonormal pair perpendicular to `axis` (unit).
-    fn perpendiculars(axis: V3) -> (V3, V3) {
+    pub(crate) fn perpendiculars(axis: V3) -> (V3, V3) {
         let helper = if axis[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
         let u = normalize(cross(axis, helper));
         (u, cross(axis, u))

@@ -139,6 +139,43 @@ pub(crate) struct GrindInputState {
     /// GroundAnimation) or began off the board's other states; false while
     /// rolling and through an air the board rolled into.
     pub skatev_popped: bool,
+    /// SkateV diagnostic (inconsistent grinds on a narrow stair wall): the last frames' geometry
+    /// verdicts, oldest first. Read only by the host's log; never feeds the simulation.
+    pub skatev_trace: std::collections::VecDeque<GrindTraceFrame>,
+    /// this frame's pre_update facts for the trace: grind edges near the board, forbidden, proximity kind
+    skatev_pre: (u16, bool, u8, [f32; 5]),
+}
+
+/// One post_update frame of the grind geometry decision (diagnostic).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GrindTraceFrame {
+    pub state: u32,
+    /// the investigation found a grind contact (valid before tweak_geometry)
+    pub found: bool,
+    /// still valid after tweak_geometry
+    pub valid: bool,
+    /// GeometryType: 0 thin rail, 1 fat rail, 2 ledge, 3 impossible; 255 no surface this frame
+    pub kind: u8,
+    pub blocked: bool,
+    /// tweak_geometry's rejections that would apply (recomputed from its inputs)
+    pub exit_side: bool,
+    pub transverse: bool,
+    pub family: u32,
+    /// force-exit flag (bit 31 of the grind flags) after update_force_exit
+    pub force_exit: bool,
+    pub exit_angle: f32,
+    pub high_side: [f32; 3],
+    pub point: [f32; 3],
+    /// grind edges the bounded query returned around the board
+    pub edges: u16,
+    /// the investigator was told grinds are forbidden this frame (disabled, or the grind-history rule)
+    pub forbidden: bool,
+    /// no family accepted: 0 no contact at all, 1 a truck (or tip / inverted) touches an edge, 2 the deck does
+    pub proximity: u8,
+    /// Diagnostic (grinds lost on a narrow top: falling past the rail or sliding off it?): the board
+    /// origin against the nearest edge, Skate space: height above it (world up), sideways offset across it (world
+    /// horizontal), the board's vertical velocity, its up vector's vertical part, its sideways velocity across the edge.
+    pub geo: [f32; 5],
 }
 
 impl GrindInputState {
@@ -169,6 +206,8 @@ impl GrindInputState {
             settings: settings::Settings::load(data)?,
             skatev_lip_rule: true,
             skatev_popped: true,
+            skatev_trace: Default::default(),
+            skatev_pre: (0, false, 0, [0.0; 5]),
         })
     }
 

@@ -291,7 +291,7 @@ void resolve(Aim& h) {
     }
     // 2026-12-09 dynobj2: one set of terms everywhere (cursor label, Review card, log, brain note section 8):
     //   solid (exact shape) | solid (box) | solid when skating (...) | shape available, not used | no collision |
-    //   knocked over (no collision) | fallen (no collision) | car / NPC | map
+    //   car / NPC | map
     const bool listed = h.model && ebounds::listed(h.model);
     switch (h.type) {
         case 1: std::snprintf(h.status, sizeof(h.status), "car / NPC: solid (body parts)"); break;
@@ -302,10 +302,7 @@ void resolve(Aim& h) {
             const bool body = ebounds::body_model(h.model);
             if (dynamic::object_state(h.model, p, oi)) {
                 std::snprintf(h.status, sizeof(h.status), "%s",
-                              oi.fallen  ? "fallen (no collision)"
-                              : oi.ghost ? "knocked over (no collision)"
-                              : oi.present ? (oi.exact ? kTermExact : kTermBox)
-                                           : "solid (not sent this tick)");
+                              oi.present ? (oi.exact ? kTermExact : kTermBox) : "solid (not sent this tick)");
                 std::snprintf(h.solid, sizeof(h.solid), "prop #%u%s%s", oi.id, ebounds::marked(h.model) ? ", marked" : "",
                               oi.drops ? ", dropped out before" : "");
             } else if (body) {

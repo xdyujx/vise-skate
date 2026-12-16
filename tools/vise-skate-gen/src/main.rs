@@ -25,13 +25,23 @@
 //!                                             (gen_skate_park_rails.py; needs vicerpf.exe + skate_rail_census.exe)
 //!   (these three: VISE_SKATE_VICERPF = vicerpf.exe, default on PATH; VISE_SKATE_CENSUS = the census tool, default
 //!   generated/work/skate_rail_census/target/release; no reference headers in generated/include: the Python writes them)
+//!   vise-skate-gen prop-bake [--placements FILE] [--out FILE]
+//!                                             prop / vehicle collision models generated/data/props.svpm (the runtime's
+//!                                             plugins\skate\cache\props.svpm; no Python reference): every props-folder
+//!                                             drawable / fragment the names list names and every vehicle model with a
+//!                                             bound, plus every placed model of the placement index when --placements
+//!                                             names one (needs only --game, --names and --out: the runtime runs it)
+//!   vise-skate-gen --version-number           the format_version and generator_version prop-bake writes ("2 6")
 //!
 //! Common options / environment (as setup.ps1 sets them for the Python generators):
 //!   --game DIR      VISE_SKATE_GAME: the game dump (game_scarlett_master.exe + .rpf archives)
 //!   --names FILE    vicerpf's names list (default: VICERPF_NAMES, else %LOCALAPPDATA%\vicerpf\names.txt)
 //!   --generated DIR VISE_SKATE_GENERATED (default: <repo>/generated): default --out / --work below it
 //!   --jobs N        worker threads (default: logical cores - 1)
+//!   --background    every thread in Windows background mode (low CPU and IO priority; the runtime's prop-bake)
 //!   VISE_SKATE_PROGRESS set: '##VS progress pct=.. msg=".."' lines for setup.ps1 (tools/setup-ui.ps1)
+//!   Exit code: 0 done; 65 an input or data error (a bad argument, no game in the folder, a wrong game build, a missing
+//!   or malformed names list): the runtime does not run its prop bake again on the same inputs; 1 any other error.
 //!
 //! world-cache options: --out DIR (default generated/data/worldcache), --work DIR (generated/work/vise-skate-gen),
 //!   --only a,b (container substrings), --region X0 Y0 X1 Y1 (metres), --no-simplify, --compress lzms|xpress|none,
@@ -40,6 +50,8 @@
 //!   --keep-parts, --compare-parts DIR (the Python generator's parts folder: every block must be byte-identical),
 //!   --cells cx_cy,... (only these tiles).
 
+mod background;
+mod exit;
 mod boards;
 mod bounds;
 mod compress;
@@ -50,6 +62,7 @@ mod maprails;
 mod parkrails;
 mod placement;
 mod previews;
+mod propbake;
 mod pyjson;
 mod pymath;
 mod ramps;
@@ -185,7 +198,7 @@ fn default_generated() -> PathBuf {
 fn main() {
     if let Err(e) = real_main() {
         eprintln!("vise-skate-gen: {e:#}");
-        std::process::exit(1);
+        std::process::exit(exit::code(&e));
     }
 }
 
@@ -195,16 +208,30 @@ fn real_main() -> Result<()> {
         println!("{}", include_str!("main.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!").strip_prefix(' ').unwrap_or("")).collect::<Vec<_>>().join("\n"));
         return Ok(());
     }
+    if all[0] == "--version-number" {
+        println!("{}", propbake::version_line());
+        return Ok(());
+    }
     let cmd = all.remove(0);
     let mut a = Args { v: all };
-    let gen = a.val("--generated")?.map(PathBuf::from).unwrap_or_else(default_generated);
-    let jobs: usize = match a.val("--jobs")? {
-        Some(j) => j.parse()?,
+    let gen = a.val("--generated").map_err(exit::input)?.map(PathBuf::from).unwrap_or_else(default_generated);
+    let background_requested = a.flag("--background");
+    let enter_background_mode = move || {
+        if !background_requested {
+            return;
+        }
+        if let Err(e) = background::begin() {
+            eprintln!("--background: SetThreadPriority(THREAD_MODE_BACKGROUND_BEGIN) failed (error {e}); this thread runs at the priority given");
+        }
+    };
+    enter_background_mode();
+    let jobs: usize = match a.val("--jobs").map_err(exit::input)? {
+        Some(j) => j.parse().map_err(|e| exit::input(anyhow::Error::new(e).context(format!("--jobs {j}"))))?,
         None => std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1),
     };
-    rayon::ThreadPoolBuilder::new().num_threads(jobs).build_global()?;
-    let game_dir = a.val("--game")?.map(PathBuf::from).or_else(|| env_path("VISE_SKATE_GAME"));
-    let names = a.val("--names")?.map(PathBuf::from);
+    rayon::ThreadPoolBuilder::new().num_threads(jobs).start_handler(move |_| enter_background_mode()).build_global()?;
+    let game_dir = a.val("--game").map_err(exit::input)?.map(PathBuf::from).or_else(|| env_path("VISE_SKATE_GAME"));
+    let names = a.val("--names").map_err(exit::input)?.map(PathBuf::from);
     let prog = Progress::new();
     match cmd.as_str() {
         "world-cache" => {
@@ -303,6 +330,21 @@ fn real_main() -> Result<()> {
             let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
             bounds::run(&game, &opts, &log, &prog)
         }
+        "prop-bake" => {
+            let mut opts = || -> Result<propbake::Opts> {
+                let opts = propbake::Opts {
+                    placements: a.val("--placements")?.map(PathBuf::from),
+                    out: a.val("--out")?.map(PathBuf::from).unwrap_or_else(|| gen.join("data").join("props.svpm")),
+                };
+                a.done()?;
+                Ok(opts)
+            };
+            let opts = opts().map_err(exit::input)?;
+            let log = Log::new(&opts.out.with_extension("log"))?;
+            let dir = game_dir.context("--game or VISE_SKATE_GAME: the game dump folder").map_err(exit::input)?;
+            let game = game::Game::open(&dir, names).map_err(exit::input)?;
+            propbake::run(&game, &opts, &log, &prog)
+        }
         "board-zdr" => {
             a.done()?;
             let game = game::Game::open(&game_dir.context("--game or VISE_SKATE_GAME: the game dump folder")?, names)?;
@@ -332,6 +374,6 @@ fn real_main() -> Result<()> {
                 _ => parkrails::run(&game, &gen, &prog),
             }
         }
-        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, entity-bounds, board-zdr, board-models, compare-tiles, ramp-models, previews, park-rails; --help)"),
+        _ => bail!("unknown command {cmd} (world-cache, placement-index, map-rails, entity-bounds, prop-bake, board-zdr, board-models, compare-tiles, ramp-models, previews, park-rails; --help)"),
     }
 }

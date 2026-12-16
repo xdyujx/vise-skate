@@ -6,7 +6,11 @@
 //! - every panic, synchronously, with its thread and backtrace (the panic
 //!   hook runs before any abort);
 //! - first-chance fatal exceptions (vectored handler, first in line): code,
-//!   address as module + offset, thread; a minidump for the first few;
+//!   address as module + offset, thread; a minidump for the first few. Only
+//!   our own module and stack overflows make the faulting thread wait; other
+//!   modules' faults are written asynchronously (or dropped while the reporter
+//!   is busy) and the game's `0xC000001D` traps are only counted;
+//! - unhandled fatal exceptions (the last-chance filter), synchronously;
 //! - a watchdog: a runtime thread busy in one stage for over 4 s, and the
 //!   private heap growing past 1 GB (with a minidump, once).
 #![cfg(windows)]
@@ -61,6 +65,11 @@ struct MemoryCounters {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> isize;
+    fn GetTickCount64() -> u64;
+    fn Sleep(ms: u32);
+    fn ResetEvent(event: isize) -> i32;
+    fn SetUnhandledExceptionFilter(filter: unsafe extern "system" fn(*mut ExceptionPointers) -> i32) -> *mut c_void;
     fn AddVectoredExceptionHandler(first: u32, handler: unsafe extern "system" fn(*mut ExceptionPointers) -> i32) -> *mut c_void;
     fn GetModuleHandleExW(flags: u32, address: *const u16, module: *mut isize) -> i32;
     fn GetModuleFileNameW(module: isize, name: *mut u16, size: u32) -> u32;
@@ -195,6 +204,17 @@ fn fatal(code: u32) -> Option<&'static str> {
 /// The pending exception, handed to the reporter thread (the faulting
 /// thread's own stack may be spent).
 static BUSY: AtomicBool = AtomicBool::new(false);
+static OWNER_TID: AtomicU32 = AtomicU32::new(0);
+static REPORTER_TID: AtomicU32 = AtomicU32::new(0);
+static P_KIND: AtomicU32 = AtomicU32::new(0);
+static PREV_FILTER: AtomicUsize = AtomicUsize::new(0);
+static OWN_END: AtomicUsize = AtomicUsize::new(0);
+static LAST_DUMP_ADDR: AtomicUsize = AtomicUsize::new(0);
+static LAST_DUMP_TID: AtomicU32 = AtomicU32::new(0);
+static UNHANDLED_DUMPS: AtomicUsize = AtomicUsize::new(0);
+static TRAPS: AtomicUsize = AtomicUsize::new(0);
+static DROPS: AtomicUsize = AtomicUsize::new(0);
+static P_SYNC: AtomicBool = AtomicBool::new(false);
 static P_CODE: AtomicU32 = AtomicU32::new(0);
 static P_ADDRESS: AtomicUsize = AtomicUsize::new(0);
 static P_ACCESS: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -210,40 +230,177 @@ static REPEATS: AtomicUsize = AtomicUsize::new(0);
 static REQUEST: AtomicIsize = AtomicIsize::new(0);
 static DONE: AtomicIsize = AtomicIsize::new(0);
 
-unsafe extern "system" fn on_exception(p: *mut ExceptionPointers) -> i32 {
-    let Some(rec) = (unsafe { p.as_ref() }).and_then(|p| unsafe { p.record.as_ref() }) else {
-        return EXCEPTION_CONTINUE_SEARCH;
-    };
-    if fatal(rec.code).is_none() {
-        return EXCEPTION_CONTINUE_SEARCH;
+/// What the vectored handler does with a first-chance exception.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    /// Not a fatal code: not ours to look at.
+    Ignore,
+    /// Count only: the recompiled game raises `0xC000001D` constantly as its own
+    /// trap mechanism and resolves it (2-3k per second in players' sessions).
+    Count,
+    /// Our module or a stack overflow: the thread may be about to die, so it
+    /// waits for the reporter (line, stack, minidump with the exception).
+    Sync,
+    /// Another module: handed to the reporter without waiting (line and stack
+    /// only); dropped if it is busy.
+    Async,
+}
+
+/// Where a fault address lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Where {
+    Own,
+    /// The main exe, the larp image, or no module at all (generated code).
+    Game,
+    Other,
+}
+
+fn classify(code: u32, at: Where) -> Action {
+    if fatal(code).is_none() {
+        Action::Ignore
+    } else if at == Where::Own || code == 0xC000_00FD {
+        Action::Sync
+    } else if code == 0xC000_001D && at == Where::Game {
+        Action::Count
+    } else {
+        Action::Async
     }
-    // A fault another module catches and hits again every frame (Rampage.asi, 2026-10-11):
-    // reported once, then only counted, so the game thread doesn't wait on the reporter each time.
-    let address = rec.address as usize;
-    if address != 0 && SEEN.iter().any(|a| a.load(Ordering::Relaxed) == address) {
-        REPEATS.fetch_add(1, Ordering::Relaxed);
-        return EXCEPTION_CONTINUE_SEARCH;
+}
+
+fn base_of(address: usize) -> usize {
+    let mut base = 0isize;
+    // FROM_ADDRESS | UNCHANGED_REFCOUNT
+    if unsafe { GetModuleHandleExW(0x4 | 0x2, address as *const u16, &mut base) } == 0 { 0 } else { base as usize }
+}
+
+/// SizeOfImage from the PE header of a loaded module.
+fn image_size(base: usize) -> usize {
+    unsafe {
+        let lfanew = *((base + 0x3C) as *const u32) as usize;
+        *((base + lfanew + 24 + 56) as *const u32) as usize
     }
-    if LINES.fetch_add(1, Ordering::Relaxed) >= 60 {
-        return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/// Whether the module at `base` is the game image: the main exe or `larp-image*`.
+/// No allocation: this runs inside the exception handler.
+fn is_game_image(base: usize) -> bool {
+    if base as isize == unsafe { GetModuleHandleW(std::ptr::null()) } {
+        return true;
     }
-    if let Some(slot) = SEEN.get(SEEN_COUNT.fetch_add(1, Ordering::Relaxed)) {
-        slot.store(address, Ordering::Relaxed);
+    let mut name = [0u16; 260];
+    let n = (unsafe { GetModuleFileNameW(base as isize, name.as_mut_ptr(), name.len() as u32) } as usize).min(name.len());
+    let start = name[..n].iter().rposition(|&c| c == b'\\' as u16 || c == b'/' as u16).map_or(0, |i| i + 1);
+    let prefix = b"larp-image";
+    name[start..n].len() >= prefix.len()
+        && name[start..start + prefix.len()].iter().zip(prefix).all(|(&c, &p)| c < 128 && (c as u8).to_ascii_lowercase() == p)
+}
+
+const GAME_SLOTS: usize = 16;
+const OTHER_SLOTS: usize = 8;
+/// Known address ranges (base, end) of faulting modules, filled on the first
+/// fault from each: the game image (and 4 KB pages of generated code with no
+/// module), and other DLLs. A slot is claimed by its base; `end == 0` until
+/// filled reads as an empty range.
+static GAME_RANGES: [[AtomicUsize; 2]; GAME_SLOTS] = [const { [AtomicUsize::new(0), AtomicUsize::new(0)] }; GAME_SLOTS];
+static OTHER_RANGES: [[AtomicUsize; 2]; OTHER_SLOTS] = [const { [AtomicUsize::new(0), AtomicUsize::new(0)] }; OTHER_SLOTS];
+
+fn in_ranges(ranges: &[[AtomicUsize; 2]], address: usize) -> bool {
+    ranges.iter().any(|r| (r[0].load(Ordering::Acquire)..r[1].load(Ordering::Acquire)).contains(&address))
+}
+
+fn cache_range(ranges: &[[AtomicUsize; 2]], base: usize, end: usize) {
+    for r in ranges {
+        if r[0].compare_exchange(0, base, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+            r[1].store(end, Ordering::Release);
+            return;
+        }
+    }
+}
+
+/// A few loads for our own module and every module seen before; a module
+/// lookup (it takes the loader lock; no allocation) only the first time an
+/// address in a new module, or a new page of generated code, faults.
+fn locate(address: usize) -> Where {
+    let (ob, oe) = (OWN_BASE.load(Ordering::Relaxed), OWN_END.load(Ordering::Relaxed));
+    if ob != 0 && (ob..oe).contains(&address) {
+        return Where::Own;
+    }
+    if in_ranges(&GAME_RANGES, address) {
+        return Where::Game;
+    }
+    if in_ranges(&OTHER_RANGES, address) {
+        return Where::Other;
+    }
+    let base = base_of(address);
+    if base == 0 {
+        let page = address & !0xFFF;
+        cache_range(&GAME_RANGES, page, page + 0x1000);
+        return Where::Game;
+    }
+    let end = base + image_size(base);
+    if is_game_image(base) {
+        cache_range(&GAME_RANGES, base, end);
+        Where::Game
+    } else {
+        cache_range(&OTHER_RANGES, base, end);
+        Where::Other
+    }
+}
+
+/// Takes the pending-exception slot. A synchronous caller waits for it, bounded:
+/// spins, then sleeps until the deadline; an asynchronous one never waits.
+fn acquire(sync: bool) -> bool {
+    let try_take = || BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok();
+    if try_take() {
+        return true;
+    }
+    if !sync {
+        return false;
+    }
+    for _ in 0..1000 {
+        std::hint::spin_loop();
+        if try_take() {
+            return true;
+        }
+    }
+    let deadline = unsafe { GetTickCount64() } + 15_000;
+    while unsafe { GetTickCount64() } < deadline {
+        unsafe { Sleep(1) };
+        if try_take() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Hands the exception to the reporter thread; false when it was not handed
+/// over (the reporter's own faults, a drop). `sync` waits (bounded) until it is
+/// written and passes the exception pointers for the dump; otherwise a busy
+/// reporter means the fault is counted as dropped and the caller never waits.
+/// Only the reporter frees the slot again.
+unsafe fn submit(p: *mut ExceptionPointers, rec: &ExceptionRecord, sync: bool, kind: u32) -> bool {
+    let tid = unsafe { GetCurrentThreadId() };
+    if tid == REPORTER_TID.load(Ordering::Relaxed) || tid == OWNER_TID.load(Ordering::Relaxed) {
+        return false;
     }
     let (request, done) = (REQUEST.load(Ordering::Acquire), DONE.load(Ordering::Acquire));
     if request == 0 || done == 0 {
-        return EXCEPTION_CONTINUE_SEARCH;
+        return false;
     }
-    while BUSY.swap(true, Ordering::Acquire) {
-        std::hint::spin_loop();
+    if !acquire(sync) {
+        DROPS.fetch_add(1, Ordering::Relaxed);
+        return false;
     }
+    OWNER_TID.store(tid, Ordering::Relaxed);
+    P_SYNC.store(sync, Ordering::Relaxed);
+    P_KIND.store(kind, Ordering::Relaxed);
     P_CODE.store(rec.code, Ordering::Relaxed);
     P_ADDRESS.store(rec.address as usize, Ordering::Relaxed);
     let access = rec.code == 0xC000_0005 && rec.count >= 2;
     P_ACCESS[0].store(access as usize, Ordering::Relaxed);
     P_ACCESS[1].store(rec.info[0], Ordering::Relaxed);
     P_ACCESS[2].store(rec.info[1], Ordering::Relaxed);
-    P_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    P_THREAD.store(tid, Ordering::Relaxed);
     // Not on a spent stack (overflow): the walk itself needs some.
     let mut frames = [std::ptr::null_mut::<c_void>(); 48];
     let n = if rec.code == 0xC000_00FD {
@@ -255,22 +412,84 @@ unsafe extern "system" fn on_exception(p: *mut ExceptionPointers) -> i32 {
         slot.store(*f as usize, Ordering::Relaxed);
     }
     P_FRAME_COUNT.store(n, Ordering::Relaxed);
-    P_POINTERS.store(p as usize, Ordering::Release);
+    // The pointers live on the faulting thread's stack: only valid while it waits.
+    P_POINTERS.store(if sync { p as usize } else { 0 }, Ordering::Release);
     unsafe {
+        if sync {
+            ResetEvent(done);
+        }
         SetEvent(request);
-        WaitForSingleObject(done, 15_000);
+        if sync {
+            WaitForSingleObject(done, 15_000);
+        }
     }
-    BUSY.store(false, Ordering::Release);
+    true
+}
+
+unsafe extern "system" fn on_exception(p: *mut ExceptionPointers) -> i32 {
+    let Some(rec) = (unsafe { p.as_ref() }).and_then(|p| unsafe { p.record.as_ref() }) else {
+        return EXCEPTION_CONTINUE_SEARCH;
+    };
+    if fatal(rec.code).is_none() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let address = rec.address as usize;
+    // A fault another module catches and hits again every frame (Rampage.asi):
+    // reported once, then only counted, so the game thread doesn't wait on the reporter each time.
+    let seen = || address != 0 && SEEN.iter().any(|a| a.load(Ordering::Relaxed) == address);
+    // Before any module lookup, except for the game's trap code, which `locate` caches.
+    if rec.code != 0xC000_001D && seen() {
+        REPEATS.fetch_add(1, Ordering::Relaxed);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let action = classify(rec.code, locate(address));
+    if action == Action::Count {
+        TRAPS.fetch_add(1, Ordering::Relaxed);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if rec.code == 0xC000_001D && seen() {
+        REPEATS.fetch_add(1, Ordering::Relaxed);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if LINES.load(Ordering::Relaxed) >= 60 {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if unsafe { submit(p, rec, action == Action::Sync, 0) } {
+        LINES.fetch_add(1, Ordering::Relaxed);
+        if let Some(slot) = SEEN.get(SEEN_COUNT.fetch_add(1, Ordering::Relaxed)) {
+            slot.store(address, Ordering::Relaxed);
+        }
+    }
+    EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Last resort for a real crash: nothing handled the exception, so the process
+/// is ending. Reported synchronously, with the exception for the dump, whatever
+/// the module; then the filter that was installed before ours gets its turn.
+unsafe extern "system" fn on_unhandled(p: *mut ExceptionPointers) -> i32 {
+    if let Some(rec) = (unsafe { p.as_ref() }).and_then(|p| unsafe { p.record.as_ref() })
+        && fatal(rec.code).is_some()
+    {
+        unsafe { submit(p, rec, true, 1) };
+    }
+    let prev = PREV_FILTER.load(Ordering::Relaxed);
+    if prev != 0 {
+        let prev: unsafe extern "system" fn(*mut ExceptionPointers) -> i32 = unsafe { std::mem::transmute(prev) };
+        return unsafe { prev(p) };
+    }
     EXCEPTION_CONTINUE_SEARCH
 }
 
 fn reporter() {
+    REPORTER_TID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     let (request, done) = (REQUEST.load(Ordering::Acquire), DONE.load(Ordering::Acquire));
     loop {
         unsafe { WaitForSingleObject(request, u32::MAX) };
         let code = P_CODE.load(Ordering::Relaxed);
         let address = P_ADDRESS.load(Ordering::Relaxed);
         let thread = P_THREAD.load(Ordering::Relaxed);
+        let sync = P_SYNC.load(Ordering::Relaxed);
+        let kind = P_KIND.load(Ordering::Relaxed);
         let pointers = P_POINTERS.load(Ordering::Acquire);
         let (base, module) = module_of(address);
         let own = base != 0 && base == OWN_BASE.load(Ordering::Relaxed);
@@ -281,10 +500,15 @@ fn reporter() {
             String::new()
         };
         write_line(&format!(
-            "crash: first-chance {} ({code:#010x}) at {module}+{:#x} ({address:#x}) on thread {thread}{access}",
+            "crash: {} {} ({code:#010x}) at {module}+{:#x} ({address:#x}) on thread {thread}{access}",
+            if kind == 1 { "unhandled" } else { "first-chance" },
             fatal(code).unwrap_or("?"),
             address - base
         ));
+        #[cfg(test)]
+        if tests::FAULT_IN_REPORTER.load(Ordering::Relaxed) {
+            unsafe { std::ptr::read_volatile(0x10 as *const u8) };
+        }
         let frames: Vec<String> = P_FRAMES[..P_FRAME_COUNT.load(Ordering::Relaxed)]
             .iter()
             .map(|f| {
@@ -296,13 +520,30 @@ fn reporter() {
         if !frames.is_empty() {
             write_line(&format!("crash: stack {}", frames.join(" < ")));
         }
-        // Our own module, any stack overflow, and the first two elsewhere.
-        let n = DUMPS.load(Ordering::Relaxed);
-        if (own || code == 0xC000_00FD || n < 2) && n < 4 {
-            DUMPS.fetch_add(1, Ordering::Relaxed);
-            dump(if own { "runtime" } else { "game" }, thread, pointers);
+        // Dumps only from synchronous reports (the exception is valid while the
+        // thread waits): our own module and stack overflows, up to four; and the
+        // first unhandled crash, always, unless the same fault was just dumped.
+        let again = LAST_DUMP_ADDR.load(Ordering::Relaxed) == address && LAST_DUMP_TID.load(Ordering::Relaxed) == thread;
+        let want = if !sync {
+            false
+        } else if kind == 1 {
+            !again && UNHANDLED_DUMPS.fetch_add(1, Ordering::Relaxed) == 0
+        } else {
+            DUMPS.load(Ordering::Relaxed) < 4
+        };
+        if want {
+            if kind == 0 {
+                DUMPS.fetch_add(1, Ordering::Relaxed);
+            }
+            dump(if kind == 1 { "unhandled" } else if own { "runtime" } else { "overflow" }, thread, pointers);
+            LAST_DUMP_ADDR.store(address, Ordering::Relaxed);
+            LAST_DUMP_TID.store(thread, Ordering::Relaxed);
         }
-        unsafe { SetEvent(done) };
+        OWNER_TID.store(0, Ordering::Relaxed);
+        if sync {
+            unsafe { SetEvent(done) };
+        }
+        BUSY.store(false, Ordering::Release);
     }
 }
 
@@ -319,14 +560,28 @@ fn watchdog() {
     let mut stall_dumped = [false; 3];
     let base_private = private_bytes();
     let mut next_memory = base_private + (1 << 30);
-    let (mut repeats, mut repeats_at) = (0, 0);
+    let (mut seen_counts, mut counts_at) = ([0usize; 3], 0);
+    let mut logged = [0usize; GAME_SLOTS + OTHER_SLOTS];
     loop {
         std::thread::sleep(Duration::from_millis(250));
         let now = now_ms();
-        let r = REPEATS.load(Ordering::Relaxed);
-        if r != repeats && now >= repeats_at + 10_000 {
-            write_line(&format!("crash: reported faults came back {} more times ({r} in all)", r - repeats));
-            (repeats, repeats_at) = (r, now);
+        // Which modules faults came from, once each (the game's traps: expected larp-image*).
+        for (i, r) in GAME_RANGES.iter().chain(&OTHER_RANGES).enumerate() {
+            let (base, end) = (r[0].load(Ordering::Acquire), r[1].load(Ordering::Acquire));
+            if base != 0 && end != 0 && logged[i] != base {
+                logged[i] = base;
+                let (mbase, name) = module_of(base);
+                let kind = if i < GAME_SLOTS { "game image or generated code" } else { "other module" };
+                write_line(&format!("crash: faults seen in {kind}: {name} (module base {mbase:#x}, range {base:#x}..{end:#x})"));
+            }
+        }
+        let counts = [TRAPS.load(Ordering::Relaxed), REPEATS.load(Ordering::Relaxed), DROPS.load(Ordering::Relaxed)];
+        if counts != seen_counts && now >= counts_at + 10_000 {
+            write_line(&format!(
+                "crash: faults not reported: game traps +{} ({}), repeats +{} ({}), dropped +{} ({})",
+                counts[0] - seen_counts[0], counts[0], counts[1] - seen_counts[1], counts[1], counts[2] - seen_counts[2], counts[2]
+            ));
+            (seen_counts, counts_at) = (counts, now);
         }
         for (k, stage) in [&AUDIO, &WORKER, &PRELOAD].into_iter().enumerate() {
             let since = stage.since.load(Ordering::Relaxed);
@@ -359,7 +614,11 @@ pub fn install(log_path: Option<&std::path::Path>) {
     if STATE.set(State { dir, log: Mutex::new(file), start: Instant::now() }).is_err() {
         return;
     }
-    OWN_BASE.store(module_of(install as *const () as usize).0, Ordering::Relaxed);
+    let own_base = module_of(install as *const () as usize).0;
+    if own_base != 0 {
+        OWN_END.store(own_base + image_size(own_base), Ordering::Relaxed);
+    }
+    OWN_BASE.store(own_base, Ordering::Relaxed);
     write_line(&format!("crash: diagnostics armed, private bytes {} MB", private_bytes() >> 20));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -373,23 +632,71 @@ pub fn install(log_path: Option<&std::path::Path>) {
         REQUEST.store(request, Ordering::Release);
         DONE.store(done, Ordering::Release);
         let _ = std::thread::Builder::new().name("skatev-crash".into()).spawn(reporter);
-        unsafe { AddVectoredExceptionHandler(1, on_exception) };
+        unsafe {
+            AddVectoredExceptionHandler(1, on_exception);
+            let prev = SetUnhandledExceptionFilter(on_unhandled) as usize;
+            PREV_FILTER.store(prev, Ordering::Relaxed);
+            if prev != 0 {
+                write_line(&format!("crash: chaining to the previous unhandled-exception filter in {}", module_of(prev).1));
+            }
+        }
     }
     let _ = std::thread::Builder::new().name("skatev-watchdog".into()).spawn(watchdog);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Action, Where, classify};
+    use std::sync::atomic::AtomicBool;
+
+    /// Makes the reporter thread fault itself (the reentrancy guard test).
+    pub static FAULT_IN_REPORTER: AtomicBool = AtomicBool::new(false);
+
+    static CHAIN_MARK: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    unsafe extern "system" fn marking_filter(_: *mut super::ExceptionPointers) -> i32 {
+        if let Some(p) = CHAIN_MARK.get() {
+            let _ = std::fs::write(p, "chained");
+        }
+        0
+    }
+
+    #[test]
+    fn classify_decides_by_code_and_module() {
+        // arrange: (code, in our module) -> expected action
+        let cases = [
+            (0xC000_001D, Where::Game, Action::Count),
+            (0xC000_001D, Where::Other, Action::Async),
+            (0xC000_001D, Where::Own, Action::Sync),
+            (0xC000_0005, Where::Game, Action::Async),
+            (0xC000_0005, Where::Own, Action::Sync),
+            (0xC000_00FD, Where::Game, Action::Sync),
+            (0x4000_0015, Where::Game, Action::Ignore),
+            (0xE06D_7363, Where::Own, Action::Ignore),
+        ];
+        for (code, at, want) in cases {
+            // act + assert
+            assert_eq!(classify(code, at), want, "code {code:#x} at {at:?}");
+        }
+    }
+
     /// Run explicitly (it ends the test process with a real fault):
     /// `cargo test -p skatev-runtime crash::tests -- --ignored --nocapture`
-    /// with SKATEV_CRASH_TEST=av|panic|overflow and SKATEV_CRASH_DIR.
+    /// with SKATEV_CRASH_TEST=av|panic|overflow|chain|reporter and SKATEV_CRASH_DIR.
     #[test]
     #[ignore]
     fn faults_are_recorded() {
         let dir = std::path::PathBuf::from(std::env::var("SKATEV_CRASH_DIR").unwrap());
+        if std::env::var("SKATEV_CRASH_TEST").as_deref() == Ok("chain") {
+            // A filter installed before install(): it must still be called.
+            let _ = CHAIN_MARK.set(dir.join("chained.txt"));
+            unsafe { super::SetUnhandledExceptionFilter(marking_filter) };
+        }
+        if std::env::var("SKATEV_CRASH_TEST").as_deref() == Ok("reporter") {
+            FAULT_IN_REPORTER.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         super::install(Some(&dir.join("x.log")));
         match std::env::var("SKATEV_CRASH_TEST").as_deref() {
-            Ok("av") => unsafe {
+            Ok("av" | "chain" | "reporter") => unsafe {
                 std::ptr::read_volatile(0x10 as *const u8);
             },
             Ok("overflow") => {

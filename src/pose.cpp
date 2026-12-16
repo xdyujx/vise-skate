@@ -373,7 +373,8 @@ bool resolve(const TickIn& in, skel::Pose& p) {
     bool cached = false;
     if (g_s.pc_ok && in.ped_lo == g_s.pc_lo && in.ped_hi == g_s.pc_hi && now < g_s.pc_until) {
         skel::Pose c = g_s.pc;
-        if (skel::reread(c)) {
+        // and the skeleton still names the same entity (a freed + reused block would not)
+        if (skel::reread(c) && c.ent == g_s.pc.ent) {
             p = c;
             g_s.pc = c;
             cached = true;
@@ -388,7 +389,9 @@ bool resolve(const TickIn& in, skel::Pose& p) {
         g_s.pc_ok = true;
         g_s.pc_lo = in.ped_lo;
         g_s.pc_hi = in.ped_hi;
-        g_s.pc_until = now + 1000;
+        // performance: the engine resolve is ~5-6 ms on the script thread; run every second, it made the pose tick's
+        // max 6.2 ms in most riding seconds. Each tick's reread (+ same entity) validates the cache.
+        g_s.pc_until = now + 8000;
     }
     // 2026-12-09 transition: model 0 = "not read this tick" (the tick reads GET_ENTITY_MODEL only while skating or
     // when a pre-warm check is due): it never forces a rebuild (before: every stop rebuilt for model 0)

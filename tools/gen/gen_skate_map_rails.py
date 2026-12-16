@@ -69,6 +69,8 @@ H_MIN, H_MAX = 0.15, 1.30  # rail top above the local ground (0.15: the park's l
 BOX_H_MIN_TOP = 0.30     # thin boxes need a top at least this high (lower ones are curb / step trim)
 BURY = 0.46              # runtime burial: nothing within 18 in above the top
 BURY_SIDE = 0.10         # ... on the centre line and 4 in to either side
+CAP_OUT = 0.13           # 2026-12-13: a burying surface ending within this of the rail's side is a cap the plugin's
+                         # clearance (0.11 m beyond each strip edge) cuts away in game: the rail is kept
 LIP_DROP = 0.076         # runtime lip: 3 in drop beside the edge
 SIDE_OFF = 0.06          # side probe distance beyond the half width
 OPEN_MIN = 1             # open sides needed offline (the in-game verify still asks for both: rails_require_open)
@@ -362,11 +364,16 @@ def judge(c, ground):
             return False, h
         # burial as the runtime tests it: the centre line and 4 in (10 cm) to either side, 18 in up
         lo, hi = p[2] + 0.02, p[2] + BURY
-        if any(lo < z < hi for z in zs):
-            return False, h
+        buried = any(lo < z < hi for z in zs)
         for s_ in (-BURY_SIDE, BURY_SIDE):
-            if any(lo < z < hi for z in ground.zs(p[0] + nx * s_, p[1] + ny * s_)):
-                return False, h
+            if buried:
+                break
+            buried = any(lo < z < hi for z in ground.zs(p[0] + nx * s_, p[1] + ny * s_))
+        if buried:
+            # a cap the clearance removes: nothing just past the clearance volume on either side
+            for s_ in (-(c['hw'] + CAP_OUT), c['hw'] + CAP_OUT):
+                if any(lo < z < hi for z in ground.zs(p[0] + nx * s_, p[1] + ny * s_)):
+                    return False, h
         # open sides: nothing from the lip drop (7.6 cm under the top) up to the burial height just beside the rail
         lo = p[2] - LIP_DROP
         opened = 0

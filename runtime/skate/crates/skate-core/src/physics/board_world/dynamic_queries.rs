@@ -30,9 +30,10 @@ impl BoardWorld {
         -> impl Iterator<Item = (usize, &WorldTriangle)>
     {
         let bounds = self.line_candidate_bounds(start, end, radius);
-        let moving = self.dynamic.iter().zip(&self.dynamic_bounds).enumerate()
-            .filter(move |(_, (_, b))| bounds.is_none_or(|a| a.overlaps(b.expanded(1e-3))))
-            .map(|(i, (t, _))| (self.triangles.len() + i, t));
+        // runs first (super::chunk_indices: a triangle's bounds lie in its run's union), then each triangle as before
+        let moving = super::chunk_indices(&self.dynamic_chunks, move |u| bounds.is_none_or(|a| a.overlaps(u.expanded(1e-3))))
+            .filter(move |&i| bounds.is_none_or(|a| a.overlaps(self.dynamic_bounds[i].expanded(1e-3))))
+            .map(|i| (self.triangles.len() + i, &self.dynamic[i]));
         self.line_candidates(start, end, radius).chain(moving)
     }
 

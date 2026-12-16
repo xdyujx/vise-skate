@@ -264,6 +264,7 @@ fn attached_volume_contact_reaches_its_actual_solver_body() {
             joints: &mut [],
             drives: &mut [],
             external_from: usize::MAX,
+            host_contact_scale: &[],
         },
     );
     assert!(attached.rates.linear_velocity.y > before + 0.5);

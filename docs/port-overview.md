@@ -57,6 +57,7 @@ everything except skating itself (sampling, pad, hold, menus) still runs.
 | `generated/data/park_rails.bin` | `gen_skate_park_rails.py` (+ `skate_rail_census`, SK8V's own rail finder): skate park rails, prop rail templates | `world_rails.cpp` (loaded by `skate_data.cpp`) |
 | `generated/world/worldcache/` (`setup.ps1 -WorldData`) | `gen_skate_world_cache.py`: the map's static collision (`.zbn`) as compact 64 m tiles: **the world collision source** | `world_cache.cpp` |
 | `generated/world/rails_prebake/`, `generated/world/bounds/` (`-WorldData`) | `gen_skate_map_rails.py` (map-wide grind rails), `gen_skate_entity_bounds.py` (vehicle / prop collision templates) | `world_rails.cpp`, `entity_bounds.cpp` |
+| `generated/data/props.svpm` (`-WorldData`; else baked by the runtime at game start) | `vise-skate-gen prop-bake`: every props-folder and vehicle model's collision model (`svwc::zbn::decode_prop`), installed to `plugins\skate\cache\`. Without it the runtime runs the same bake itself when the file is missing or stale (format or translation version), with the generator and `names.txt` installed in `plugins\skate\bake\` and the game folder from the ini's `game_dir` (`install.ps1` sets it from `GameDir`) | the runtime's prop store (`prop_store.rs`, `prop_bake_job.rs`) |
 
 The three `.bin` files are **runtime data files** (2026-12-09): installed to `bin\plugins\skate\data\` (ini
 `data_dir`) and read at plugin startup, validated (magic, format version, game build 1.0.2.1, size, CRC-32; format in

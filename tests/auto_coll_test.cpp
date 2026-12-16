@@ -24,6 +24,13 @@ int main() {
     CHECK(world_mask(kRide) == 4u && world_mask(kWalk) == 3u && world_mask(kFall) == 3u);
     g_skate[kDeck] = 1;
     CHECK(world_mask(kRide) == 6u);
+    // 2026-12-12: Nonspecific (701) is the engine's grind hand-off between rail pieces (skate-host physics/frame.rs runs
+    // grind::advance for it): after a riding state it keeps the riding value (the 2026-12-12 log turned the body and
+    // deck on mid-grind at every hand-off and bailed out of it); from walking / falling it stays what it was.
+    CHECK(mode_after(701, kRide) == kRide);
+    CHECK(mode_after(701, kWalk) == kWalk && mode_after(701, kFall) == kWalk);
+    CHECK(mode_after(403, kRide) == kRide && mode_after(500, kRide) == kWalk && mode_after(300, kRide) == kFall);
+    CHECK(mode_after(700, kRide) == kWalk && mode_after(702, kRide) == kWalk);
     CHECK(!on(kPed, true) && !on(kPed, false));
     CHECK(world_mask(kOn, true) == 3u && world_mask(kCars, false) == 4u && world_mask(kOff, true) == 2u);
     // the skating and walking values are independent

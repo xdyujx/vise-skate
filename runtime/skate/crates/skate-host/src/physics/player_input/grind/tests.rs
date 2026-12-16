@@ -47,6 +47,8 @@ fn state() -> GrindInputState {
         },
         skatev_lip_rule: false,
         skatev_popped: true,
+        skatev_trace: Default::default(),
+        skatev_pre: (0, false, 0, [0.0; 5]),
     }
 }
 

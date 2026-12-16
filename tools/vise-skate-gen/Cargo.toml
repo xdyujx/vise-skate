@@ -19,6 +19,9 @@ flate2 = { version = "1", features = ["zlib"] }
 regex = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+# svwc (runtime/svwc, Apache-2.0): the GTA VI bound decode and the prop model cache format the runtime reads, so the
+# prop bake writes exactly what the live read would build (prop-bake).
+svwc = { path = "../../runtime/svwc" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_Compression", "Win32_System_SystemInformation"] }

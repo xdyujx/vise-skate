@@ -1,10 +1,10 @@
 """Exact collision templates for vise-skate's dynamic bodies: cars and dynamic props (2026-12-09).
 
 vise-skate sends nearby cars, peds and dynamic props to the SK8V runtime as SvDynamicBody records keyed by the low 32
-bits of the entity's model key. The runtime (code/SK8V/rust/skatev-runtime/src/dynamic.rs, Templates::triangles)
-loads `<world_cache with extension "prop-models">/<low32 %08x>.svwc` once per model and uses its triangles (model
-space, transformed by the entity's live axes) instead of the fallback box. This tool writes those templates from the
-game's own fragment bounds, offline, locally (never shipped):
+bits of the entity's model key. Since 2026-12-14 the runtime no longer reads these templates (it has its own binary
+prop caches, plugins/skate/cache/props.svpm and props-runtime.svpm); the plugin still reads them for its rails,
+triangle budgets, collision view and mover static copies. This tool writes them from the game's own fragment bounds,
+offline, locally (never shipped):
 
   <out>/<key64 %016X>.svwc    SVWC v2 (raw records; read by svwc::Cache::read_all: magic, version 2, tile size, tile
                               count, record count, tile table, then 40-byte records 9 x f32 + u8 material + 3 pad)
@@ -12,8 +12,8 @@ game's own fragment bounds, offline, locally (never shipped):
   <out>/index.tsv             key64, low32, name, class, triangles before / after, pieces, rails, bbox, source
   <out>/gen.log               this run's per-model lines
 
-vise-skate (entity_bounds.cpp) copies every <key64>.svwc to the runtime's template folder as <low32>.svwc at plugin
-start, and turns the .rails lines into live grind rails for entities that stand still.
+vise-skate (entity_bounds.cpp) reads them at plugin start and turns the .rails lines into live grind rails for
+entities that stand still.
 
 Evidence (2026-12-09):
   - Model key = archive entry name64 [static + game log]: GET_ENTITY_MODEL returns the 64-bit MurmurHash3_x64_128 low

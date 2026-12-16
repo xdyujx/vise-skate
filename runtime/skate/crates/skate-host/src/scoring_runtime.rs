@@ -59,6 +59,13 @@ pub(crate) struct Runtime {
     previous: [f32; 3],
     rotation: rotation::Rotation,
     spin: f32,
+    /// SkateV (trick display spins): airs started (the air collector entered), the last finished air's
+    /// spin as counted at its end (half turns, sign), announces so far and the air serial each was announced in.
+    air_serial: u32,
+    last_air_half_turns: i32,
+    last_air_sign: i32,
+    announce_serial: u32,
+    announce_air: u32,
     peak: f32,
     air_factor: f32,
     air_repetition: f32,
@@ -98,6 +105,19 @@ pub struct View {
     pub nollie: bool,
     pub clean: bool,
     pub sketchy: bool,
+    /// SkateV (trick display spins): the air's skater rotation as the scorer counts it (air metric 3:
+    /// half turns with the collector's 0x63c rounding), its direction about Skate up (+1 / -1, 0: none), and whether
+    /// the air collector is running. Natural stance (0 regular, 1 goofy) is filled by the bridge.
+    pub spin_half_turns: i32,
+    pub spin_sign: i32,
+    pub in_air: bool,
+    pub natural_stance: u32,
+    pub air_serial: u32,
+    pub last_air_half_turns: i32,
+    pub last_air_sign: i32,
+    pub announce_serial: u32,
+    /// The air serial the latest announce happened in (0: on the ground).
+    pub announce_air: u32,
 }
 impl Runtime {
     /// SkateV: the scorer's own state, unchanged. No accounting happens here.
@@ -117,7 +137,20 @@ impl Runtime {
             nollie: self.stance[2],
             clean: self.clean,
             sketchy: self.sketchy,
+            spin_half_turns: self.spin_half_turns(),
+            spin_sign: if self.spin > 0. { 1 } else if self.spin < 0. { -1 } else { 0 },
+            in_air: self.collector == Collector::Air,
+            natural_stance: 0,
+            air_serial: self.air_serial,
+            last_air_half_turns: self.last_air_half_turns,
+            last_air_sign: self.last_air_sign,
+            announce_serial: self.announce_serial,
+            announce_air: self.announce_air,
         }
+    }
+    /// The scorer's own rounding of the air spin into half turns (air metric 3).
+    fn spin_half_turns(&self) -> i32 {
+        ((self.spin.to_degrees().abs() + self.data.collector.scalar(0x63c)) / 180.) as i32
     }
 }
 impl Runtime {
@@ -135,6 +168,11 @@ impl Runtime {
             previous: [0.; 3],
             rotation: Default::default(),
             spin: 0.,
+            air_serial: 0,
+            last_air_half_turns: 0,
+            last_air_sign: 0,
+            announce_serial: 0,
+            announce_air: 0,
             peak: 0.,
             air_factor: 1.,
             air_repetition: 1.,
@@ -295,6 +333,8 @@ impl Runtime {
                 self.trick_id = d.identifier;
                 self.stance = [f.switch, f.fakie, f.nollie, false];
                 self.new_trick = true;
+                self.announce_serial = self.announce_serial.wrapping_add(1);
+                self.announce_air = if self.collector == Collector::Air { self.air_serial } else { 0 };
                 if self.collector == Collector::Air && !self.air_repetition_set {
                     self.air_repetition = penalty;
                     self.air_repetition_set = true;
@@ -402,6 +442,9 @@ impl Runtime {
                 self.finish(slot, complete, false);
             }
             if self.collector == Collector::Air {
+                // SkateV: the air's final spin, before the reset below (the host may not see its last tick).
+                self.last_air_half_turns = self.spin_half_turns();
+                self.last_air_sign = if self.spin > 0. { 1 } else if self.spin < 0. { -1 } else { 0 };
                 if complete {
                     for (i, reward) in self.air_metrics.into_iter().enumerate() {
                         if let Some(d) = self.data.by_id(129 + i) {
@@ -411,6 +454,9 @@ impl Runtime {
                 }
                 self.session.holder.finish_collector();
                 self.landing_countdown = 2;
+            }
+            if next == Collector::Air {
+                self.air_serial = self.air_serial.wrapping_add(1);
             }
             self.collector = next;
             self.start = f.position;
@@ -526,8 +572,7 @@ impl Runtime {
                 .collector
                 .curve(0x320, f.position[1] - self.start[1])
                 * scale;
-            let turns =
-                ((self.spin.to_degrees().abs() + self.data.collector.scalar(0x63c)) / 180.) as i32;
+            let turns = self.spin_half_turns();
             self.air_metrics[3] = self.data.collector.curve(0x370, (turns * 180) as f32) * scale;
             if f.body_flip
                 && self.carriers[0]
