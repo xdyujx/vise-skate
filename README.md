@@ -27,6 +27,8 @@ Install:
 4. Close the game. On the **Downloads** page, get what is listed, then press **Install**.
 5. Wait for "All set" (15-25 minutes the first time).
 
+Optional after setup — [use the original Skate 3 deck, trucks and wheels](docs/retail-board.md).
+
 First ride:
 
 1. Start the game from your runtime and load your save. Use borderless or windowed mode.

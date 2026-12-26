@@ -5,6 +5,8 @@
 #   .\install.ps1 -All            same, and reset the ini to the repo's (new keys and defaults; your old ini goes to
 #                                 the backup and the changed keys are listed)
 #   .\install.ps1 -VisePath <dir> install into this VISE folder for this run (instead of the configured one)
+#   .\install.ps1 -RetailBoard   install the generated retail-board bundle (model + three maps)
+#   .\install.ps1 -StockBoard    restore the generated stock model and move the retail maps to backup
 #   .\install.ps1 -WhatIf         print what would be copied (source -> target) and change nothing (also while the
 #                                 game runs)
 #   .\install.ps1 -Config <file>  another configuration file (default setup.config.ps1)
@@ -27,7 +29,8 @@
 # Replaced files are backed up to <BackupDir>\vise-bin-<time>\; the last session's logs to <BackupDir>\logs\<time>\.
 # In a release folder (bin\ holds the prebuilt vise-skate.asi + SkateVRuntime.dll) those are installed instead of the
 # build outputs.
-param([switch]$All, [switch]$WhatIf, [string]$VisePath = '', [string]$Config = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '')
+param([switch]$All, [switch]$WhatIf, [string]$VisePath = '', [string]$Config = '', [ValidateSet('', 'Regular', 'Goofy')][string]$Stance = '',
+      [switch]$RetailBoard, [switch]$StockBoard)
 $ErrorActionPreference = 'Stop'
 $Repo = $PSScriptRoot
 . (Join-Path $Repo 'tools\skate-config.ps1')
@@ -38,6 +41,64 @@ if (-not $bin) { throw 'No VISE folder set: choose it in the setup wizard (ViseP
 if (-not (Test-Path (Join-Path $bin 'vise_core.dll'))) { throw "vise_core.dll not in '$bin': that is not a VISE folder (install VISE there first, or choose the folder holding vise_core.dll)" }
 if (-not (Test-Path (Join-Path $bin 'plugins'))) { throw "'$bin' has no plugins\ folder: install VISE there first" }
 $bin = (Resolve-Path -LiteralPath $bin).Path.TrimEnd('\')
+
+# Board selection is explicit. A regular setup run must not replace an installed retail
+# model with the generated stock one, even if only one of our three maps remains.
+if ($RetailBoard -and $StockBoard) { throw 'Choose either -RetailBoard or -StockBoard.' }
+$boardDir = 'mods\stream\vise_skate'
+$boardName = 'mint_skateboards_dsp_01a.zdr'
+$mapDir = 'mods\textures\skate3_retail'
+$maps = 'color', 'normal', 'spec'
+$installedMaps = @(foreach ($kind in $maps) {
+    $file = "$bin\$mapDir\s3_fleet_retail_$kind.dgtex"
+    if (Test-Path -LiteralPath $file -PathType Leaf) { Get-Item -LiteralPath $file }
+})
+$boardEntries = @()
+if ($RetailBoard) {
+    foreach ($plugin in 'vise-vfs.asi', 'vise-textures.asi') {
+        if (-not (Test-Path -LiteralPath "$bin\plugins\$plugin" -PathType Leaf)) { throw "-RetailBoard requires plugins\$plugin." }
+    }
+    if (Test-Path -LiteralPath "$bin\plugins\texswap.asi" -PathType Leaf) { throw 'Disable plugins\texswap.asi before using -RetailBoard.' }
+
+    # VISE selects the first existing directory, even if its pool is incomplete.
+    $pool = "$bin\data\ttdb"
+    if (-not (Test-Path -LiteralPath $pool -PathType Container)) { $pool = "$bin\..\game\data\ttdb" }
+    foreach ($n in 1..3) {
+        $path = "$pool\props\ttdb_props_$($n)_3.ttpf"
+        try { ([IO.File]::OpenRead($path)).Dispose() }
+        catch { throw "Cannot read '$path'. -RetailBoard needs the props pool in data\ttdb or ..\game\data\ttdb." }
+    }
+
+    $bundle = "$gen\retail-board"
+    $manifest = Get-Content -LiteralPath "$bundle\manifest.json" -Raw | ConvertFrom-Json
+    function Assert-BoardHash([string]$name, $sha) {
+        if ($sha -isnot [string] -or $sha -notmatch '^[0-9a-f]{64}$' -or
+            (Get-FileHash -LiteralPath "$bundle\$name" -Algorithm SHA256).Hash -ne $sha) {
+            throw "Retail board SHA-256 mismatch for $name. Regenerate the bundle."
+        }
+    }
+    Assert-BoardHash $boardName $manifest.model
+    foreach ($kind in $maps) {
+        $name = "s3_fleet_retail_$kind.dgtex"
+        $map = $manifest.textures.$kind
+        if ($map.file -isnot [string] -or $map.file -cne $name) { throw "Expected $name in retail-board\manifest.json." }
+        Assert-BoardHash $name $map.sha
+        $boardEntries += "$bundle\$name|$mapDir"
+    }
+    # Copy maps before the model that references them.
+    $boardEntries += "$bundle\$boardName|$boardDir"
+}
+else {
+    if (-not (Test-Path -LiteralPath "$bin\plugins\vise-vfs.asi" -PathType Leaf)) {
+        Write-Warning 'Missing plugins\vise-vfs.asi. The board may appear as a five-deck rack.'
+    }
+    if ($StockBoard -or -not $installedMaps) {
+        $stock = "$gen\$boardDir\$boardName"
+        if ($StockBoard -and -not (Test-Path -LiteralPath $stock -PathType Leaf)) { throw "Missing stock board: $stock" }
+        $boardEntries += "$stock|$boardDir"
+    }
+    else { Write-Host 'Keeping the installed retail board. Use -RetailBoard to refresh or -StockBoard to revert.' }
+}
 
 # The ini: your installed one (the repo's on a first install or with -All), with data_root / audio_cache pointed at
 # SkateDataDir and the stance in presentation_flags bit 3; written to generated\ only when it changes.
@@ -54,18 +115,19 @@ if ($text -match '(?m)^presentation_flags=(\d+)') {
 }
 else { Write-Warning "no presentation_flags line in the ini: stance '$Stance' not applied (install -All to take the repo's ini)" }
 $ini = "$gen\vise-skate.ini"
-New-Item -ItemType Directory -Force $gen | Out-Null
-if (-not (Test-Path $ini) -or [IO.File]::ReadAllText($ini) -ne $text) { [IO.File]::WriteAllText($ini, $text) }
+if (-not $WhatIf) {
+    New-Item -ItemType Directory -Force $gen | Out-Null
+    if (-not (Test-Path $ini) -or [IO.File]::ReadAllText($ini) -ne $text) { [IO.File]::WriteAllText($ini, $text) }
+}
 if (-not $C.SkateDataDir -and $text -match '(?m)^data_root=\s*$') { Write-Warning 'SkateDataDir not set: the installed ini has an empty data_root (layer mode, no Skate simulation)' }
 
 # "<file>|<folder under the VISE folder>"; a release folder's bin\ holds the prebuilt plugin and runtime.
 $asi = if (Test-Path "$Repo\bin\vise-skate.asi") { "$Repo\bin\vise-skate.asi" } else { "$Repo\build\Release\vise-skate.asi" }
 $dll = if (Test-Path "$Repo\bin\SkateVRuntime.dll") { "$Repo\bin\SkateVRuntime.dll" } else { "$Repo\runtime\target\release\SkateVRuntime.dll" }
-$entries = @(
+$entries = $boardEntries + @(
     "$asi|plugins",
     "$dll|plugins\skate",
     "$Repo\teleports.txt|plugins\skate",  # 2026-12-10: built-in teleports (saved ones: teleports_user.txt, never overwritten)
-    "$gen\mods\stream\vise_skate\mint_skateboards_dsp_01a.zdr|mods\stream\vise_skate",
     # 2026-12-09 runtime-data: the plugin's game-derived tables (card thumbnails, ramp models, park rails)
     "$gen\data\skate_previews.bin|plugins\skate\data",
     "$gen\data\ramp_models.bin|plugins\skate\data",
@@ -98,6 +160,8 @@ $stale = @(if ((Test-Path $ss24Src) -and (Test-Path $ss24Dst)) {
 $addonDst = "$bin\mods\stream\addon"
 $stale += @(if (Test-Path $addonDst) {
     Get-ChildItem $addonDst -Filter 'vise_s3_*' -File | Where-Object { -not (Test-Path (Join-Path "$gen\mods\stream\addon" $_.Name)) } })
+
+if ($StockBoard) { $stale += $installedMaps }
 
 # What would be installed. The ini goes in when its text differs from the installed one (not by file time).
 $todo = @()
@@ -156,6 +220,8 @@ if ($logs -and -not $running) {
 }
 
 $backup = Join-Path $C.BackupDir "vise-bin-$(Get-Date -Format yyyyMMdd-HHmmss)"
+# Two board switches in the same second must not overwrite the first model backup.
+if (Test-Path -LiteralPath $backup) { $backup += "-$([guid]::NewGuid())" }
 $i = 0
 foreach ($t in $todo) {
     # Big generated trees (world data) are not backed up: setup.ps1 rebuilds them.
@@ -168,7 +234,7 @@ foreach ($t in $todo) {
 }
 foreach ($f in $stale) {
     New-Item -ItemType Directory -Force $backup | Out-Null; Move-Item $f.FullName $backup -Force
-    Write-Host "Removed a stale park piece file (moved to $backup): $($f.FullName)"
+    Write-Host "Removed a stale override (moved to $backup): $($f.FullName)"
 }
 # 2026-12-10: 0.10.0-exp put the board on mint_counter_deli_04a.zdr (reverted: that counter is placed in the world)
 $old = "$bin\mods\stream\vise_skate\mint_counter_deli_04a.zdr"
