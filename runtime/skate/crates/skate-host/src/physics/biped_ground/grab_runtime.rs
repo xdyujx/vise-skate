@@ -157,6 +157,16 @@ impl Owner {
         Ok(())
     }
 
+    /// Camera only: the bumper may enter the swept pivot in the two ticks
+    /// between the ground grab query and the actual skitch state transition.
+    /// No change to validation or which spline the player can grab.
+    pub(crate) fn camera_grab_candidate(&self) -> Option<u32> {
+        self.query_result.iter().flatten().chain(&self.pending).chain(&self.validated)
+            .map(Record::descriptor)
+            .find(|d| d.kind == 1 && d.id != 0)
+            .map(|d| d.id)
+    }
+
     ///Validated records consumed by Ground skitch detection82D39D98.
     pub(crate) fn validated(&self) -> &[Record] {
         &self.validated

@@ -313,6 +313,11 @@ pub(crate) fn snapshot(
     };
     Ok(CameraSubjectSnapshot {
         tick: input.tick,
+        towing_vehicle: match state {
+            104 => Some(skater.skitch.skitch.id_1316).filter(|tag| *tag != 0),
+            100 if processed.flags_2476 & 0x40_0000 != 0 => skater.offboard_grab.camera_grab_candidate(),
+            _ => None,
+        },
         subject,
         pose: SubjectPoseInputs {
             physical_transform,

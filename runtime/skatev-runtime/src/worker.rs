@@ -755,7 +755,7 @@ fn run(
     // carries the lines forward by the car's velocity (`extrapolated_lines`),
     // so a held line moves every tick instead of standing still and jumping.
     let mut skitch_lines: Vec<skate_host::bridge::GrabLine> = Vec::new();
-    let mut skitch_lines_at = std::time::Instant::now();
+    let mut skitch_clock = GrabClock::default();
     // The lines Skate is given: `skitch_lines` carried forward, then smoothed
     // (`smoothed_lines`) so sampling-time noise does not shake the held arms.
     let mut skitch_smooth: Vec<skate_host::bridge::GrabLine> = Vec::new();
@@ -946,6 +946,8 @@ fn run(
                         log(&line);
                     }
                     accumulated = 0.0;
+                    skitch_clock = GrabClock::default();
+                    skitch_smooth.clear();
                     skater_at = spawn;
                     active = true;
                     publish(s, s.pose(), shared, 1.0, presenter.as_mut(), None, &mut tricks, log); // entry: no blend from before it
@@ -992,6 +994,9 @@ fn run(
                             ));
                         }
                     }
+                    // DynamicBodies follows the host Step. Timestamp it here, before
+                    // later Steps in the same worker batch add more pending time.
+                    skitch_clock.sample(accumulated);
                     grab_lines = Some(lines);
                     host_bodies = Some(entity_proxies.iter().chain(&ped_proxies).cloned().collect());
                 }
@@ -1172,6 +1177,8 @@ fn run(
                         monitor.begin_onboard();
                     }
                     accumulated = 0.0;
+                    skitch_clock = GrabClock::default();
+                    skitch_smooth.clear();
                     skater_at = line.start;
                     log(&format!(
                         "line '{}' playing from ({:.2}, {:.2}, {:.2}) heading {:.1}{}: {} ticks; any controller input stops it",
@@ -1207,6 +1214,8 @@ fn run(
                     }
                     active = false;
                     accumulated = 0.0;
+                    skitch_clock = GrabClock::default();
+                    skitch_smooth.clear();
                     crate::audio::deactivate();
                     hud.suspend(shared);
                     life(shared, |l| l.phase = Phase::Inactive as u32);
@@ -1320,7 +1329,7 @@ fn run(
                 log(&format!("skitch grab lines rejected: {e}"));
             }
             skitch_lines = lines;
-            skitch_lines_at = std::time::Instant::now();
+            if skitch_lines.is_empty() { skitch_smooth.clear(); }
         }
         let target = if active { Some(skater_at) } else { tracked };
         // Finished builds wait in the channel until the session exists.
@@ -1585,11 +1594,12 @@ fn run(
             let t = std::time::Instant::now();
             let air_frames = s.air_frames();
             if !skitch_lines.is_empty() {
-                let ahead = skitch_lines_at.elapsed().as_secs_f32();
-                // A line set the host has not refreshed for a while is left as is.
-                if ahead > 0.0 && ahead < 0.25 {
+                if let Some(ahead) = skitch_clock.tick(period) {
                     let lines = smoothed_lines(&mut skitch_smooth, &extrapolated_lines(&skitch_lines, ahead), period);
                     let _ = s.set_grab_lines(&lines);
+                } else {
+                    // Hold the last published line until the host refreshes it.
+                    skitch_smooth.clear();
                 }
             }
             s.advance()?;
@@ -2426,7 +2436,24 @@ mod bail_tests {
     }
 }
 
-/// Grab lines moved `seconds` ahead along each car's sampled linear velocity
+/// Time from the host sample to the current fixed physics tick. Negative
+/// offsets are intentional: a batch can contain a newer car pose than its
+/// first substep. Keep host lookahead and collision geometry unchanged.
+#[derive(Default)]
+struct GrabClock(Option<f32>);
+
+impl GrabClock {
+    fn sample(&mut self, pending: f32) {
+        self.0 = Some(-pending);
+    }
+
+    fn tick(&mut self, dt: f32) -> Option<f32> {
+        self.0 = self.0.map(|age| age + dt).filter(|age| *age < 0.25);
+        self.0
+    }
+}
+
+/// Grab lines moved `seconds` along each car's sampled linear velocity
 /// (frame row 3 is the position, `velocity` the same Skate-space units per s).
 fn extrapolated_lines(lines: &[skate_host::bridge::GrabLine], seconds: f32) -> Vec<skate_host::bridge::GrabLine> {
     lines
@@ -2442,9 +2469,8 @@ fn extrapolated_lines(lines: &[skate_host::bridge::GrabLine], seconds: f32) -> V
 }
 
 /// Tick-to-tick correction of the carried line toward its latest estimate.
-/// The estimate is the host's last sample plus velocity times the time since
-/// it arrived; that time carries a few ms of jitter (4 cm at 10 m/s)
-/// which the held arms' IK followed. The filter keeps the line
+/// After aligning the sample to the tick, damp residual variation in the
+/// host's velocity and position measurements. The filter keeps the line
 /// moving by its own smoothed velocity and only absorbs the noise.
 /// ponytail: fixed gains; a lag of a few cm while the car brakes hard.
 const SKITCH_LINE_POSITION_GAIN: f32 = 0.3;
@@ -2508,6 +2534,59 @@ mod skitch_line_tests {
             velocity: [0., 0., v, 0.],
             points: [[-1., -2., 0.5, 0.], [1., -2., 0.5, 0.]],
             approach: [0., -1., 0., 0.],
+        }
+    }
+
+    #[test]
+    fn grab_clock_interpolates_batches_and_expires() {
+        let mut clock = super::GrabClock::default();
+        let dt = 1. / 60.;
+        assert_eq!(clock.tick(dt), None);
+        clock.sample(2. * dt);
+        assert_eq!(clock.tick(dt), Some(-dt));
+        assert_eq!(clock.tick(dt), Some(0.));
+        assert_eq!(clock.tick(dt), Some(dt));
+        for _ in 0..16 { clock.tick(dt); }
+        assert_eq!(clock.tick(dt), None);
+        clock.sample(0.);
+        assert_eq!(clock.tick(dt), Some(dt));
+    }
+
+    #[test]
+    fn held_car_keeps_even_steps_across_host_rates_and_queue_order() {
+        let dt = 1.0 / 60.0;
+        for rate in [24., 30., 45., 60., 90., 120.] {
+            for speed in [12., -20., 33.] {
+                let mut clock = super::GrabClock::default();
+                let mut state = Vec::new();
+                let (mut pending, mut t, mut step) = (0., 0., 0);
+                let mut anchor = car(0., speed);
+                clock.sample(0.);
+                for i in 0..240 {
+                    let frame = [0.97, 1.03, 1., 1.01, 0.99][i % 5] / rate;
+                    pending += frame;
+                    t += frame;
+                    // Sometimes Step and DynamicBodies arrive in one batch;
+                    // sometimes the sample arrives after the physics loop.
+                    let together = i % 3 != 1;
+                    if together {
+                        anchor = car(t * speed, speed);
+                        clock.sample(pending);
+                    }
+                    while pending >= dt {
+                        pending -= dt;
+                        step += 1;
+                        let target = super::extrapolated_lines(&[anchor], clock.tick(dt).unwrap());
+                        let line = super::smoothed_lines(&mut state, &target, dt)[0];
+                        let error = (line.frame[3][2] - step as f32 * dt * speed).abs();
+                        assert!(error < 0.001, "rate {rate} speed {speed} step {step} error {error}");
+                    }
+                    if !together {
+                        anchor = car(t * speed, speed);
+                        clock.sample(pending);
+                    }
+                }
+            }
         }
     }
 

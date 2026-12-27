@@ -5,6 +5,16 @@ use skate_core::{camera::FatLineResult, math::Vector3,
 
 pub(super) fn line(world: &BoardWorld, start: [f32; 4], end: [f32; 4], radius: f32)
     -> Result<FatLineResult, String> {
+    camera_arm(world, start, end, radius, None)
+}
+
+/// During a grab the moving bumper can cover the camera pivot between GTA
+/// frames. Exclude its entity before selecting the nearest hit, so another
+/// obstacle on the same sweep still blocks the camera. Drop and trajectory
+/// queries continue to use the complete world via line().
+pub(super) fn camera_arm(
+    world: &BoardWorld, start: [f32; 4], end: [f32; 4], radius: f32, towing_vehicle: Option<u32>,
+) -> Result<FatLineResult, String> {
     if !radius.is_finite() || radius < 0.0 {
         return Err("Invalid stock camera collision radius".into());
     }
@@ -13,7 +23,10 @@ pub(super) fn line(world: &BoardWorld, start: [f32; 4], end: [f32; 4], radius: f
     let mut fraction = f32::MAX;
     let mut result = no_hit();
     // SkateV: moving host geometry too (a lowered drawbridge leaf over water read as a drop, camera pitched down).
-    for (_, entry) in world.scene_line_candidates(start, vector(end), radius) {
+    for (index, entry) in world.scene_line_candidates(start, vector(end), radius) {
+        if towing_vehicle.is_some() && world.query_entity(index) == towing_vehicle {
+            continue;
+        }
         let mut hit = TriangleLineHit { position: Vector3::ZERO, normal: Vector3::ZERO,
             fraction: 0.0, volume_parameter: [0.0; 3] };
         // Zero triangle fatness and zero material exclusion mask are native.

@@ -11,9 +11,13 @@ use super::{collision::CameraCollision, graph::CameraGraph, graph_subject::Camer
     settings, shake_data, shot_data::StockShots, subject::{CameraSubjectSnapshot, SubjectPublisher},
     trajectory::{CameraTrajectory, TrajectoryResult}};
 
+#[path = "tow.rs"]
+mod tow;
+
 #[derive(Resource)]
 pub(crate) struct CameraRuntime {
     manager: CameraMan,
+    tow_view: tow::TowView,
     subject: SubjectPublisher,
     graph: CameraGraph,
     shots: StockShots,
@@ -53,7 +57,7 @@ impl CameraRuntime {
             shake_data::parse(&std::fs::read_to_string(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))?)
         };
-        Ok(Self { manager: CameraMan::new(), subject: SubjectPublisher::new(), graph,
+        Ok(Self { manager: CameraMan::new(), tow_view: tow::TowView::default(), subject: SubjectPublisher::new(), graph,
             shots: StockShots::from_collections(&data)?, settings: settings::manager_settings(&data)?,
             compass_settings: settings::compass_settings(&data)?, shakes: [samples("1.shk")?, samples("2.shk")?],
             trajectories: core::array::from_fn(|_| TrajectoryResult::new()), frame: None,
@@ -87,9 +91,10 @@ impl CameraRuntime {
         let mut trajectories = [a, b, c].map(|result| CameraTrajectory {
             world, gravity: query_gravity, result,
         });
-        let mut collision = CameraCollision::new(world);
-        let frame = self.manager.update(dt, &mut subject, self.settings,
+        let mut collision = CameraCollision::new(world, self.tow_view.camera_vehicle(&snapshot));
+        let mut frame = self.manager.update(dt, &mut subject, self.settings,
             [&self.shakes[0], &self.shakes[1]], &mut trajectories, moving, &mut collision)?;
+        self.tow_view.apply(dt, &snapshot, &self.manager, &mut collision, &mut frame);
         if let Some(error) = collision.error { return Err(error); }
         if let Some(error) = self.trajectories.iter().find_map(|v| v.error.as_ref()) {
             return Err(error.clone());

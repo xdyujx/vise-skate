@@ -9,6 +9,8 @@ use skate_core::camera::{
 pub(crate) struct CameraSubjectSnapshot {
     /// Completed physics tick that produced every field in this snapshot.
     pub tick: u64,
+    /// Vehicle selected or being grabbed, excluded only from the camera arm.
+    pub towing_vehicle: Option<u32>,
     /// Physical flags, trajectory, steering, root and other direct outputs.
     /// The camera overwrites this value's transform, reference_positions,
     /// anchors and compass with the source publishers below before use.
