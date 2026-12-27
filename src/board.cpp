@@ -345,6 +345,7 @@ struct State {
     // 2026-12-09 board picker: cur = the model of the live / spawning entity, sel = the user's choice (persisted);
     // fix = model -> ref (incl. the ini rot), mup / mnose = the ref up / nose in model axes; bad = failed this session.
     int cur = 0, sel = 0;
+    float visual_size = 1.f;
     float fix[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     float mup[3] = {0, 1, 0}, mnose[3] = {0, 0, 1};
     bool bad[kModelCount] = {};
@@ -770,6 +771,14 @@ bool finite(const vise::Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.
 // 2026-12-09 board picker: ref -> world = board_rot * kModelToBoard (the default board's model frame), model -> world =
 // that * fix (model -> ref, identity for the skateboard). Offsets (ini board_offset_* + board_model_<id>_offset) are in
 // the ref frame; the entity origin = p + Wref * off - Wmodel * deck. For the skateboard this is the 2026-12-08 formula.
+float prop_size() { return S().cur==0 ? S().visual_size : 1.f; }
+bool size_prop(const vise::NativeHandle& h,float factor) {
+    vise::NativeCall c;
+    c.push_handle(h);
+    c.push_f32(factor);
+    return nat(0xCC3E4B57B7CE42ABULL,c,"_SET_OBJECT_SCALE");
+}
+
 void target_from(const SvVec3& p, const M3& board_rot) {
     State& s = S();
     const ModelDef& md = cur_model();
@@ -839,23 +848,27 @@ M3 rot_z(float a) {
     return {{{c, -sn, 0}, {sn, c, 0}, {0, 0, 1}}};
 }
 
-void place() {
-    State& s = S();
-    if (!s.have_target) return;
+void place_entity(const vise::NativeHandle& h, const vise::Vec3& at, const vise::Vec3& rot) {
     vise::NativeCall c;
-    c.push_handle(s.ent);
-    c.push_vec3(s.target);
+    c.push_handle(h);
+    c.push_vec3(at);
     c.push_bool(false);
     c.push_bool(false);
     c.push_bool(false);
     c.push_f32(-1.0f);
     nat(nh::SET_ENTITY_COORDS_NO_OFFSET, c, "SET_ENTITY_COORDS_NO_OFFSET");
     vise::NativeCall r;
-    r.push_handle(s.ent);
-    r.push_vec3(s.target_rot);
+    r.push_handle(h);
+    r.push_vec3(rot);
     r.push_i32(2);
     r.push_bool(true);
     nat(nh::SET_ENTITY_ROTATION, r, "SET_ENTITY_ROTATION");
+}
+
+void place() {
+    State& s = S();
+    if (!s.have_target) return;
+    place_entity(s.ent,s.target,s.target_rot);
     ++s.placed;
 }
 
@@ -1265,6 +1278,7 @@ void configure() {
     s.next_readback = 0;
     s.next_reassert = GetTickCount64() + 1000;
     s.placed = 0;
+    s.visual_size = 1.f;
     s.hidden = false;
 }
 
@@ -1635,6 +1649,10 @@ void apply_choice() {
 
 // ---- API ----------------------------------------------------------------------------------------------------------
 
+#include "trucks.inl"
+
+bool skateboard_selected() { return S().cfg.enabled && S().sel==0; }
+
 void init(const vise_host_api_v1* host, const std::wstring& ini) {
     State& s = S();
     s.host = host;
@@ -1646,6 +1664,7 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
         return end == buf || !std::isfinite(v) ? def : v;
     };
     s.cfg.enabled = num(L"board", 1) != 0;
+    trucks.enabled = num(L"board_articulated", 1) != 0;
     s.cfg.up = std::clamp(static_cast<float>(num(L"board_offset_up", 0.0)), -1.0f, 1.0f);
     s.cfg.fwd = std::clamp(static_cast<float>(num(L"board_offset_forward", 0.0)), -1.0f, 1.0f);
     s.cfg.side = std::clamp(static_cast<float>(num(L"board_offset_side", 0.0)), -1.0f, 1.0f);
@@ -2132,6 +2151,7 @@ void on_start() {
 }
 
 void on_stop(const char* why) {
+    truck_release();
     State& s = S();
     if (s.want == Mode::off && s.st == St::none) return;
     if (s.st == St::live) hand_detach(why);
@@ -2169,6 +2189,7 @@ void on_stop(const char* why) {
 // Put-away (lifecycle mode): the board leaves the hand and is hidden, not dropped; the entity is kept so the next
 // start shows it again without a create task. A board still spawning is cancelled as on_stop does.
 void on_put_away(const char* why) {
+    truck_release();
     State& s = S();
     if (s.want == Mode::off && s.st == St::none) return;
     if (s.st != St::live) return on_stop(why);
@@ -2351,6 +2372,7 @@ void tick(const SvOutput* out, HMODULE rt_mod, const void* rt) {
             }
         }
     }
+    truck_tick(out,rt_mod,rt);
 }
 
 void VISE_CALL menu_action(void*) { S().menu_req.store(true); }
@@ -2418,6 +2440,7 @@ void shutdown() {
 bool spawn_ready() { return S().host && engine_ready(); }
 
 bool owns_entity(const vise::NativeHandle& h) {
+    if (truck_owns(h)) return true;
     const vise::NativeHandle& e = S().ent;
     return h.valid() && e.valid() && e.lo == h.lo && e.hi == h.hi;
 }
