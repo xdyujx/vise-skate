@@ -536,6 +536,19 @@ pub unsafe extern "C" fn sv_destroy(rt: *mut c_void) {
     })
 }
 
+/// Queue the rider's visual and physical scale for the next activation.
+/// The host always exchanges GTA metres and real seconds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sv_set_rider_size(rt: *mut c_void, scale: f32) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0; };
+        if !(0.25..=2.0).contains(&scale) || rt.shared.lock().unwrap().status != STATUS_READY {
+            return 0;
+        }
+        rt.jobs.send(Job::RiderSize(scale)).is_ok() as u32
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sv_request_activate(rt: *mut c_void, spawn: *const SvSpawn) -> u32 {
     guard(0, || unsafe { request_activate(rt, spawn, false) })

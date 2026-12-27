@@ -2,6 +2,8 @@
 // See pose.hpp and code/brain/character/notes/ped-skeleton.md section 9.
 #include "ride_replay.hpp"
 #include "pose.hpp"
+#include "board.hpp"
+#include "rider_fit.hpp"
 
 #include "skeleton.hpp"
 
@@ -796,6 +798,65 @@ uint32_t call_get_pose(SvGetCharacterPoseFn f, void* rt, float* out, uint32_t ca
 // (diag rt/bind 0.97 / 1.06, 2026-12-08). Scaled, world = the rendered size and model = bind.
 // 2026-12-09 transition: split into folder / text / file write so the idle pre-warm can write it on a worker thread
 // (the ride used to write ~100 KB from the tick at its first skating frame).
+// Fit a reference-sized copy of the character so Skate's two-bone solver
+// sees the correct stance. Returning its translations to rider size then
+// restores every original segment length, including the hands.
+bool auto_size=true;
+float active_size=1.f;
+float simulation_size=1.f;
+float leg_scale=1.f;
+// Toe0 is relative to the ankle in the bind pose. Use both sides so that
+// animation, ground slope and the current foot pitch cannot resize the deck.
+float deck_scale(float ratio, float foot) {
+    constexpr float baseLengthCm=90.21f;
+    constexpr float extra=(42.f/baseLengthCm)-.330705f;
+    const auto smooth=[](float x) {
+        x=std::clamp(x,0.f,1.f);
+        return x*x*(3.f-2.f*x);
+    };
+    const float valid=smooth((ratio-.27f)/.06f);
+    // Extra shoe coverage matters most on small rigs. Limit the allowance
+    // and fade it to zero by the standard leg length, keeping the curve
+    // monotone even for disproportionately long feet.
+    const float coverage=1.f-smooth((ratio-.58f)/.37f);
+    const float growth=std::clamp(foot/.1258f-ratio,0.f,std::min(.235f,ratio*.65f));
+    const float extraLength=valid*coverage*std::max(extra,growth);
+    // Compress the upper end of ordinary stance widths while still allowing
+    // unusually tall rigs to grow, without a hard maximum near adult size.
+    const float excess=std::max(0.f,ratio-.96f);
+    const float trim=.10f*(1.f-std::exp(-excess/.14f));
+    return ratio+extraLength-trim;
+}
+
+float rider_size(float entity) {
+    leg_scale=1.f;
+    if (!auto_size || !board::skateboard_selected() || !g_s.skel_complete) return 1.f;
+    static uint32_t generation=~0u;
+    static float leg=0, foot=0;
+    if (generation!=g_rebuilds) {
+        generation=g_rebuilds;
+        const auto length=[](const char* name) {
+            const int j=bone_by_name(name);
+            if (j<0) return 0.f;
+            const auto& t=g_s.bones[j].bt;
+            return std::hypot(t[0],t[1],t[2]);
+        };
+        leg=foot=0;
+        if (bone_by_name("SKEL_L_Toe0")>=0 && bone_by_name("SKEL_R_Toe0")>=0) {
+            const float a=length("SKEL_L_Calf"), b=length("SKEL_L_Foot");
+            const float c=length("SKEL_R_Calf"), d=length("SKEL_R_Foot");
+            if (std::min({a,b,c,d})>.045f && std::fabs(a+b-c-d)<.05f)
+                leg=.5f*(a+b+c+d);
+            const float l=length("SKEL_L_Toe0"), r=length("SKEL_R_Toe0");
+            if (std::min(l,r)>.025f && std::fabs(l-r)<.02f && l+r<.55f)
+                foot=.5f*(l+r);
+        }
+    }
+    if (!std::isfinite(leg) || leg<=0 || !std::isfinite(entity) || entity<=0) return 1.f;
+    leg_scale=std::clamp(leg*entity/.824f,.25f,2.f);
+    return deck_scale(leg_scale,foot*entity);
+}
+
 std::wstring skeleton_wdir(uint64_t model, float scale) {
     char hex[48];
     // the scale is in the folder name so a scaled skeleton never shares a path with the 0.7.0 unscaled one
@@ -808,7 +869,7 @@ std::wstring skeleton_wdir(uint64_t model, float scale) {
         const size_t l = std::strlen(hex);
         std::snprintf(hex + l, sizeof(hex) - l, "_b%u", static_cast<unsigned>(g_s.bones.size()));
     }
-    return g_s.dir + L"\\skeleton_" + std::wstring(hex, hex + std::strlen(hex)) + L"_sk8v";
+    return g_s.dir + (auto_size && board::skateboard_selected() ? L"\\rider_fit_" : L"\\skeleton_") + std::wstring(hex, hex + std::strlen(hex)) + L"_sk8v";
 }
 
 std::string skeleton_json(float scale) {
@@ -878,7 +939,7 @@ bool runtime_fns(void* mod) {
 // sv_set_character only queues a job: the runtime's worker loads the ped cache and fits Skate's skeleton to it.
 // Returns false on a fault (runtime_faulted set).
 bool send_character(void* rt, uint64_t model, float scale, const std::string& live, const char* why) {
-    const std::string cache = narrow(g_s.dir) + "\\pedcache";  // non-null: the GTA ped, not Skate's skater
+    const std::string cache = narrow(g_s.dir) + (live.find("rider_fit_")!=std::string::npos ? "\\rider_fit_live" : "\\pedcache");  // non-null: the GTA ped, not Skate's skater
     SvCharacter c{};
     c.size = sizeof(c);
     c.model_hash = static_cast<uint32_t>(model);
@@ -1129,6 +1190,311 @@ void diag_periodic(const skel::Pose& p) {
     PLOG("pose: diag: rt local vs bind (deg): %s | roll corrections now (max this ride): %s", s.c_str(), rs.c_str());
 }
 
+// The runtime receives a skeleton without shoe vertices. Its zero sole correction
+// leaves GTA ankles at the source ankle height. Measure the replacement in metres.
+constexpr float kSourceAnkle = 0.109787f;
+// The stationary game animation varies even with both feet planted. Preserve
+// the rig's flat sole instead of copying a pose's ankle bob into the next ride.
+// PH_Footwear is a separate locator, below IK_Foot even in a fitting shoe.
+// Its 18.5 mm inset on the validated reference pair is not sole thickness.
+float flat_sole(float ik,float reach,float footwear,uint64_t model=0) {
+    if (!(reach>.025f && ik>0.f && std::isfinite(ik+reach))) return ik;
+    // cs_kyle_monster: measured on the board over 48 paired samples.
+    // Replace the generic locator estimate. Never add both corrections.
+    if (model==0x4C602B0FD4B9212BULL) return ik+.0131f;
+    if (footwear>ik && footwear-ik<.28f*reach) {
+        const float excess=std::max(0.f,footwear-ik-.0185f);
+        return ik+std::min(excess,.09f*reach);
+    }
+    // A compact rig may have no footwear locator. Limit the ankle estimate
+    // using the span of the flat foot, leaving raised shoes to the idle probe.
+    return std::clamp(.69f*reach,ik-.005f,ik);
+}
+
+// A small vertical translation of the walking animation can leave both
+// soles clear of the support plane. Use the lower foot only; never align
+// a free foot, a raised shoe or a pose already leaving the ground.
+float walking_settle(float left,float right,float size) {
+    if (!(size>0 && std::isfinite(left+right))) return 0.f;
+    float gap=std::min(left,right)/size;
+    if (!(gap>0.f && gap<.032f)) return 0.f;
+    const float w=std::clamp((.032f-gap)/.016f,0.f,1.f);
+    return -size*std::min(.012f,gap)*w*w*(3.f-2.f*w);
+}
+
+struct ContactFit {
+    struct Foot {
+        int ankle = -1, toe = -1, hip = -1, knee = -1;
+        float flat = kSourceAnkle, flat_ball = .03f;
+        float height = kSourceAnkle, reach = 0, ball = 0.03f, pitch = 0, bind_pitch = 0, axis[3] = {};
+        std::vector<int> toes;
+    } foot[2];
+    struct Sample { float height, pitch, x, y, ball; } samples[2][5]{};
+    int count = 0;
+    ULONGLONG last = 0;
+    uint64_t model = 0, ped_lo = 0, ped_hi = 0;
+    uint32_t generation = 0;
+    float scale = 0;
+    bool strapped = false, footwear = false, provisional = false;
+    bool measured = false, logged = false, compatible = false, platform = false;
+    float shift() const {
+        return compatible ? (foot[0].height + foot[1].height) * 0.5f - kSourceAnkle : 0.0f;
+    }
+} contact;
+float contact_trim = 0, published_shift = 0;
+
+void bind_model(std::vector<float>& mq, std::vector<float>& mt);
+
+void prepare_contact(uint64_t model, float scale, uint64_t lo, uint64_t hi) {
+    const bool sameRider=contact.model==model && contact.ped_lo==lo && contact.ped_hi==hi &&
+                         std::fabs(contact.scale-scale)<.002f;
+    if (sameRider && contact.generation==g_rebuilds) return;
+    ContactFit previous=std::move(contact);
+    contact = ContactFit{};
+    contact.model = model;
+    contact.ped_lo=lo;
+    contact.ped_hi=hi;
+    contact.strapped=bone_by_name("MH_L_ShoesStrapBack")>=0 && bone_by_name("MH_R_ShoesStrapBack")>=0;
+    contact.footwear=bone_by_name("PH_L_Footwear")>=0 && bone_by_name("PH_R_Footwear")>=0;
+    contact.generation = g_rebuilds;
+    contact.scale = scale;
+    std::vector<float> q, t;
+    bind_model(q, t);
+    for (int side = 0; side < 2; ++side) {
+        auto& f = contact.foot[side];
+        f.ankle = bone_by_name(side ? "SKEL_R_Foot" : "SKEL_L_Foot");
+        f.toe = bone_by_name(side ? "SKEL_R_Toe0" : "SKEL_L_Toe0");
+        if (f.ankle < 0) continue;
+        f.knee = bone_by_name(side ? "SKEL_R_Calf" : "SKEL_L_Calf");
+        f.hip = bone_by_name(side ? "SKEL_R_Thigh" : "SKEL_L_Thigh");
+        if (f.knee<0 || g_s.bones[f.ankle].parent!=f.knee || g_s.bones[f.knee].parent!=f.hip)
+            f.hip = f.knee = -1;
+        const float* a = &t[3 * f.ankle];
+        for (const char* name : {side ? "IK_R_Foot" : "IK_L_Foot", side ? "PH_R_Foot" : "PH_L_Foot"}) {
+            const int marker = bone_by_name(name);
+            if (marker < 0) continue;
+            const float h = (a[2] - t[3 * marker + 2]) * scale;
+            if (h >= 0.025f && h <= 0.18f) { f.height = h; break; }
+        }
+        if (f.toe < 0 || g_s.bones[f.toe].parent != f.ankle) continue;
+        const float* b = &t[3 * f.toe];
+        const float x = b[0] - a[0], y = b[1] - a[1], len = std::sqrt(x*x + y*y);
+        if (!(len > 0.025f)) continue;
+        f.reach = len*scale;
+        f.bind_pitch = std::atan2(a[2] - b[2], len);
+        const int shoe=bone_by_name(side ? "PH_R_Footwear" : "PH_L_Footwear");
+        const float ph=shoe<0 ? 0.f : (a[2]-t[3*shoe+2])*scale;
+        f.height=f.flat=flat_sole(f.height,f.reach,ph,model);
+        f.ball=f.flat_ball=std::max(.001f,f.height-(a[2]-b[2])*scale);
+        // Bind lateral axis in ankle space. Positive rotation lowers the ball of the foot.
+        float axis[4] = {-y/len, x/len, 0, 0}, inv[4], tmp[4], local[4];
+        qconj(&q[4 * f.ankle], inv);
+        qmul(inv, axis, tmp);
+        qmul(tmp, &q[4 * f.ankle], local);
+        std::copy_n(local, 3, f.axis);
+        for (int i : g_s.order) {
+            if (!g_s.posed_name[i]) continue;
+            for (int j = i, depth = 0; j >= 0 && depth < 32; ++depth, j = g_s.bones[j].parent) {
+                if (j == f.toe) { f.toes.push_back(i); break; }
+            }
+        }
+    }
+    // A non-human rig can have Foot and PH_Foot but no paired ball joints.
+    contact.compatible = !contact.foot[0].toes.empty() && !contact.foot[1].toes.empty();
+    // LOD rebuilds change all joint indices. Only reuse validated scalar
+    // measurements on the very same ped and the same pair of feet.
+    if (!sameRider || !contact.compatible || !previous.measured || !previous.compatible ||
+        previous.strapped!=contact.strapped || previous.footwear!=contact.footwear) return;
+    for (int i=0;i<2;++i) {
+        const auto &a=contact.foot[i], &b=previous.foot[i];
+        if (std::fabs(a.flat-b.flat)>.0005f || std::fabs(a.flat_ball-b.flat_ball)>.0005f ||
+            std::fabs(a.reach-b.reach)>.0005f || std::fabs(a.bind_pitch-b.bind_pitch)>.002f) return;
+    }
+    for (int i=0;i<2;++i) {
+        auto& f=contact.foot[i];
+        f.height=previous.foot[i].height;
+        f.pitch=previous.foot[i].pitch;
+        f.ball=previous.foot[i].ball;
+    }
+    contact.measured=true;
+    contact.platform=previous.platform;
+    contact.provisional=previous.provisional;
+}
+
+void sample_contact(const TickIn& in) {
+    skel::Pose p{};
+    skel::Entity ent{};
+    if (!resolve(in, p) || !g_s.skel_complete || !skel::read_entity(p, ent)) return;
+    prepare_contact(in.model, entity_scale(ent), in.ped_lo, in.ped_hi);
+    auto& c = contact;
+    if (!c.compatible) return;
+    const ULONGLONG now = GetTickCount64();
+    if (now - c.last > 240) c.count = 0;
+    c.last = now;
+    static ULONGLONG next_diag=0;
+    const bool diagnostic=!c.measured && now>=next_diag;
+    if (diagnostic) next_diag=now+1200;
+    ContactFit::Sample pair[2]{};
+    float floor[2]{};
+    const auto read = [&](int index, float* world) {
+        if (index < 0) return false;
+        int slot = g_s.bones[index].slot;
+        skel::Rec r{};
+        if (slot < 0 || static_cast<uint32_t>(slot) >= p.slots || !skel::read_rec(p.object_at(slot), r)) return false;
+        skel::to_world(ent, r.t, world);
+        return std::isfinite(world[0] + world[1] + world[2]);
+    };
+    for (int side = 0; side < 2; ++side) {
+        const auto& f = c.foot[side];
+        float a[3], b[3];
+        float fore=0;
+        if (!read(f.ankle, a) || !read(f.toe, b) ||
+            !in.contact_ground(a[0], a[1], a[2], floor[side]) ||
+            !in.contact_ground(b[0], b[1], b[2], fore) || std::fabs(fore-floor[side])>.025f) {
+            if (diagnostic) PLOG("pose: shoe probe %d missing foot or uneven ground",side);
+            c.count=0;
+            return;
+        }
+        const float h = a[2] - floor[side], toe = b[2] - fore;
+        const float x = b[0]-a[0], y = b[1]-a[1], horizontal = std::sqrt(x*x+y*y);
+        if (diagnostic) PLOG("pose: shoe probe %d ankle %.1f ball %.1f span %.1f mm, delta %.1f deg",
+            side,1000*h,1000*toe,1000*horizontal,(std::atan2(h-toe,horizontal)-f.bind_pitch)*180/kPi);
+        // Platforms lift both markers, even where an outfit keeps the bind pitch.
+        if (!(h >= 0.025f && h <= 0.295f && toe >= 0.001f && toe <= 0.205f && horizontal > 0.014f)) {
+            c.count = 0;
+            return;
+        }
+        pair[side] = {h, std::atan2(h - toe, horizontal) - f.bind_pitch, a[0], a[1], toe};
+    }
+    // Each marker has its own ground probe. Differences between world floor
+    // heights on a continuous slope are fine. Reject steps by comparing the
+    // residual ankle and toe heights, scaled with the foot.
+    const float span=.5f*(c.foot[0].reach+c.foot[1].reach);
+    const float separation=std::hypot(pair[0].x-pair[1].x,pair[0].y-pair[1].y);
+    const bool raised=std::min(pair[0].height-c.foot[0].flat,pair[1].height-c.foot[1].flat)>.155f*span ||
+                      std::min(pair[0].pitch,pair[1].pitch)>.075f;
+    if (std::fabs(floor[0]-floor[1]) > .012f+.16f*separation ||
+        std::fabs(pair[0].height-pair[1].height) > std::max(.009f,span*(raised?.28f:.13f)) ||
+        std::fabs(pair[0].pitch-pair[1].pitch) > (raised?.26f:.14f)) {
+        if (diagnostic) PLOG("pose: shoe probe rejected: staggered stance");
+        c.count=0;
+        return;
+    }
+    // A replacement rig can stay suspended at the previous ped's origin.
+    // Elevation alone is then a measure of the spawn error. Require independent
+    // footwear evidence before using a vertical offset with no heel pitch.
+    const bool shoe=c.footwear || c.strapped;
+    const bool tipped=std::min(pair[0].pitch,pair[1].pitch)>.075f;
+    if (raised && !shoe && !tipped) {
+        if (diagnostic) PLOG("pose: unsupported elevation ignored, using bind sole");
+        c.count=0;
+        return;
+    }
+    // A rider may mount before five idle ticks. Use a conservative bilateral
+    // estimate only for an unambiguous platform. Both balls AND ankles have
+    // to clear the flat reference. The regular five-sample fit supersedes it.
+    // A flat pair can start ~0.65 spans above ground during spawn. Keep
+    // moderate lifts on the five-tick path. Discard a transient large lift
+    // immediately if the next good pair has settled back down.
+    const bool tall=shoe &&
+        std::min(pair[0].height-c.foot[0].flat,pair[1].height-c.foot[1].flat)>.90f*span &&
+        std::min(pair[0].ball-c.foot[0].flat_ball,pair[1].ball-c.foot[1].flat_ball)>.80f*span &&
+        std::fabs(pair[0].ball-pair[1].ball)<.24f*span;
+    if (c.provisional && !raised) {
+        for (auto& f:c.foot) {
+            f.height=f.flat;
+            f.ball=f.flat_ball;
+            f.pitch=0.f;
+        }
+        c.measured=c.platform=c.provisional=c.logged=false;
+        c.count=0;
+    }
+    if (!c.measured && tall) {
+        const auto seated=[](float x,float y){return std::min(x,y)+.20f*std::fabs(x-y);};
+        const float h=seated(pair[0].height-c.foot[0].flat,pair[1].height-c.foot[1].flat);
+        const float t=seated(pair[0].ball-c.foot[0].flat_ball,pair[1].ball-c.foot[1].flat_ball);
+        for (auto& f:c.foot) {
+            f.height=f.flat+h;
+            f.ball=f.flat_ball+t;
+            f.pitch=tipped ? std::min(.90f,seated(pair[0].pitch,pair[1].pitch)) : 0.f;
+        }
+        c.measured=c.platform=c.provisional=true;
+        c.logged=false;
+        PLOG("pose: early platform, paired ankle/ball lift %.1f/%.1f mm",1000*h,1000*t);
+    }
+    for (int i = 0; i < 2 && c.count; ++i) {
+        const auto& s = c.samples[i][0];
+        if (std::fabs(s.height-pair[i].height) > (raised?.012f:.006f) || std::fabs(s.pitch-pair[i].pitch) > (raised?.105f:.055f) ||
+            std::fabs(s.x-pair[i].x) > 0.012f || std::fabs(s.y-pair[i].y) > 0.012f) c.count = 0;
+    }
+    for (int i = 0; i < 2; ++i) c.samples[i][c.count] = pair[i];
+    if (++c.count < 5) return;
+    c.count = 0;
+    const float old_shift = c.shift(), old_pitch = c.foot[0].pitch;
+    for (int i = 0; i < 2; ++i) {
+        float heights[5], pitches[5], balls[5];
+        for (int j = 0; j < 5; ++j) {
+            heights[j] = c.samples[i][j].height;
+            pitches[j] = c.samples[i][j].pitch;
+            balls[j] = c.samples[i][j].ball;
+        }
+        std::sort(heights, heights+5);
+        std::sort(pitches, pitches+5);
+        c.foot[i].height = heights[2];
+        std::sort(balls,balls+5);
+        c.foot[i].ball = balls[2];
+        // Ignore small stance variations. Only pitch down for a sustained raised heel.
+        c.foot[i].pitch = pitches[2] > 0.075f ? std::min(pitches[2], 0.90f) : 0.0f;
+    }
+    // Require bilateral evidence for a platform. An isolated high ankle is
+    // a weight shift, not an outsole. Do not retain an old raised-shoe pitch
+    // after changing outfits.
+    const bool platform=std::min(c.foot[0].height-c.foot[0].flat,c.foot[1].height-c.foot[1].flat)>.155f*span ||
+                        std::min(c.foot[0].pitch,c.foot[1].pitch)>0.f;
+    if (!platform) {
+        for (auto& f:c.foot) {
+            f.height=f.flat;
+            f.ball=f.flat_ball;
+            f.pitch=0.f;
+        }
+    }
+    c.platform=platform;
+    c.provisional=false;
+    if (!c.measured || std::fabs(old_shift-c.shift()) > 0.004f || std::fabs(old_pitch-c.foot[0].pitch) > 0.05f)
+        PLOG("pose: contact model 0x%016llX idle ankles %.1f/%.1f mm, heel pitch %.1f/%.1f deg, balls %.1f/%.1f mm",
+             static_cast<unsigned long long>(c.model), c.foot[0].height*1000, c.foot[1].height*1000,
+             c.foot[0].pitch*180/kPi, c.foot[1].pitch*180/kPi, c.foot[0].ball*1000,c.foot[1].ball*1000);
+    c.measured = true;
+    c.logged = false;
+}
+
+// Preserve every leg segment and the authored motion, including pushing and flight.
+// Pitch the ankle locally, move the toe chain rigidly with its pivot and keep the
+// toe's authored orientation so the front of a heeled shoe stays flat.
+void apply_contact_pitch() {
+    for (const auto& f : contact.foot) {
+        if (f.pitch == 0 || f.toes.empty() || !g_s.rok[f.ankle] || !g_s.rok[f.toe]) continue;
+        float* q = &g_s.rq[4 * f.ankle];
+        float local[4], pitched[4], inv[4], delta[4];
+        qaxis(f.axis, f.pitch, local);
+        qmul(q, local, pitched);
+        qnorm(pitched);
+        qconj(q, inv);
+        qmul(pitched, inv, delta);
+        std::copy_n(pitched, 4, q);
+        float v[4]{}, tmp[4], moved[4];
+        for (int k = 0; k < 3; ++k) v[k] = g_s.rtr[3*f.toe+k] - g_s.rtr[3*f.ankle+k];
+        qconj(delta, inv);
+        qmul(delta, v, tmp);
+        qmul(tmp, inv, moved);
+        for (int j : f.toes)
+            if (g_s.rok[j])
+                for (int k = 0; k < 3; ++k) g_s.rtr[3*j+k] += moved[k] - v[k];
+    }
+}
+
+#include "grip.inl"
+
 void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     if (!(in.presentation_flags & 1)) {
         if (!g_s.flags_warned) {
@@ -1173,7 +1539,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
     if (!ent_ok) return;
     // 2026-12-09 transition: the character stays with the runtime across rides; re-sent only for another model, a
     // changed entity scale or a new runtime handle (recovery). Pre-warmed while idle when possible (prewarm_tick).
-    const float sc = entity_scale(ent);
+    const float size = rider_size(entity_scale(ent));
+    const float sc = entity_scale(ent)/size;
     if (g_s.char_set && (g_s.char_rt != in.rt || std::fabs(sc - g_s.char_scale) > 0.002f)) {
         PLOG("pose: character re-sent: %s (scale %.3f -> %.3f)", g_s.char_rt != in.rt ? "new runtime handle" : "entity scale changed",
              g_s.char_scale, sc);
@@ -1250,6 +1617,31 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         skel::hook_set_target(0);
         return;
     }
+    prepare_contact(in.model, entity_scale(ent), in.ped_lo, in.ped_hi);
+    if (!contact.logged || std::fabs(active_size-size)>.0005f || !g_s.pose_frames)
+        PLOG("pose: rider fit 0x%016llX %.4fx, deck %.1f x %.1f cm, runtime bind %.4f",
+             static_cast<unsigned long long>(in.model),size,90.21f*size,22.44f*size,sc);
+    active_size=size;
+    const auto pivot=in.ride ? rider_fit::anchor(*in.ride) : SvVec3{};
+    float shift_z=contact.shift()+contact_trim+(contact.compatible?(1.f-size)*kSourceAnkle:0.f);
+    if (contact.compatible && in.ride && std::strcmp(in.ride->state_utf8,"BipedGround")==0 &&
+        std::fabs(size-simulation_size)<.0005f && !contact.platform) {
+        const auto gap=[&](const ContactFit::Foot& f) {
+            const float floor=in.ride->skater_position.z;
+            const float z=g_s.mats[16*f.ankle+14]+rideclip::flight.delta.z;
+            const float toe=g_s.mats[16*f.toe+14]+rideclip::flight.delta.z;
+            return std::min(z-f.height,toe-f.ball)-floor+shift_z-contact_trim;
+        };
+        const float l=gap(contact.foot[0]),r=gap(contact.foot[1]);
+        const float settle=walking_settle(l,r,size);
+        shift_z+=settle;
+        static ULONGLONG next=0;
+        const auto now=GetTickCount64();
+        if (now>=next) {
+            next=now+1200;
+            PLOG("pose: walking support L/R %.1f/%.1f mm, settle %.1f mm",l*1000,r*1000,settle*1000);
+        }
+    }
     // pass 1: the runtime's world matrices -> model space, for every bone it poses
     LARGE_INTEGER tp;
     QueryPerformanceCounter(&tp);
@@ -1265,7 +1657,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         if (!finite) continue;
         float ax[3][3], t[3];
         const auto& offset=rideclip::flight.delta;
-        const float d[3] = {m[12]+offset.x-ent.t_world[0], m[13]+offset.y-ent.t_world[1], m[14]+offset.z-ent.t_world[2]};
+        const auto v=rider_fit::around({m[12]+offset.x,m[13]+offset.y,m[14]+offset.z},pivot,size/simulation_size);
+        const float d[3]={v.x-ent.t_world[0],v.y-ent.t_world[1],v.z-ent.t_world[2]+shift_z};
         for (int r = 0; r < 3; ++r) {  // model component r = dot(entity row r, world vector)
             t[r] = (ent.r[r][0] * d[0] + ent.r[r][1] * d[1] + ent.r[r][2] * d[2]) /
                    (ent.scale[r] != 0.0f ? ent.scale[r] : 1.0f);
@@ -1294,6 +1687,8 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
             g_body_at.store(GetTickCount64());
         }
     }
+    apply_contact_pitch();
+    apply_grip(in,ent);
     // GTA VI roll bones (the runtime moved them rigidly), measured always, replaced with pose_rolls=1
     apply_rolls();
     const ULONGLONG now = GetTickCount64();
@@ -1520,6 +1915,13 @@ void skate_tick(const TickIn& in, skel::Pose& p, bool have) {
         }
     }
     skel::hook_publish();
+    published_shift = shift_z;
+    if (!contact.logged || !g_s.pose_frames) {
+        contact.logged = true;
+        PLOG("pose: contact model 0x%016llX %s ankles %.1f/%.1f mm, trim %+.1f mm, applied Z %+.1f mm",
+             static_cast<unsigned long long>(contact.model), !contact.compatible ? "unsupported rig" : contact.platform ? "raised sole" : contact.measured ? "stable flat" : "rig estimate",
+             contact.foot[0].height*1000, contact.foot[1].height*1000, contact_trim*1000, shift_z*1000);
+    }
     ++g_s.pose_frames;
     ++g_s.published;
     if (g_s.clothes_diag_pending && !g_s.clothes_diag_running) {
@@ -1918,7 +2320,8 @@ void prewarm_tick(const TickIn& in) {
     if (!g_s.skel_complete) return;  // 2026-12-09 fix: never pre-warm a half-loaded skeleton
     skel::Entity ent{};
     if (!skel::read_entity(p, ent)) return;
-    const float sc = entity_scale(ent);
+    const float size = rider_size(entity_scale(ent));
+    const float sc = entity_scale(ent)/size;
     if (g_s.char_set && g_s.char_model == in.model && g_s.char_rt == in.rt && std::fabs(sc - g_s.char_scale) <= 0.002f &&
         (!g_s.skel_bone_key || g_s.sent_bones == p.total))  // 2026-12-09 anim-review: same bone count too
         return;  // already with the runtime
@@ -2057,6 +2460,8 @@ void init(const std::wstring& ini_path, const std::wstring& skate_dir, LogFn log
     g_s.diag_secs = std::clamp(ini_int("pose_diag_seconds", 0), 0, 600);
     g_s.diag_start_on = ini_int("pose_diag_start", 0) != 0;  // 2026-12-09 lifecycle
     g_s.log_verbose = ini_int("log_verbose", 0) != 0;        // 2026-12-10 review S10: "pose hook: last 1 s" lines
+    contact_trim = 0.001f * static_cast<float>(std::clamp(ini_int("pose_contact_trim_mm", 0), -100, 100));
+    auto_size=ini_int("board_auto_size",1)!=0;
     g_s.scale_skeleton = ini_int("pose_scale_skeleton", 1) != 0;
     g_s.twist_max_deg = static_cast<float>(std::clamp(ini_int("pose_twist_max_deg", 120), 0, 180));
     g_s.prewarm = ini_int("pose_prewarm", 1) != 0;  // 2026-12-09 transition
@@ -2128,7 +2533,30 @@ void request_test() { g_s.test_req.store(true); }
 void request_report() { g_s.report_req.store(true); }
 bool report_pending() { return g_s.report_req.load(); }
 
+float preflight_size(const TickIn& in) {
+    if (!auto_size || !board::skateboard_selected()) return 1.f;
+    skel::Pose p{};
+    skel::Entity ent{};
+    if (!resolve(in,p) || !g_s.skel_complete || !skel::read_entity(p,ent)) return 0.f;
+    return rider_size(entity_scale(ent));
+}
+void set_physics_size(float size) {
+    simulation_size = active_size = size;
+}
+float physics_scale() { return simulation_size; }
+float board_scale() { return active_size; }
+float contact_shift_z() { return published_shift; }
+
+void probe_before_start(const TickIn& in) {
+    if (!g_s.enabled.load() || g_s.test_on || g_s.skating_pose || !in.model || !in.contact_ground) return;
+    // Do not sample a published Skate pose or count the same GTA frame twice.
+    if (contact.ped_lo==in.ped_lo && contact.ped_hi==in.ped_hi && contact.model==in.model &&
+        ((contact.measured && !contact.provisional) || GetTickCount64()-contact.last<20)) return;
+    sample_contact(in);
+}
+
 void tick(const TickIn& in) {
+    published_shift = 0;
     if (in.report && g_s.report_req.exchange(false)) {
         skel::Pose p;
         if (resolve(in, p)) character_report(in, p);
@@ -2140,6 +2568,8 @@ void tick(const TickIn& in) {
         PLOG("pose: skating pose %s (menu)", en ? "ON" : "OFF");
     }
     const bool want_test = g_s.test_req.exchange(false);
+    if (en && in.contact_ground && in.model && !in.skating && !g_s.skating_pose &&
+        !want_test && !g_s.test_on) sample_contact(in);
     const bool need = want_test || g_s.test_on || (en && in.skating && in.rt) || g_s.skating_pose;
     if (need) {
         LARGE_INTEGER t0;

@@ -158,7 +158,7 @@ pub fn publish(index: GridIndex) {
 /// Skate-space line family for GTA lines `n . p = phase (mod spacing)`:
 /// Skate (x, z) = GTA (x, -y), so `n . p = nx * x - ny * z`.
 fn to_skate(f: svwc::surfaces::Family) -> SeamFamily {
-    SeamFamily { a: f.normal[0], b: -f.normal[1], spacing: f.spacing, phase: f.phase }
+    SeamFamily { a: f.normal[0], b: -f.normal[1], spacing: f.spacing / crate::coords::size(), phase: f.phase / crate::coords::size() }
 }
 
 /// Fills `frame.seam_grids` from the published grid under each wheel (wheel
@@ -179,7 +179,7 @@ pub fn apply_to_frame(frame: &mut Frame) {
     for (w, g) in grids.iter_mut().enumerate() {
         let base = 384 + 16 * w;
         let (Some(x), Some(y), Some(z)) = (f32_at(base), f32_at(base + 4), f32_at(base + 8)) else { continue };
-        let p = crate::coords::from_skate(Vec3::new(x, y, z));
+        let p = crate::coords::world(Vec3::new(x, y, z));
         *g = index.at(p).map(|fams| SeamGrid { families: fams.map(|f| f.map(to_skate)) });
     }
     frame.seam_grids = grids;

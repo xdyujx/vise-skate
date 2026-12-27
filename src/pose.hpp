@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 
+struct SvOutput;
 namespace skel {
 struct Pose;
 }
@@ -34,15 +35,26 @@ struct ReportIn {
 };
 
 struct TickIn {
+    const SvOutput* ride = nullptr;
     uint64_t ped_lo = 0, ped_hi = 0;  // player ped (16-byte handle), 0 = none
     uint64_t model = 0;               // GET_ENTITY_MODEL of the player (64-bit key), 0 = unknown
     bool skating = false;             // runtime ACTIVE this tick (after sv_get_output)
     void* rt = nullptr;               // sv_create handle (null = layer mode / no runtime)
     void* mod = nullptr;              // SkateVRuntime.dll HMODULE
     uint32_t presentation_flags = 1;  // the runtime's create flags (bit 0 = GTA renders the ped: pose published)
+    // Optional idle-only callback probes flat ground under an actual foot, in world space.
+    bool (*contact_ground)(float x, float y, float z, float& ground) = nullptr;
     const ReportIn* report = nullptr; // 0.7.1: non-null = write the character report this tick
 };
+void probe_before_start(const TickIn& in);
 void tick(const TickIn& in);
+// Visual world-space translation of the last published pose, for a carried board (tick thread).
+float contact_shift_z();
+float board_scale();
+float physics_scale();
+// Tick thread. Zero means the current skeleton is still loading.
+float preflight_size(const TickIn& in);
+void set_physics_size(float size);
 
 void set_enabled(bool on);  // menu toggle (atomic only)
 // 2026-12-10 gun aim (any thread, atomic only): on = the bones below SKEL_Spine3 (arms, neck, head) keep GTA's local

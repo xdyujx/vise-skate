@@ -37,6 +37,7 @@ pub struct Pad {
 }
 
 pub enum Job {
+    RiderSize(f32),
     /// The host found GTA's physics level (None: it is gone): the static map
     /// is read from it (`live.rs`).
     PhysicsLevel(Option<crate::live::Level>),
@@ -650,6 +651,8 @@ fn run(
 
     let mut session: Option<Session> = None;
     let mut audio_state = crate::audio::map::State::default();
+    coords::set_size(1.);
+    let mut requested_size = 1.0;
     let mut built_at = Vec3::ZERO;
     let mut builder_jobs: Option<mpsc::Sender<Vec3>> = None;
     let (built_send, built) = mpsc::channel::<Built>();
@@ -840,6 +843,7 @@ fn run(
         let mut track: Option<(Vec3, f32)> = None;
         for job in batch {
             match job {
+                Job::RiderSize(size) => requested_size = size,
                 Job::Track { at, heading } => track = Some((at, heading)),
                 Job::Activate {
                     spawn,
@@ -849,7 +853,30 @@ fn run(
                 } => {
                     set(shared, STATUS_ACTIVATING, "building Los Santos collision");
                     let t = std::time::Instant::now();
-                    let skate_spawn = coords::to_skate(spawn).to_array();
+                    let resized = (requested_size - coords::size()).abs() > 0.00001;
+                    if resized {
+                        // Only one build can be outstanding. Never install triangles
+                        // baked at the previous scale, even at this same spawn.
+                        if pending_centre.take().is_some() {
+                            let _discarded = built.recv_timeout(std::time::Duration::from_secs(20))
+                                .map_err(|e| format!("resize: draining collision job: {e}"))?;
+                        }
+                        coords::set_size(requested_size);
+                        stream_failed_at = None;
+                        skitch_smooth.clear();
+                        skitch_lines.clear();
+                        entity_proxies.clear();
+                        ped_proxies.clear();
+                        dynamic = Some(Vec::new());
+                        host_bodies = Some(Vec::new());
+                        grab_lines = Some(Vec::new());
+                        let mut sh = shared.lock().unwrap();
+                        sh.held.clear();
+                        sh.previous = None;
+                        sh.host_impulses.clear();
+                    }
+                    log(&format!("rider physics {:.5}x, clock 1.0x, rebuild {resized}", coords::size()));
+                    let skate_spawn = coords::point(spawn).to_array();
                     let skate_heading = coords::skate_heading(heading);
                     if session.is_none() {
                         // Cold path (no background preparation happened).
@@ -870,7 +897,7 @@ fn run(
                         session = Some(s);
                         audio_state = crate::audio::map::State::default();
                         built_at = spawn;
-                    } else if world::needs_recentre(built_at, spawn) {
+                    } else if resized || world::needs_recentre(built_at, spawn) {
                         let s = session.as_mut().expect("session");
                         // The working set may already be on its way here
                         // (tracked while driving): wait for it instead of
@@ -903,7 +930,7 @@ fn run(
                             }
                             pending_centre = None;
                         }
-                        if world::needs_recentre(built_at, spawn) {
+                        if resized || world::needs_recentre(built_at, spawn) {
                             // GTA's collision may not be readable at this
                             // moment: activate on the area already built.
                             match static_world.lock().unwrap().around(spawn) {
@@ -929,6 +956,7 @@ fn run(
                                         t.elapsed().as_millis()
                                     ));
                                 }
+                                Err(e) if resized => return Err(format!("resized collision unavailable: {e}")),
                                 Err(e) => log(&format!("collision for activation unavailable: {e}; activating on the area already built")),
                             }
                         }
@@ -986,9 +1014,9 @@ fn run(
                             log(&format!(
                                 "skitch line model {:08x}: {:.2} m above the underside ({}), {:.2} m wide",
                                 b.model,
-                                l.points[0][2] - under,
+                                l.points[0][2] * coords::size() - under,
                                 if b.grab_point.is_some() { "bumper_r" } else { "no bumper_r bone" },
-                                l.points[1][0] - l.points[0][0]
+                                (l.points[1][0] - l.points[0][0]) * coords::size()
                             ));
                         }
                     }
@@ -1023,7 +1051,7 @@ fn run(
                     }
                 }
                 Job::AddVelocity { gta, wheel_contact_only } => {
-                    let skate = coords::to_skate(gta);
+                    let skate = coords::to_skate(gta) / coords::size();
                     let queued = session
                         .as_mut()
                         .filter(|_| active)
@@ -1159,7 +1187,7 @@ fn run(
                         ));
                     }
                     let (at, heading) = (
-                        coords::to_skate(line.start).to_array(),
+                        coords::point(line.start).to_array(),
                         coords::skate_heading(line.heading),
                     );
                     // On foot, the line itself mounts with Y (the monitor
@@ -1213,6 +1241,8 @@ fn run(
                     set(shared, STATUS_READY, "ready");
                 }
                 Job::Step { dt, pad, aspect } => {
+                    // The host timestamps poses and replay samples at 60 ticks/second.
+                    // Never scale this clock with leg length or deck geometry.
                     steps_done += 1;
                     let Some(s) = session.as_mut().filter(|_| active) else {
                         continue;
@@ -1854,8 +1884,8 @@ fn exchange_impulses(
             size: std::mem::size_of::<crate::SvDynamicImpulse>() as u32,
             tag: i.tag & !crate::dynamic::DYNAMIC_TAG,
             tick,
-            point: v(i.point),
-            impulse: v(i.impulse),
+            point: v(i.point.map(|x| x * coords::size())),
+            impulse: v(i.impulse.map(|x| x * coords::size())),
             mass_kg: if inv > 0.0 { 1.0 / inv } else { 0.0 },
             reserved: 0,
             angular_velocity_change: v(spin),
@@ -1885,7 +1915,7 @@ fn bail_end_reason(r: &skate_host::bridge::bail::BailRecovery) -> &'static str {
 
 /// One runtime-log line for a velocity boost request (GTA space, m/s).
 fn boost_report_line(r: &skate_host::bridge::boost::VelocityBoostReport) -> String {
-    let g = |v: [f32; 3]| coords::from_skate(Vec3::from_array(v));
+    let g = |v: [f32; 3]| coords::velocity(Vec3::from_array(v));
     let (d, b, a) = (g(r.delta), g(r.deck_before), g(r.deck_after));
     if r.applied {
         format!(
@@ -1913,7 +1943,7 @@ struct BoostTrace {
 impl BoostTrace {
     const AT: [u32; 7] = [1, 3, 10, 20, 40, 60, 90];
     fn observe(&mut self, report: Option<&skate_host::bridge::boost::VelocityBoostReport>, pose: &Pose, log: &Log) {
-        let root = coords::from_skate(pose.root.w_axis.truncate());
+        let root = coords::world(pose.root.w_axis.truncate());
         if report.is_some_and(|r| r.applied) {
             *self = Self { ticks: 0, start: Some(root), peak_z: root.z };
         }
@@ -1921,7 +1951,7 @@ impl BoostTrace {
         self.ticks += 1;
         self.peak_z = self.peak_z.max(root.z);
         if Self::AT.contains(&self.ticks) {
-            let v = coords::from_skate(pose.velocity);
+            let v = coords::velocity(pose.velocity);
             log(&format!(
                 "velocity boost +{} ticks: {}, deck velocity ({:.2}, {:.2}, {:.2}) horizontal {:.2} m/s, root height \
                  {:+.2} m (peak {:+.2})",
@@ -2016,7 +2046,7 @@ fn prepare_session(
             at.x, at.y
         ));
     }
-    let skate_at = coords::to_skate(at).to_array();
+    let skate_at = coords::point(at).to_array();
     let skate_heading = coords::skate_heading(heading);
     let mut s = Session::new_tagged(
         data_root,
@@ -2300,6 +2330,21 @@ fn publish(
     if let Some((pos, _, _)) = p.camera {
         present_for_camera(&mut mesh, coords::from_skate(pos));
     }
+    // Keep unit basis columns in every matrix. Only its origin is a length.
+    let scale = coords::size();
+    let place = |mut m: Mat4| {
+        m.w_axis = (m.w_axis.truncate() * scale).extend(m.w_axis.w);
+        m
+    };
+    let mut character_pose = character_pose;
+    let mut xray = xray;
+    if scale != 1. {
+        for m in Arc::make_mut(&mut character_pose) { *m = place(*m); }
+        for tri in &mut mesh { for p in &mut tri.points { *p *= scale; } }
+        for vertex in &mut xray { vertex.position *= scale; }
+    }
+    let board_pose = board_pose.map(|b| b.map(place));
+    let board_entity = board_entity.map(place);
     let score = s.score();
     if !score.trick_name.is_empty() && tricks.last() != Some(&score.trick_name) {
         tricks.push(score.trick_name.clone());
@@ -2313,12 +2358,13 @@ fn publish(
         .map(|(tag, point, normal)| {
             (
                 tag,
-                coords::from_skate(Vec3::from_array(point)),
+                coords::world(Vec3::from_array(point)),
                 coords::basis() * Vec3::from_array(normal),
             )
         })
         .collect();
     let (root, root_rotation) = coords::transform_from_skate(p.root);
+    let root = root * scale;
     let forward = root_rotation * (coords::basis() * Vec3::Z);
     let (deck, deck_q) = s.deck();
     let snap = Snapshot {
@@ -2326,12 +2372,12 @@ fn publish(
         root,
         root_rotation,
         heading: coords::gta_heading(forward),
-        deck: coords::from_skate(Vec3::from_array(deck)),
+        deck: coords::world(Vec3::from_array(deck)),
         deck_rotation: coords::rotation_from_skate(Quat::from_array(deck_q)),
-        velocity: coords::basis() * p.velocity,
+        velocity: coords::velocity(p.velocity),
         camera: p.camera.map(|(pos, basis, fov)| {
             let b = coords::basis();
-            (coords::from_skate(pos), b * basis.z_axis, fov)
+            (coords::world(pos), b * basis.z_axis, fov)
         }),
         state: p.state,
         score,
@@ -2350,14 +2396,16 @@ fn publish(
             .into_iter()
             .map(|mut c| {
                 let g = |v: [f32; 3]| coords::from_skate(Vec3::from_array(v)).to_array();
-                c.center = g(c.center);
-                c.axes = c.axes.map(g);
+                c.center = coords::world(Vec3::from_array(c.center)).to_array();
+                c.radius *= scale;
+                c.half_extents = c.half_extents.map(|v| v * scale);
+                c.axes = c.axes.map(|v| if c.kind == 3 { g(v).map(|a| a * scale) } else { g(v) });
                 c
             })
             .collect(),
         quirk: {
             let q = s.quirk_state();
-            let g = |v: [f32; 3]| coords::basis() * Vec3::from_array(v);
+            let g = |v: [f32; 3]| coords::velocity(Vec3::from_array(v));
             let l = q.last_launch.unwrap_or_default();
             Quirk {
                 board_state: q.board_state,

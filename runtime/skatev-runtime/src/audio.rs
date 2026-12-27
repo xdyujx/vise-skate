@@ -295,9 +295,10 @@ pub fn on_tick(s: &skate_host::bridge::Session, pose: &skate_host::bridge::Pose,
         return;
     }
     let (deck, _) = s.deck();
-    let deck = crate::coords::from_skate(Vec3::from_array(deck));
+    let deck = crate::coords::world(Vec3::from_array(deck));
     let (root, _) = crate::coords::transform_from_skate(pose.root);
-    let velocity = crate::coords::basis() * pose.velocity;
+    let root = root * crate::coords::size();
+    let velocity = crate::coords::velocity(pose.velocity);
     let mut frame = state.frame(s);
     crate::surfaces::apply_to_frame(&mut frame);
     crate::ground::apply_to_frame(&mut frame);

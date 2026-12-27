@@ -45,6 +45,9 @@ void prewarm();
 // Every tick. `out`: the runtime's output while skating is ACTIVE, else nullptr. `rt_mod` / `rt`: the runtime DLL and
 // its sv_create handle (nullptr when not loaded or not live), for sv_lifecycle_get_state (board in hand: placed at the
 // runtime's carried board transform, or attached to the right hand / hidden; ini board_in_hand, PORT.md 21c).
+bool skateboard_selected();
+struct GripFrame { vise::Vec3 centre{}, axis[3]{}; };
+bool grip_frame(const SvOutput* out, GripFrame& g);
 void tick(const SvOutput* out, HMODULE rt_mod, const void* rt);
 
 // Menu row "Board: ...": the callback only sets an atomic; the tick spawns a test board in front of the player when

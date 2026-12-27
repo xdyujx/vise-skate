@@ -268,11 +268,11 @@ impl Obs {
     /// (Skate's root -Z, checked against travel on flat ground).
     pub fn from_pose(pose: &skate_host::bridge::Pose) -> Self {
         let root = pose.root.w_axis.truncate();
-        let velocity = crate::coords::from_skate(pose.velocity);
+        let velocity = crate::coords::velocity(pose.velocity);
         let facing = crate::coords::from_skate(pose.root.transform_vector3(-Vec3::Z));
         let flat = Vec3::new(velocity.x, velocity.y, 0.);
         Self {
-            pos: crate::coords::from_skate(root),
+            pos: crate::coords::world(root),
             forward: if flat.length() > 1.0 { flat } else { facing },
             rolling: pose.state == "PhysicsGround",
         }

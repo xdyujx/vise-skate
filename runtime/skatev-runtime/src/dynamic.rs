@@ -44,7 +44,7 @@ impl HostBody {
     }
 
     pub fn transform(&self, t: &svwc::Tri) -> ([[f32; 3]; 3], u32) {
-        let mut points = t.v.map(|p| coords::to_skate(self.position + self.axes[0]*p[0] + self.axes[1]*p[1] + self.axes[2]*p[2]).to_array());
+        let mut points = t.v.map(|p| coords::point(self.position + self.axes[0]*p[0] + self.axes[1]*p[1] + self.axes[2]*p[2]).to_array());
         if self.axes[0].cross(self.axes[1]).dot(self.axes[2]) < 0. { points.swap(1, 2); }
         (points, self.fallback.tag | DYNAMIC_TAG)
     }
@@ -127,6 +127,7 @@ impl Templates {
     /// inertia multiplier for vehicles. Peds are excluded (separate path).
     pub fn proxies(&self, bodies: &[HostBody]) -> Vec<skate_host::bridge::HostBody> {
         let mut out = Vec::new();
+        let size = coords::size();
         for b in bodies {
             let Some((linear, angular)) = b.velocity else { continue };
             let kind = (b.fallback.tag >> 28) & 0x7;
@@ -150,6 +151,8 @@ impl Templates {
             };
             let (inverse_mass, inverse_inertia) = match mass {
                 Some(m) => {
+                    // Mass remains in kg. Use the same lengths as the collision mesh.
+                    let half = half / size;
                     let h2 = half * half;
                     let i = Vec3::new(h2.y + h2.z, h2.x + h2.z, h2.x + h2.y) * (m.kg / 3.0) * m.inertia_multiplier;
                     let inv = |v: f32| if v > 1e-6 { 1.0 / v } else { 0.0 };
@@ -162,9 +165,9 @@ impl Templates {
             let q = Quat::from_mat3(&basis).normalize();
             out.push(skate_host::bridge::HostBody {
                 tag: b.fallback.tag | DYNAMIC_TAG,
-                position: coords::to_skate(centre).to_array(),
+                position: coords::point(centre).to_array(),
                 orientation: q.to_array(),
-                linear_velocity: coords::to_skate(linear).to_array(),
+                linear_velocity: coords::to_skate(linear / size).to_array(),
                 angular_velocity: coords::to_skate(angular).to_array(),
                 inverse_mass,
                 inverse_inertia,
@@ -196,6 +199,7 @@ impl Templates {
 
     pub fn grab_lines(&self, bodies: &[HostBody]) -> Vec<skate_host::bridge::GrabLine> {
         let mut out = Vec::new();
+        let size = coords::size();
         for b in bodies {
             if (b.fallback.tag >> 28) & 0x7 != 0 { continue; }
             let m = bevy_math::Mat3::from_cols(b.axes[0], b.axes[1], b.axes[2]);
@@ -219,9 +223,9 @@ impl Templates {
             let (linear, _) = b.velocity.unwrap_or((Vec3::ZERO, Vec3::ZERO));
             out.push(skate_host::bridge::GrabLine {
                 tag: b.fallback.tag | DYNAMIC_TAG,
-                frame: [row(b.axes[0]), row(b.axes[1]), row(b.axes[2]), row(b.position)],
-                velocity: row(linear),
-                points: [[lo.x, lo.y - self.standoff, z, 0.0], [hi.x, lo.y - self.standoff, z, 0.0]],
+                frame: [row(b.axes[0]), row(b.axes[1]), row(b.axes[2]), row(b.position / size)],
+                velocity: row(linear / size),
+                points: [lo.x, hi.x].map(|x| [x / size, (lo.y - self.standoff) / size, z / size, 0.0]),
                 approach: [0.0, -1.0, 0.0, 0.0],
             });
         }
@@ -367,7 +371,7 @@ pub fn box_triangles(b: &HostBox) -> [([[f32; 3]; 3], u32); 12] {
             sy * b.half_extents.y,
             sz * b.half_extents.z,
         );
-        coords::to_skate(b.center + b.rotation * local).to_array()
+        coords::point(b.center + b.rotation * local).to_array()
     };
     // Quads listed counterclockwise seen from outside (GTA space).
     let quads: [[(f32, f32, f32); 4]; 6] = [
@@ -499,6 +503,37 @@ mod tests {
         let l = &t.grab_lines(&[boxed])[0];
         assert!((l.points[0][0] + 1.0).abs() < 1e-5 && (l.points[1][0] - 1.0).abs() < 1e-5);
         assert!((l.points[0][1] + 2.5).abs() < 1e-5 && l.points[0][2].abs() < 1e-5);
+    }
+
+    #[test]
+    fn rider_scale_keeps_vehicle_contacts_and_skitch_line_on_the_same_body() {
+        let mut templates = Templates::new(Path::new("unused.svwc"));
+        templates.masses = parse_masses("00000001 3 1 1 1 0 0 0");
+        templates.standoff = 0.25;
+        let position = Vec3::new(4.0, 6.0, 2.0);
+        let fallback = HostBox { tag: 4, center: position, rotation: Quat::IDENTITY, half_extents: Vec3::ONE };
+        let bodies = [HostBody {
+            model: 1, position, axes: [Vec3::X, Vec3::Y, Vec3::Z], fallback, allow_box: true,
+            velocity: Some((Vec3::Y * 3.0, Vec3::Z * 2.0)), grab_point: Some(position),
+        }];
+        let face = svwc::Tri { v: [[-1.,-1.,1.], [1.,-1.,1.], [1.,1.,1.]], material: 3 };
+        coords::set_size(0.25);
+        let proxy = &templates.proxies(&bodies)[0];
+        let line = &templates.grab_lines(&bodies)[0];
+        let mesh = bodies[0].transform(&face);
+        let bounds = box_triangles(&fallback);
+        coords::set_size(1.0);
+        assert_eq!(mesh, bounds[0]);
+        assert_eq!(mesh.0[0], [12.0, 12.0, -20.0]);
+        assert_eq!(proxy.position, [16.0, 8.0, -24.0]);
+        assert_eq!(proxy.linear_velocity, [0.0, 0.0, -12.0]);
+        assert_eq!(proxy.angular_velocity, [0.0, 2.0, 0.0]);
+        assert_eq!(proxy.inverse_mass, 1.0 / 3.0);
+        assert_eq!(proxy.inverse_inertia, [1.0 / 32.0; 3]);
+        assert_eq!(line.frame[3][..3], proxy.position);
+        assert_eq!(line.velocity[..3], proxy.linear_velocity);
+        assert_eq!(line.points[0], [-4.0, -5.0, 0.0, 0.0]);
+        assert_eq!(line.frame[1], [0.0, 0.0, -1.0, 0.0]);
     }
 
     #[test]

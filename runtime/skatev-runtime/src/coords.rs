@@ -12,6 +12,32 @@
 //! Skate expects. The axis map is a proper rotation, so winding is preserved.
 use bevy_math::{Mat3, Mat4, Quat, Vec3};
 
+// GTA metres per Skate metre. Only changed by the worker between rides,
+// after draining the previous collision build. Readers include the terrain
+// builder and wheel material sampler. Direction vectors stay unit length.
+#[cfg(not(test))]
+static SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1f32.to_bits());
+#[cfg(test)]
+thread_local! { static SIZE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) }; }
+
+pub fn set_size(s: f32) {
+    #[cfg(not(test))]
+    SIZE.store(s.to_bits(), std::sync::atomic::Ordering::Release);
+    #[cfg(test)]
+    SIZE.set(s);
+}
+pub fn size() -> f32 {
+    #[cfg(not(test))]
+    return f32::from_bits(SIZE.load(std::sync::atomic::Ordering::Acquire));
+    #[cfg(test)]
+    return SIZE.get();
+}
+pub fn point(p: Vec3) -> Vec3 { to_skate(p) / size() }
+pub fn world(p: Vec3) -> Vec3 { from_skate(p) * size() }
+// One simulation second is one host second at every size. Linear
+// velocities follow the length conversion; angular velocities do not.
+pub fn velocity(v: Vec3) -> Vec3 { from_skate(v) * size() }
+
 pub fn to_skate(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, -p.y)
 }
@@ -120,4 +146,19 @@ mod tests {
         let r = gta_camera_rotation(Vec3::new(-1.0, 0.0, 1.0));
         assert!((r.x - 45.0).abs() < 1e-3 && (r.z - 90.0).abs() < 1e-3);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rider_scale_preserves_motion_per_board_length() {
+    for s in [0.53934, 0.804, 1., 1.93968] {
+        set_size(s);
+        let spawn = Vec3::new(-5267., 3572., 64.);
+        assert!(world(point(spawn)).distance(spawn) < 0.001);
+        let time = 0.25;
+        let delta = world(Vec3::Y * (-4.905 * time*time));
+        assert!((delta.z / s + 4.905 * 0.25 * 0.25).abs() < 1e-5);
+        assert!((velocity(Vec3::Y * 4.).z - 4. * s).abs() < 1e-5);
+    }
+    set_size(1.);
 }

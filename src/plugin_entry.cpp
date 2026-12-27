@@ -534,6 +534,15 @@ struct Runtime {
     SvGetStatusTextFn status_text = nullptr;
     // optional
     SvSetHostWorldFn set_host_world = nullptr;
+    using SetRiderSize = uint32_t (__cdecl*)(void*, float);
+    SetRiderSize set_rider_size = nullptr;
+    struct Rider {
+        float size = 1.f, candidate = 0.f;
+        uint64_t model = 0, candidate_model = 0;
+        ULONGLONG next_check = 0;
+        bool restarting = false, in_hand = false;
+        SvSpawn resume{};
+    } rider;
     SvLifecycleTrackFn track = nullptr;
     SvLifecycleEnterFn enter = nullptr;          // 2026-12-09 lifecycle: start off the board, board in hand
     SvLifecycleGetStateFn get_state = nullptr;   // 2026-12-09 lifecycle: phase / possession / Skate state
@@ -1033,6 +1042,8 @@ void load_runtime(Plugin& p) {
     LOGI("Motion source: %s", r.tick_output ? "exact ticks available" : "legacy blended output");
     sym(r.mod, r.status_text, "sv_get_status_text", &missing);
     sym(r.mod, r.set_host_world, "sv_set_host_world", nullptr);
+    sym(r.mod, r.set_rider_size, "sv_set_rider_size", nullptr);
+    LOGI("rider physics: sv_set_rider_size %s", r.set_rider_size ? "available" : "missing (visual fit only)");
     sym(r.mod, r.track, "sv_lifecycle_track", nullptr);
     sym(r.mod, r.enter, "sv_lifecycle_enter", nullptr);          // 2026-12-09 lifecycle (optional)
     sym(r.mod, r.get_state, "sv_lifecycle_get_state", nullptr);  // 2026-12-09 lifecycle (optional)
@@ -1097,6 +1108,8 @@ void create_runtime(Plugin& p) {
         return;
     }
     r.rt = h;
+    r.rider = {};
+    pose::set_physics_size(1.f);
     r.camera_sent = -1;
     LOGI("sv_create(data %s, cache %s, log %s, flags %u) -> %p", root.c_str(), cache.c_str(),
          logp.empty() ? "-" : logp.c_str(), p.cfg.presentation_flags, h);
@@ -2117,6 +2130,7 @@ bool g_goto_teleported = false;  // 2026-12-09: set when the marker return lands
 // put away (hidden, kept) instead of dropped on the ground; every other stop (bail, fall guard, error) leaves it to
 // board_on_stop as before.
 void stop_skating(const char* why, bool put_away = false) {
+    g->run.rider.restarting = false;
     rideclip::flight={};
     rideclip::clear();
     photo_guard::live={};
@@ -2182,6 +2196,124 @@ void stop_skating(const char* why, bool put_away = false) {
 // (GTA's ground probe under the ped finds the map ground below the car).
 float g_start_z_override = NAN;
 
+uint64_t entity_model(const vise::NativeHandle& h);
+
+float measure_rider(const vise::NativeHandle& ped, uint64_t model) {
+    if (!pose::enabled() || !pose::publish() || !(g->cfg.presentation_flags & 1u) ||
+        !board::skateboard_selected()) return 1.f;
+    if (!model) return 0.f;
+    pose::TickIn in;
+    in.ped_lo = ped.lo;
+    in.ped_hi = ped.hi;
+    in.model = model;
+    in.rt = g->run.rt;
+    in.mod = g->run.mod;
+    in.presentation_flags = g->cfg.presentation_flags;
+    in.skating = g->skate == SkateState::active;
+    const float size = pose::preflight_size(in);
+    return std::isfinite(size) && size > 0.f ? size : 0.f;
+}
+
+// READY only. The runtime keeps GTA metres at the ABI, including collision and camera output.
+bool configure_rider(const vise::NativeHandle& ped) {
+    Runtime& r = g->run;
+    if (!r.set_rider_size) {
+        pose::set_physics_size(1.f);
+        return true;
+    }
+    const auto model = entity_model(ped);
+    float size = measure_rider(ped, model);
+    if (!size) size = model && model == r.rider.model ? r.rider.size : 1.f;
+    uint32_t ok = 0;
+    auto set = [&] { ok = r.set_rider_size(r.rt, size); };
+    if (!guarded(set)) return runtime_fault("sv_set_rider_size"), false;
+    if (!ok) {
+        LOGW("rider physics: runtime refused size %.4f, activation cancelled", size);
+        return false;
+    }
+    r.rider = {};
+    r.rider.size = size;
+    r.rider.model = model;
+    r.rider.next_check = GetTickCount64() + 250;
+    pose::set_physics_size(size);
+    LOGI("rider physics: model %016llX size %.4fx accepted", static_cast<unsigned long long>(model), size);
+    return true;
+}
+
+// Keep the hold and camera while the worker suspends. Never block a script tick waiting for READY.
+void check_rider_change(const vise::NativeHandle& ped, const SvOutput& out, ULONGLONG now) {
+    Runtime& r = g->run;
+    auto& fit = r.rider;
+    if (!r.set_rider_size || now < fit.next_check || !g->hold.held || rideclip::playing || rideclip::flight.on) return;
+    fit.next_check = now + 250;
+    const bool walking = std::strcmp(out.state_utf8, "BipedGround") == 0;
+    if (!walking && std::strcmp(out.state_utf8, "PhysicsGround") != 0) {
+        fit.candidate = 0.f;
+        return;
+    }
+    const auto model = entity_model(ped);
+    const float size = measure_rider(ped, model);
+    // Other boards and disabled auto sizing use stock physics. Changing between
+    // unscaled models needs only the normal character refresh in pose::tick.
+    if (!model || !size || std::fabs(size - fit.size) < .002f) {
+        fit.candidate = 0.f;
+        return;
+    }
+    if (model != fit.candidate_model || std::fabs(size - fit.candidate) >= .002f) {
+        fit.candidate = size;
+        fit.candidate_model = model;
+        return;
+    }
+    auto at = out.skater_position;
+    // Activation takes the contact point, while the riding root is above
+    // the ground. Keep the deck at rest on the same patch of slope.
+    if (!walking) {
+        const auto& q = out.board_rotation;
+        at.z = out.board_position.z - .087f * fit.size * (1.f - 2.f*(q.x*q.x + q.y*q.y));
+    }
+    const float heading = heading_rad(ped) * kRadToDeg;
+    if (!std::isfinite(at.x + at.y + at.z + heading)) return;
+    uint32_t ok = 0;
+    auto suspend = [&] { ok = r.deactivate(r.rt); };
+    if (!guarded(suspend)) runtime_fault("sv_deactivate");
+    if (!ok) return stop_skating("rider resize suspend failed");
+    LOGI("rider physics: grounded change %.4fx -> %.4fx, restarting", fit.size, size);
+    fit.resume = {sizeof(SvSpawn), at, heading, g->cfg.aspect};
+    fit.in_hand = walking && g->cfg.lifecycle && r.enter;
+    fit.restarting = true;
+    g->skate = SkateState::activating;
+    g->skate_since = now;
+    rideclip::clear();
+}
+
+void resume_rider(const vise::NativeHandle& ped) {
+    Runtime& r = g->run;
+    if (GetTickCount64() - g->skate_since > 5000) return stop_skating("rider resize timeout");
+    SvOutput state{};
+    if (!rt_output(state) || state.status == SV_STATUS_ERROR) return stop_skating("rider resize failed");
+    if (state.status != SV_STATUS_READY) return;
+    const auto spawn = r.rider.resume;
+    const bool in_hand = r.rider.in_hand;
+    if (!configure_rider(ped)) return stop_skating("rider resize refused");
+    uint32_t ok = 0;
+    auto activate = [&] { ok = in_hand ? r.enter(r.rt, &spawn) : r.activate(r.rt, &spawn); };
+    if (!guarded(activate)) runtime_fault(in_hand ? "sv_lifecycle_enter" : "sv_request_activate");
+    if (!ok) return stop_skating("rider resize activation failed");
+    g->life_session = g->life_session || in_hand;
+    g->spawn_at = {spawn.position.x, spawn.position.y, spawn.position.z};
+    g->stale_skips = 0;
+    g->skate_since = GetTickCount64();
+}
+
+namespace bail { bool active(); }
+
+bool contact_floor(float x,float y,float z,float& ground) {
+    vise::Vec3 normal{};
+    if (!ground_probe(x,y,z+.20f,ground,&normal) &&
+        !ground_probe(x,y,z+.85f,ground,&normal)) return false;
+    return normal.z>=.988f;
+}
+
 void start_skating(const char* why = "user", bool on_board = false) {
     Runtime& r = g->run;
     const float z_override = g_start_z_override;
@@ -2205,7 +2337,7 @@ void start_skating(const char* why = "user", bool on_board = false) {
     }
     SvOutput o{};
     if (rt_output(o) && o.status == SV_STATUS_ERROR) recover_runtime("start asked");  // 0.8.3
-    if (!rt_output(o) || (o.status != SV_STATUS_READY && o.status != SV_STATUS_ACTIVE)) {
+    if (!rt_output(o) || o.status != SV_STATUS_READY) {
         if (r.live() && o.status == SV_STATUS_LOADING) {
             r.start_pending_until = GetTickCount64() + 45000;
             LOGI("start: runtime loading (%s): starts as soon as it is READY (up to 45 s)", rt_status_text().c_str());
@@ -2219,6 +2351,17 @@ void start_skating(const char* why = "user", bool on_board = false) {
     if (const char* blk = blocked(ped)) {
         LOGW("start refused (%s): %s", why, blk);
         return;
+    }
+    if (pose::enabled() && !g->hold.held && !bail::active() &&
+        ent_bool(nh::IS_PED_ON_FOOT,ped,"IS_PED_ON_FOOT")) {
+        const float speed=react::speed(ped);
+        if (speed>=0.f && speed<.045f) {
+            pose::TickIn probe;
+            probe.ped_lo=ped.lo; probe.ped_hi=ped.hi;
+            probe.model=entity_model(ped);
+            probe.contact_ground=contact_floor;
+            pose::probe_before_start(probe);
+        }
     }
     transition::begin("start");  // 2026-12-09 transition: timing window (PORT.md section 33)
     const vise::Vec3 at = coords(ped);
@@ -2235,6 +2378,7 @@ void start_skating(const char* why = "user", bool on_board = false) {
     sp.aspect_ratio = g->cfg.aspect;
     if (g->smp.st == SampleState::idle && (!g->smp.have || std::hypot(at.x - g->smp.last_cx, at.y - g->smp.last_cy) > 8.0f))
         sample_begin("start");
+    if (!configure_rider(ped)) return;
     uint32_t ok = 0;
     // 2026-12-09 lifecycle: off the board, board in hand (sv_lifecycle_enter, same spawn and status rules); the old
     // on-board activation when lifecycle=0, the export is missing, on_board, or the enter is refused.
@@ -3180,6 +3324,7 @@ void skate_tick(const SvPad& pad, float dt) {
     const vise::NativeHandle ped = player_ped();
     if (const char* why = blocked(ped)) return stop_skating(why);
     if (g->cfg.suppress_controls) suppress_controls(g->cfg.camera);
+    if (r.rider.restarting) return resume_rider(ped);
     // Measure actual script update intervals separately from the game's
     // time scale. Fixed storage keeps allocations out of this hot path.
     auto pacing=[](float wall,int mode){
@@ -3225,6 +3370,7 @@ void skate_tick(const SvPad& pad, float dt) {
         sp.heading_degrees=flight.az*kRadToDeg;
         sp.aspect_ratio=g->cfg.aspect;
         uint32_t ok=0;
+        if (!configure_rider(ped)) return stop_skating("noclip rider size refused");
         auto resume=[&]{ok=r.activate(r.rt,&sp);};
         if(!guarded(resume) || !ok) return stop_skating("noclip resume failed");
         g->spawn_at={at.x,at.y,at.z};
@@ -3378,6 +3524,7 @@ void skate_tick(const SvPad& pad, float dt) {
     cam_update(rideclip::visual ? rideclip::display.out:o);
     fall_guard_tick(o, dt);  // 0.6.0: may stop skating (respawn); nothing below uses runtime state
     if (g->skate == SkateState::off) return;
+    check_rider_change(ped, o, now);
     if (now >= g->next_out_log) {
         g->next_out_log = now + 2000;
         const vise::Vec3 at = coords(ped);
@@ -5504,6 +5651,9 @@ void tick_body() {
         // terrain sample at the replay position.
         if(!rideclip::playing || p.smp.st==SampleState::probing)sample_tick();
     }
+    // hold_tick queues a stop for next tick on a ped change. Do not publish
+    // the outgoing rider's pose to the incoming skeleton in this frame.
+    const bool changing_rider=p.hold.held && !same(p.hold.ped,player_ped());
     hold_tick();
     {
         perf::Scope sc(perf::kStep);
@@ -5518,10 +5668,42 @@ void tick_body() {
         if (r & kRPoseHookTest) pose::request_test();
         const vise::NativeHandle pp = player_ped();
         pose::TickIn pin;
+        pin.ride = rideclip::visual ? &rideclip::display.out : &p.out;
         pin.ped_lo = pp.lo;
         pin.ped_hi = pp.hi;
-        pin.skating = p.skate == SkateState::active && p.run.live();
+        pin.skating = !changing_rider && p.skate == SkateState::active && p.run.live();
         pin.model = pin.skating ? entity_model(pp) : 0;
+        // Learn contact from GTA's own standing animation. Never sample a Skate pose, including bail recovery.
+        static ULONGLONG next_contact = 0;
+        const ULONGLONG contact_now = GetTickCount64();
+        if (p.skate != SkateState::off || bail::active()) next_contact = contact_now + 600;
+        else if (pp.lo && pose::enabled() && contact_now >= next_contact) {
+            next_contact = contact_now + 65;
+            const float speed = react::speed(pp);
+            if (speed >= 0.0f && speed < 0.045f && ent_bool(nh::IS_PED_ON_FOOT, pp, "IS_PED_ON_FOOT")) {
+                pin.model = entity_model(pp);
+                pin.contact_ground = contact_floor;
+            }
+        }
+        // Opt-in local integration test. Start once after a standing sample
+        // window, without the input driver, a test server or a saved setting.
+        static bool stance_test=[] {
+            wchar_t v[2]{};
+            return GetEnvironmentVariableW(L"VISE_SKATE_TEST_STANCE",v,2)==1 && v[0]==L'1';
+        }();
+        if (stance_test) {
+            static ULONGLONG standing_since=0;
+            if (p.skate!=SkateState::off) stance_test=false;
+            else if (game_pause || vise_open || bail::active() || p.hold.held || forge::wants_pad())
+                standing_since=0;
+            else if (pin.contact_ground && pin.model) {
+                if (!standing_since) standing_since=contact_now;
+                if (contact_now-standing_since>=3500 && !blocked(pp) && !frozen(pp)) {
+                    stance_test=false;
+                    start_skating("stance test",true);
+                }
+            }
+        }
         if (!pin.model && p.skate == SkateState::off && pose::wants_model()) pin.model = entity_model(pp);  // 2026-12-09 transition: idle pre-warm
         pin.rt = p.run.live() ? p.run.rt : nullptr;
         pin.mod = p.run.mod;

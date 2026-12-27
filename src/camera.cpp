@@ -6,6 +6,7 @@
 
 #include "ride_replay.hpp"
 #include "camera.hpp"
+#include "pose.hpp"
 
 #include "board.hpp"       // 2026-12-09 lifecycle: board::game_image() (shared image lookup)
 #include "transition.hpp"  // 2026-12-09 transition timing
@@ -210,13 +211,14 @@ bool finite3(const SvVec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) 
 // GTA heading convention: yaw h looks along (-sin h, cos h).
 float yaw_of(float dx, float dy) { return std::atan2(-dx, dy); }
 
-Pose host_pose(const SvOutput& o, float dt) {
+Pose host_pose(const SvOutput& o, float dt, float scale) {
     State& s = S();
     const Cfg& c = s.cfg;
     const SvVec3 t = finite3(o.skater_position) ? o.skater_position : o.board_position;
     const float vx = std::isfinite(o.velocity.x) ? o.velocity.x : 0.0f;
     const float vy = std::isfinite(o.velocity.y) ? o.velocity.y : 0.0f;
-    const float speed = std::sqrt(vx * vx + vy * vy);
+    // Keep the chase springs and speed thresholds in reference rider units.
+    const float speed = std::sqrt(vx * vx + vy * vy) / scale;
     const float facing = wrap((o.skater_heading_degrees + c.heading_offset) * kDeg);
     if (!s.init) {
         s.fx = t.x, s.fy = t.y, s.fz = t.z;
@@ -234,12 +236,14 @@ Pose host_pose(const SvOutput& o, float dt) {
     const float k = std::clamp(speed / std::max(c.full_speed, 0.1f), 0.0f, 1.0f);
     s.dist += (c.distance_slow + (c.distance - c.distance_slow) * k - s.dist) * approach(c.dist_lag, dt);
     Pose p;
-    p.x = s.fx + std::sin(s.yaw) * s.dist;  // behind = minus forward (-sin, cos)
-    p.y = s.fy - std::cos(s.yaw) * s.dist;
-    p.z = s.fz + c.height;
+    const float distance = s.dist * scale;
+    p.x = s.fx + std::sin(s.yaw) * distance;  // behind = minus forward (-sin, cos)
+    p.y = s.fy - std::cos(s.yaw) * distance;
+    p.z = s.fz + c.height * scale;
+    // Probe the scaled camera point, keeping the configured clearance in GTA metres.
     float gz = NAN;
     if (ground_z(p.x, p.y, p.z + 0.5f, gz) && p.z < gz + c.ground_clearance) p.z = gz + c.ground_clearance;
-    const float lx = s.fx - p.x, ly = s.fy - p.y, lz = s.fz + c.look_height - p.z;
+    const float lx = s.fx - p.x, ly = s.fy - p.y, lz = s.fz + c.look_height * scale - p.z;
     p.yaw = yaw_of(lx, ly);
     p.pitch = std::atan2(lz, std::sqrt(lx * lx + ly * ly)) + c.pitch * kDeg;
     p.fov = c.fov + c.fov_speed * k;
@@ -956,7 +960,9 @@ void update(const SvOutput& o) {
     }
     // runtime / auto: Skate's camera whenever the runtime publishes one; otherwise (and for "host") the chase camera.
     const Source want = s.cfg.source != Source::host && valid ? Source::runtime : Source::host;
-    const Pose hp = host_pose(o, dt);  // always computed, so a switch to the host camera starts warm
+    // The runtime camera is already in GTA coordinates, including its collision adjustment.
+    const float scale = board::skateboard_selected() && pose::enabled() && pose::publish() ? pose::board_scale() : 1.f;
+    const Pose hp = host_pose(o, dt, scale);  // keep the fallback warm across source changes
     Pose p = want == Source::runtime ? runtime_pose(o) : hp;
     if (want != s.used) {
         CLOGI("source %s -> %s", source_name(s.used), source_name(want));
@@ -991,7 +997,7 @@ void update(const SvOutput& o) {
     }
     if (s.match_off != 0.0f) {
         const float sp = std::sqrt(o.velocity.x * o.velocity.x + o.velocity.y * o.velocity.y);
-        if (sp > 1.0f) s.match_moving = true;
+        if (sp > scale) s.match_moving = true;  // one reference metre per second
         if (s.match_moving) {
             const float k = std::clamp(dt / std::max(s.cfg.match_ease_s, 0.05f), 0.0f, 1.0f);
             s.match_off = std::fabs(s.match_off) < 0.002f ? 0.0f : s.match_off * (1.0f - k);
@@ -1009,6 +1015,34 @@ void update(const SvOutput& o) {
         p.x=o.camera_position.x; p.y=o.camera_position.y; p.z=o.camera_position.z;
         p.yaw=rideclip::flight.az; p.pitch=rideclip::flight.tilt;
     } else rideclip::camera(p,dt);
+    // Diagnostic views for a single opt-in stance test. Never save them as
+    // user camera settings or change SvOutput. Relinquish on dismount.
+    static bool inspect=[] {
+        wchar_t v[2]{};
+        return GetEnvironmentVariableW(L"VISE_SKATE_TEST_STANCE",v,2)==1 && v[0]==L'1';
+    }();
+    if (inspect) {
+        static ULONGLONG began=0;
+        static int view=-1;
+        board::GripFrame g{};
+        const auto t=GetTickCount64();
+        if (rideclip::playing || rideclip::flight.on || yield || (began && t-began>=24000)) inspect=false;
+        else if (board::grip_frame(&o,g)) {
+            if (!began) began=t;
+            const int i=static_cast<int>((t-began)/6000);
+            if (view!=i) { view=i; CLOGI("stance test view %d",i); }
+            const float across[]={1.04f,.20f,-1.04f,-.21f};
+            const float along[]={.12f,1.08f,-.14f,-1.06f};
+            const float above[]={.52f,.13f,.19f,.15f};
+            const float size=pose::board_scale();
+            const float dx=size*(across[i]*g.axis[0].x+along[i]*g.axis[2].x);
+            const float dy=size*(across[i]*g.axis[0].y+along[i]*g.axis[2].y);
+            p.x=g.centre.x+dx; p.y=g.centre.y+dy; p.z=g.centre.z+above[i]*size;
+            p.yaw=yaw_of(-dx,-dy);
+            p.pitch=std::atan2((.067f-above[i])*size,std::hypot(dx,dy));
+            p.fov=(i%2)?28.f:35.f;
+        } else if (began) inspect=false;
+    }
     apply(p);
     const ULONGLONG now = GetTickCount64();
     if (yielded && !yield) {  // gun aim over: ease back to the (already posed) skate camera
@@ -1037,9 +1071,10 @@ void update(const SvOutput& o) {
         s.next_log = now + 2000;
         const float sp = std::sqrt(o.velocity.x * o.velocity.x + o.velocity.y * o.velocity.y);
         CLOGI("%s: cam %d at (%.2f, %.2f, %.2f) pitch %.1f yaw %.1f deg fov %.1f | skater (%.2f, %.2f, %.2f) speed "
-              "%.1f m/s heading %.1f | distance %.2f | rendering %d | runtime cam valid %d | %u frames",
+              "%.1f m/s heading %.1f | host distance %.2f scale %.4f | rendering %d | runtime cam valid %d | %u frames",
               source_name(s.used), s.cam, p.x, p.y, p.z, p.pitch / kDeg, p.yaw / kDeg, p.fov, o.skater_position.x,
-              o.skater_position.y, o.skater_position.z, sp, o.skater_heading_degrees, s.dist, s.rendering ? 1 : 0, valid,
+              o.skater_position.y, o.skater_position.z, sp, o.skater_heading_degrees, s.dist * scale, scale,
+              s.rendering ? 1 : 0, valid,
               s.frames);
         char ex[320];
         exposure_state(ex, sizeof(ex), false);

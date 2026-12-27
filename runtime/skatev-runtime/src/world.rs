@@ -385,6 +385,17 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
         .collect();
     spatial_order(&mut collision);
     mark("order");
+    // All gathering, spatial indices and reuse keys stay in GTA metres. Apply
+    // one scale to the entire working set, including rails and curb bevels.
+    let size = coords::size();
+    if size != 1.0 {
+        collision.retain_mut(|(p, _)| {
+            *p = p.map(|v| v / size);
+            // Rounding at large world coordinates can collapse a thin face.
+            // A single zero normal would reject this entire collision area.
+            (p[1] - p[0]).cross(p[2] - p[0]).try_normalize().is_some()
+        });
+    }
     Area {
         tags: collision.iter().map(|(_, s)| *s).collect(),
         center,
@@ -393,7 +404,7 @@ pub fn build_area_reusing(center: Vec3, tris: impl Iterator<Item = ([[f32; 3]; 3
             .into_iter()
             .map(|r| {
                 r.into_iter()
-                    .map(|p| coords::to_skate(p).to_array())
+                    .map(|p| coords::to_skate(p / size).to_array())
                     .collect()
             })
             .collect(),
@@ -816,6 +827,24 @@ mod tests {
         out.push(([[-10.0, -10.0, 0.0], [120.0, 120.0, 0.0], [-10.0, 120.0, 0.0]], 1));
         out.extend(out[..12].to_vec()); // duplicates, as GTA sets have them
         out
+    }
+
+    #[test]
+    fn rider_scale_changes_cached_collision_and_rails_together() {
+        let c = Vec3::new(50.0, 50.0, 0.0);
+        let mut cache = crate::reuse::AreaCache::default();
+        let tris = reuse_scene(0.0, false);
+        let mut expected = build_area_reusing(c, tris.iter().copied(), &mut cache);
+        assert!(!expected.rails.is_empty());
+        coords::set_size(0.5);
+        let area = build_area_reusing(c, tris.into_iter(), &mut cache);
+        coords::set_size(1.0);
+        for p in expected.triangles.iter_mut().flatten().chain(expected.rails.iter_mut().flatten()) {
+            *p = p.map(|x| x * 2.0);
+        }
+        assert_eq!(area.center, c);
+        assert_eq!(area.changed, Some(0));
+        assert_same(&area, &expected, "half-sized rider");
     }
 
     #[test]

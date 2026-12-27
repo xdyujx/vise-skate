@@ -289,7 +289,7 @@ pub fn apply_to_frame(frame: &mut Frame) {
     for w in 0..4 {
         let base = 384 + 16 * w;
         let crossed = match (field(base), field(base + 4), field(base + 8)) {
-            (Some(x), Some(y), Some(z)) => t.step(w, crate::coords::from_skate(Vec3::new(x, y, z))),
+            (Some(x), Some(y), Some(z)) => t.step(w, crate::coords::world(Vec3::new(x, y, z))),
             _ => None,
         };
         frame.seam_hits[w] = crossed.as_ref().map(|_| false);
@@ -311,7 +311,8 @@ pub fn apply_to_frame(frame: &mut Frame) {
                 at: c.at * FRAME_DT,
                 level: (c.value & 63) as f32 / 63.0,
                 kind: c.value >> 6,
-                width: c.width,
+                // The sidecar measures the seam in GTA metres. Audio uses Skate speed.
+                width: c.width / crate::coords::size(),
                 speed,
                 surface,
             });

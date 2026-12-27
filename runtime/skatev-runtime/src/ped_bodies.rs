@@ -85,7 +85,10 @@ impl PedPart {
     }
 
     /// The part as a Skate collision primitive (Skate space).
-    fn primitive(&self) -> ContactPrimitive {
+    fn primitive(mut self, size: f32) -> ContactPrimitive {
+        self.centre /= size;
+        self.half_extents /= size;
+        self.radius /= size;
         let v = |p: Vec3| {
             let s = coords::to_skate(p);
             Vector3::new(s.x, s.y, s.z)
@@ -162,6 +165,7 @@ pub fn bodies(parts: &[PedPart]) -> Vec<skate_host::bridge::HostBody> {
     tags.sort_unstable();
     tags.dedup();
     let mut out = Vec::with_capacity(tags.len());
+    let size = coords::size();
     for tag in tags {
         let ped: Vec<&PedPart> = parts.iter().filter(|p| p.tag == tag).collect();
         if ped.iter().any(|p| !p.valid()) {
@@ -185,19 +189,21 @@ pub fn bodies(parts: &[PedPart]) -> Vec<skate_host::bridge::HostBody> {
         if axes.determinant() < 0.0 {
             axes.z_axis = -axes.z_axis;
         }
-        let inverse = |m: f32| if m > 1e-6 { 1.0 / m } else { 0.0 };
+        // The tensor above is in GTA metres. Its principal axes are unchanged
+        // and each principal moment in Skate units is smaller by size squared.
+        let inverse = |m: f32| if m > 1e-6 { size * size / m } else { 0.0 };
         let v = ped[0].linear_velocity;
         let w = ped[0].angular_velocity;
         out.push(skate_host::bridge::HostBody {
             tag: tag | crate::dynamic::DYNAMIC_TAG,
-            position: coords::to_skate(com).to_array(),
+            position: coords::point(com).to_array(),
             orientation: Quat::from_mat3(&axes).normalize().to_array(),
-            linear_velocity: coords::to_skate(v).to_array(),
+            linear_velocity: coords::to_skate(v / size).to_array(),
             angular_velocity: coords::to_skate(w).to_array(),
             inverse_mass: 1.0 / mass,
             inverse_inertia: [inverse(moments.x), inverse(moments.y), inverse(moments.z)],
             collision_group: skate_host::bridge::CHARACTER_GROUP,
-            volumes: ped.iter().map(|p| p.primitive()).collect(),
+            volumes: ped.iter().map(|p| p.primitive(size)).collect(),
         });
     }
     out
@@ -295,10 +301,29 @@ mod tests {
     }
 
     #[test]
+    fn rider_scale_converts_ped_volumes_motion_and_inertia() {
+        let mut p = part(7, KIND_CAPSULE, Vec3::new(2., 4., 1.), Vec3::new(0.1, 0.25, 0.1), 0.1, 8.);
+        p.angular_velocity = Vec3::Z * 2.0;
+        let reference = &bodies(&[p])[0];
+        coords::set_size(0.25);
+        let b = &bodies(&[p])[0];
+        coords::set_size(1.0);
+        assert_eq!(b.position, [8.0, 4.0, -16.0]);
+        assert_eq!(b.linear_velocity, [4.0, 0.0, 0.0]);
+        assert_eq!(b.angular_velocity, [0.0, 2.0, 0.0]);
+        assert_eq!(b.inverse_mass, reference.inverse_mass);
+        assert_eq!(b.inverse_inertia, reference.inverse_inertia.map(|x| x / 16.0));
+        let ContactPrimitive::Capsule { center, axis, half_length, radius } = b.volumes[0] else { panic!() };
+        assert_eq!(center, Vector3::new(8.0, 4.0, -16.0));
+        assert_eq!(axis, Vector3::new(0.0, 0.0, -1.0));
+        assert_eq!((half_length, radius), (1.0, 0.4));
+    }
+
+    #[test]
     fn capsule_axis_follows_the_part_y_axis() {
         let mut p = part(3, KIND_CAPSULE, Vec3::ZERO, Vec3::new(0.08, 0.25, 0.08), 0.08, 4.0);
         p.axes = [Vec3::Y, -Vec3::X, Vec3::Z];
-        let ContactPrimitive::Capsule { axis, half_length, radius, .. } = p.primitive() else { panic!() };
+        let ContactPrimitive::Capsule { axis, half_length, radius, .. } = p.primitive(1.0) else { panic!() };
         assert_eq!((axis.x, axis.y, axis.z), (-1.0, 0.0, 0.0));
         assert_eq!((half_length, radius), (0.25, 0.08));
     }
