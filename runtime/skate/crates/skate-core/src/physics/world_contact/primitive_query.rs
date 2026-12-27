@@ -9,7 +9,7 @@ pub(super) mod geometry;
 pub(super) mod triangle_box_sat;
 
 use super::{
-    MaximumFeature, PrimitiveKind, best_separating_direction, box_maximum_feature,
+    MaximumFeature, PrimitiveKind, box_maximum_feature, projection::best_until,
     capsule_maximum_feature, find_feature_intersection_prism, prism_math::*, project_direction,
     triangle_maximum_feature,
 };
@@ -48,13 +48,15 @@ pub fn primitive_triangle_world_contacts(
     );
     let (a, a_kind) = pack(primitive);
     let (b, b_kind) = pack(ContactPrimitive::Triangle(triangle));
+    // Exactly the gate in contact_points, with the same rounding order.
+    let cutoff = (f32::from_bits(b[32]) + limit) + f32::from_bits(a[32]);
     let (separation, normal) = if matches!(a_kind, PrimitiveKind::Box) {
         // Reversed specialized entry82ACE968 calls triangle/box then flips
         // every sign bit. Native pair direction always points A toward B.
-        let (separation, normal) = triangle_box_sat::triangle_box(&b, &a);
+        let (separation, normal) = triangle_box_sat::triangle_box_until(&b, &a, cutoff);
         (separation, normal.map(|v| v ^ 0x8000_0000))
     } else {
-        best_separating_direction(&a, a_kind, &b, b_kind)
+        best_until(&a, a_kind, &b, b_kind, cutoff)
     };
     contact_points(
         &a,

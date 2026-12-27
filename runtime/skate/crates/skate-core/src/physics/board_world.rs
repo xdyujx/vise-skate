@@ -121,6 +121,8 @@ pub struct BoardWorld {
     // SkateV: host-supplied moving geometry, queried after the static world.
     dynamic: Vec<WorldTriangle>,
     dynamic_bounds: Vec<Bounds>,
+    // Groups of consecutive triangle indices. No remapping of entity or material IDs.
+    dynamic_blocks: Vec<Bounds>,
     dynamic_mesh: Option<query_metadata::QueryMesh>,
     dynamic_surfaces: Vec<u16>,
     // Host entity per dynamic triangle. Kept apart from the triangle tag,
@@ -133,6 +135,26 @@ pub struct BoardWorld {
     dynamic_bodies: std::collections::HashMap<u32, (CollisionBody, Vector3)>,
     /// SkateV (`query_dynamic_primitives`): the query skips static triangles.
     skip_static: bool,
+}
+
+const DYNAMIC_BLOCK: usize = 32;
+
+// Visit possible matches in source order. The same overlap predicate and
+// padding apply at both levels, including inclusive boundary comparisons.
+fn moving_candidates<'a>(
+    blocks: &'a [Bounds],
+    leaves: &'a [Bounds],
+    bounds: Option<Bounds>,
+    margin: f32,
+) -> impl Iterator<Item = usize> + 'a {
+    let overlaps = move |b: Bounds| bounds.is_none_or(|q| q.overlaps(b.expanded(margin)));
+    blocks.iter().enumerate()
+        .filter(move |(_, b)| overlaps(**b))
+        .flat_map(move |(block, _)| {
+            let first = block * DYNAMIC_BLOCK;
+            first..(first + DYNAMIC_BLOCK).min(leaves.len())
+        })
+        .filter(move |&i| overlaps(leaves[i]))
 }
 
 impl BoardWorld {
@@ -178,6 +200,7 @@ impl BoardWorld {
             contacts: Vec::new(),
             dynamic: Vec::new(),
             dynamic_bounds: Vec::new(),
+            dynamic_blocks: Vec::new(),
             dynamic_mesh: None,
             dynamic_surfaces: Vec::new(),
             dynamic_entities: Vec::new(),
@@ -234,6 +257,19 @@ impl BoardWorld {
                 })
             })
             .collect();
+        self.dynamic_blocks.clear();
+        self.dynamic_blocks.extend(self.dynamic_bounds.chunks(DYNAMIC_BLOCK).map(|block| {
+            let mut u = block[0];
+            for b in &block[1..] {
+                u.min.x = u.min.x.min(b.min.x);
+                u.min.y = u.min.y.min(b.min.y);
+                u.min.z = u.min.z.min(b.min.z);
+                u.max.x = u.max.x.max(b.max.x);
+                u.max.y = u.max.y.max(b.max.y);
+                u.max.z = u.max.z.max(b.max.z);
+            }
+            u
+        }));
         self.dynamic = triangles;
         self.dynamic_entities = entities;
         self.dynamic_entities.resize(self.dynamic.len(), 0);
@@ -292,12 +328,9 @@ impl BoardWorld {
         let mut nearest: Option<WorldLineHit> = None;
         let reach = radius + 1e-3;
         let segment = Bounds::from_points([start, end]).map(|b| b.expanded(reach));
-        let moving = self
-            .dynamic
-            .iter()
-            .zip(&self.dynamic_bounds)
-            .filter(|(_, b)| segment.is_some_and(|s| s.overlaps(**b)))
-            .map(|(t, _)| t);
+        let moving = moving_candidates(&self.dynamic_blocks, &self.dynamic_bounds, segment, 0.)
+            .filter(move |_| segment.is_some())
+            .map(|i| &self.dynamic[i]);
         for entry in self
             .line_candidates(start, end, radius)
             .map(|(_, e)| e)
@@ -480,12 +513,12 @@ impl BoardWorld {
         }
         // SkateV: moving host geometry, after every static candidate.
         let dynamic_hits = &mut self.dynamic_hits;
-        for ((entry, entry_bounds), &entity) in self
-            .dynamic
-            .iter()
-            .zip(&self.dynamic_bounds)
-            .zip(&self.dynamic_entities)
-        {
+        // The union contains all the original primitive bounds. Any
+        // unbounded volume disables union culling for the entire query.
+        for index in moving_candidates(&self.dynamic_blocks, &self.dynamic_bounds, bounds, 0.) {
+            let entry = &self.dynamic[index];
+            let entry_bounds = &self.dynamic_bounds[index];
+            let entity = self.dynamic_entities[index];
             for (volume, volume_bounds) in volumes.iter().zip(&volume_bounds) {
                 if volume_bounds.is_some_and(|b| !entry_bounds.overlaps(b)) {
                     continue;

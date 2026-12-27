@@ -272,3 +272,47 @@ fn attached_volume_contact_reaches_its_actual_solver_body() {
         "skater contacts are not board observations"
     );
 }
+
+
+#[test]
+fn dynamic_blocks_preserve_linear_query_order_and_boundary_hits() {
+    let mut world = BoardWorld::new(Vec::new());
+    let mut seed = 0x7d231u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 * (1.0 / 16777216.0)
+    };
+    for count in [1, 31, 32, 33, 224, 257, 65, 0] {
+        let mut triangles = Vec::new();
+        for index in 0..count {
+            let mut t = triangle();
+            for point in &mut t.triangle.vertices {
+                point.x += index as f32 * 0.6;
+                point.y += random() * 3.;
+            }
+            triangles.push(t);
+        }
+        world.set_dynamic(triangles, Vec::new());
+        for margin in [0., 1e-3] {
+            let verify = |q: Option<Bounds>| {
+                let hits: Vec<_> = moving_candidates(
+                    &world.dynamic_blocks, &world.dynamic_bounds, q, margin,
+                ).collect();
+                let linear: Vec<_> = world.dynamic_bounds.iter().enumerate()
+                    .filter(|(_, b)| q.is_none_or(|a| a.overlaps(b.expanded(margin))))
+                    .map(|(i, _)| i)
+                    .collect();
+                assert_eq!(hits, linear);
+            };
+            verify(None);
+            for b in &world.dynamic_bounds {
+                let p = b.expanded(margin).max;
+                verify(Some(Bounds { min: p, max: p }));
+            }
+            for _ in 0..80 {
+                let p = Vector3::new(random() * 200. - 20., random() * 4., random() * 32. - 16.);
+                verify(Some(Bounds { min: p, max: p }.expanded(random() * 3.)));
+            }
+        }
+    }
+}

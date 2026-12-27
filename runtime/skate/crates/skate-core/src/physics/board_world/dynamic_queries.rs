@@ -30,9 +30,8 @@ impl BoardWorld {
         -> impl Iterator<Item = (usize, &WorldTriangle)>
     {
         let bounds = self.line_candidate_bounds(start, end, radius);
-        let moving = self.dynamic.iter().zip(&self.dynamic_bounds).enumerate()
-            .filter(move |(_, (_, b))| bounds.is_none_or(|a| a.overlaps(b.expanded(1e-3))))
-            .map(|(i, (t, _))| (self.triangles.len() + i, t));
+        let moving = super::moving_candidates(&self.dynamic_blocks, &self.dynamic_bounds, bounds, 1e-3)
+            .map(|i| (self.triangles.len() + i, &self.dynamic[i]));
         self.line_candidates(start, end, radius).chain(moving)
     }
 

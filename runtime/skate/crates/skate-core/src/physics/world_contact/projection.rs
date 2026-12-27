@@ -92,22 +92,34 @@ pub fn best_separating_direction(
     b: &[u32; 48],
     b_kind: PrimitiveKind,
 ) -> ([u32; 4], [u32; 4]) {
+    best_until(a, a_kind, b, b_kind, f32::INFINITY)
+}
+
+// Preserve the batch projection rules and strict tie-breaking. Once best
+// exceeds the world contact limit the pair will unconditionally be rejected.
+pub(super) fn best_until(
+    a: &[u32; 48],
+    a_kind: PrimitiveKind,
+    b: &[u32; 48],
+    b_kind: PrimitiveKind,
+    limit: f32,
+) -> ([u32; 4], [u32; 4]) {
     let mut directions = [[0; 4]; 16];
     let mut count = separating_axis_candidates(a, b, &mut directions);
     if count == 0 {
         directions[0] = [0, 0, 1.0f32.to_bits(), 0];
         count = 1;
     }
-    let mut a_intervals = [[0; 12]; 16];
-    let mut b_intervals = [[0; 12]; 16];
-    project_directions(a, a_kind, &directions[..count], &mut a_intervals);
-    project_directions(b, b_kind, &directions[..count], &mut b_intervals);
+    let mut ai = [0; 12];
+    let mut bi = [0; 12];
     let mut selected = 0;
     let mut best = 0.0;
     let mut flip = false;
-    for index in 0..count {
-        let forward = f32::from_bits(a_intervals[index][0]) - f32::from_bits(b_intervals[index][4]);
-        let reverse = f32::from_bits(b_intervals[index][0]) - f32::from_bits(a_intervals[index][4]);
+    for (index, &axis) in directions[..count].iter().enumerate() {
+        project(a, a_kind, axis, &mut ai, true);
+        project(b, b_kind, axis, &mut bi, true);
+        let forward = f32::from_bits(ai[0]) - f32::from_bits(bi[4]);
+        let reverse = f32::from_bits(bi[0]) - f32::from_bits(ai[4]);
         // fcmpu followed by ble (!gt): unordered selects reverse without flip.
         let (separation, reversed) = if forward > reverse {
             (forward, true)
@@ -118,6 +130,9 @@ pub fn best_separating_direction(
             best = separation;
             selected = index;
             flip = reversed;
+            if best > limit {
+                break;
+            }
         }
     }
     let mut normal = directions[selected];

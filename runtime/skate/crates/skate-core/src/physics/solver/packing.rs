@@ -4,8 +4,17 @@ use crate::math::Vector3;
 use crate::physics::rigid_body::RetailPackedWorldInverseInertia;
 
 pub(super) fn contact(c: &RetailContactJacobian) -> packed::Contact {
+    // The W lanes of the arms and axes hold integer identifiers, not
+    // coefficients. Small handles interpreted as subnormal floats can
+    // trigger a microcode assist for every SIMD multiply-add. The typed
+    // solver only consumes XYZ reactions. Mask the IDs in its scratch
+    // copy, leaving inverse masses, impulses and all input records intact.
+    let mut words = *c.words();
+    for row in [0, 1, 7, 10, 13] {
+        words[4 * row + 3] = 0;
+    }
     packed::Contact {
-        words: *c.words(),
+        words,
         reaction_a: c.reaction_index_a,
         reaction_b: c.reaction_index_b,
     }
