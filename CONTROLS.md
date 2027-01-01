@@ -372,6 +372,7 @@ worth changing:
 | `wipeouts` | `forgiving` | Fall mode at start: `normal`, `forgiving` or `off` |
 | `wipeouts_forgiving` | `3,5,6,8,11,19` | Which fall reasons `forgiving` ignores |
 | `lifecycle` | `1` | `1`: start on foot with the board in hand (press Y). `0`: start on the board |
+| `pad_source` | `auto` | `auto`: prefer a reporting DualSense / DualSense Edge through HID, then host SDL3, then XInput. `dualsense`: Sony HID only; `sdl` / `xinput`: force one of the existing readers. HID reads do not change the game's controller mode or send controller output. |
 | `camera_type` | `high` | Start camera: `high` or `low` |
 | `presentation_flags` | `1` | Add `8` (so `9`) to start in goofy stance |
 | `camera` | `1` | `0` uses GTA's camera instead of Skate 3's |

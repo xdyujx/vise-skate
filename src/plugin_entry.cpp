@@ -67,6 +67,7 @@
 #include <Xinput.h>
 
 #include <skatev_runtime.h>
+#include "dualsense_hid.hpp"
 
 #include "audio_out.hpp"  // 2026-12-08: Skate 3 sounds through our own WASAPI / XAudio2 output
 #include "board.hpp"
@@ -549,7 +550,7 @@ struct Runtime {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// pad: larp's SDL3 gamepads (exported getters, no hook), XInput fallback; SK8V's SvPad (XInput layout)
+// pad: host SDL3 gamepads, opt-in read-only Sony HID, XInput fallback; SK8V's SvPad (XInput layout)
 // ---------------------------------------------------------------------------------------------------------------
 
 constexpr uint16_t kXDpadUp = 0x0001, kXDpadDown = 0x0002, kXDpadLeft = 0x0004, kXDpadRight = 0x0008,
@@ -573,7 +574,8 @@ struct PadReader {
     using NameForIdFn = const char*(__cdecl*)(uint32_t);
     using XGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 
-    bool want_sdl = true, want_x = true;
+    bool want_sdl = true, want_x = true, own_hid = false, auto_hid = false;
+    DualSenseHid hid;
     HMODULE sdl = nullptr;
     WasInitFn was_init = nullptr;
     GetGamepadsFn get_gamepads = nullptr;
@@ -600,8 +602,10 @@ struct PadReader {
     std::string last_logged;
 
     void init(const std::string& mode) {
-        want_sdl = mode != "xinput";
-        want_x = mode != "sdl";
+        own_hid = mode == "dualsense";
+        auto_hid = mode == "auto";
+        want_sdl = mode != "xinput" && !own_hid;
+        want_x = mode != "sdl" && !own_hid;
         if (want_x) {
             HMODULE x = GetModuleHandleW(L"xinput1_4.dll");
             if (!x) x = LoadLibraryW(L"xinput1_4.dll");  // VISE's proxy when present (bin\xinput1_4.dll)
@@ -609,7 +613,7 @@ struct PadReader {
         }
     }
 
-    // Binds to an SDL3.dll larp already loaded (never loads it) once SDL's gamepad subsystem is up.
+    // Bind only to SDL3 already initialized by the host; Native DualSense uses HID instead.
     bool attach_sdl() {
         if (!want_sdl) return false;
         if (sdl && GetModuleHandleW(L"SDL3.dll") == sdl) return was_init && (was_init(kSdlInitGamepad) & kSdlInitGamepad);
@@ -624,7 +628,7 @@ struct PadReader {
         axis = reinterpret_cast<AxisFn>(p("SDL_GetGamepadAxis"));
         button = reinterpret_cast<ButtonFn>(p("SDL_GetGamepadButton"));
         is_virtual = reinterpret_cast<IsVirtualFn>(p("SDL_IsJoystickVirtual"));
-        vendor=reinterpret_cast<VendorFn>(p("SDL_GetGamepadVendorForID"));
+        vendor = reinterpret_cast<VendorFn>(p("SDL_GetGamepadVendorForID"));
         name_for_id = reinterpret_cast<NameForIdFn>(p("SDL_GetGamepadNameForID"));
         if (!was_init || !get_gamepads || !sdl_free || !from_id || !axis || !button) {
             sdl = nullptr;
@@ -674,8 +678,16 @@ struct PadReader {
     SvPad read() {
         const ULONGLONG now = GetTickCount64();
         SvPad p{};
-        scan_sdl(now);
-        if (gp) {
+        if (own_hid || auto_hid) {
+            p = hid.read();
+            if (p.connected) source = "DualSense HID";
+        }
+        // In auto mode, only one source drives Skate: native Sony HID wins,
+        // otherwise preserve the original host SDL3 -> XInput fallback.
+        if (!p.connected && !own_hid) {
+            scan_sdl(now);
+        }
+        if (!p.connected && !own_hid && gp) {
             source = "SDL3";
             p.connected = 1;
             for (int b = 0; b < 15; ++b)
@@ -689,7 +701,7 @@ struct PadReader {
             };
             p.left_trigger = trig(axis(gp, 4));
             p.right_trigger = trig(axis(gp, 5));
-        } else if (want_x && xget) {
+        } else if (!p.connected && !own_hid && want_x && xget) {
             source = "XInput";
             XINPUT_STATE st{};
             bool ok = false;
@@ -710,7 +722,7 @@ struct PadReader {
                 p.right_x = st.Gamepad.sThumbRX;
                 p.right_y = st.Gamepad.sThumbRY;
             }
-        } else {
+        } else if (!p.connected) {
             source = "none";
         }
         testbridge::apply_pad(p);  // 2026-12-10 test bridge: `pad` override (no-op unless enabled and active)
