@@ -93,7 +93,16 @@ else()
 endif()
 target_include_directories(vise_skate_asi PRIVATE "${SK8V_INCLUDE_DIR}")  # no generated/ include path (runtime-data)
 # 2026-12-09 worldcache: the tiles are compressed with the Windows Compression API (cabinet.dll, Windows 8+)
-target_link_libraries(vise_skate_asi PRIVATE Cabinet)
+target_link_libraries(vise_skate_asi PRIVATE Cabinet hid setupapi)
+
+option(VISE_SKATE_TESTS "Build vise-skate's standalone tests" OFF)
+option(VISE_SKATE_HID_SMOKE "Build a standalone read-only DualSense input probe" OFF)
+if(VISE_SKATE_HID_SMOKE OR VISE_SKATE_TESTS)
+    add_executable(dualsense_hid_smoke tests/dualsense_hid_test.cpp)
+    target_include_directories(dualsense_hid_smoke PRIVATE src "${SK8V_INCLUDE_DIR}")
+    target_compile_features(dualsense_hid_smoke PRIVATE cxx_std_20)
+    target_link_libraries(dualsense_hid_smoke PRIVATE hid setupapi)
+endif()
 
 set_target_properties(vise_skate_asi PROPERTIES
     PREFIX ""
@@ -109,9 +118,9 @@ if(MSVC)
 endif()
 
 # 2026-12-09 rail-editor: standalone checks of object_rails_core.hpp (no VISE, no game): -DVISE_SKATE_TESTS=ON
-option(VISE_SKATE_TESTS "Build vise-skate's standalone tests" OFF)
 if(VISE_SKATE_TESTS)
     enable_testing()
+    add_test(NAME dualsense_hid_test COMMAND dualsense_hid_smoke --selftest)
     # These standalone checks use assert, including in Release builds.
     foreach(check IN ITEMS replay_controller_test park_editor_test flight_test replay_mouse_test
                            replay_pacing_test park_scale_test replay_quarter_test replay_sound_test keybinds_test)
