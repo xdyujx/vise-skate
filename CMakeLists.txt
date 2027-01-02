@@ -113,7 +113,7 @@ option(VISE_SKATE_TESTS "Build vise-skate's standalone tests" OFF)
 if(VISE_SKATE_TESTS)
     enable_testing()
     # These standalone checks use assert, including in Release builds.
-    foreach(check IN ITEMS replay_controller_test park_editor_test flight_test replay_mouse_test
+    foreach(check IN ITEMS dismount_exit_test replay_controller_test park_editor_test flight_test replay_mouse_test
                            replay_pacing_test park_scale_test replay_quarter_test replay_sound_test keybinds_test)
         add_executable(${check} tests/${check}.cpp)
         target_compile_features(${check} PRIVATE cxx_std_20)
