@@ -51,7 +51,7 @@ Almost everything starts from **LB**. Hold it while the board is out and the but
 4. Press **A** to push. Push a few times to pick up speed. Steer with the **left stick**.
 5. Pull the **right stick** down, then flick it up: an ollie.
 6. Press **B** to slow down.
-7. To finish, hold **LB** and press **D-pad left** again. The board is put away.
+7. To finish, hold **LB** and press **D-pad left** again. If riding, the skater steps off before putting the board away. Repeat the chord to skip the dismount.
 
 ## The LB key list
 

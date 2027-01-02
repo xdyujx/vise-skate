@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <filesystem>
 #include <iterator>
 
 namespace pad_menu {
@@ -59,6 +60,8 @@ enum class Kind : uint8_t {
     none,
     board_group,    // arg = group
     board_model,    // arg = model
+    graphic_pick,
+    graphic_show,
     board_drop,     // 2026-12-09 boardhand: toggle board::drop_stays
     park,
     tp,             // 2026-12-10 (user): arg = teleports:: index (A go, B deletes a saved one)
@@ -124,6 +127,9 @@ struct State {
     int level[kPageCount] = {};
     int sel[kPageCount][2] = {};
     int board_group = 0;
+    std::wstring graphic_python, graphic_script;
+    HANDLE graphic_process = nullptr;
+    bool graphic_saved = false;
     // output for legend()
     bool active = false, last_riding = false;
     bool lb_skate = false;  // 2026-12-10: skating when LB went down (hud_overlay latches the same)
@@ -178,6 +184,50 @@ void flash(const char* fmt, ...) {
     s.flash_until = GetTickCount64() + kFlashMs;
 }
 
+// The Windows picker + BC1 encoder live outside the game. Neither a modal
+// dialog nor image processing should stall the script tick or plugin unload.
+void open_graphic_picker() {
+    State& s = S();
+    if (s.graphic_process) return flash("Image picker already open");
+    std::wstring cmd = L"\"" + s.graphic_python + L"\" -I -B \"" + s.graphic_script + L"\"";
+    if (!board::graphic_textures_ready())
+        cmd += L" --pending";
+    else if (board::live_graphic_slots() > 0)
+        cmd += L" --live " + std::to_wstring(board::live_graphic_slots());
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(s.graphic_python.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0,
+                        nullptr, nullptr, &si, &pi)) {
+        logf(VISE_LOG_WARN, "Cannot launch image picker: error %lu", GetLastError());
+        return flash("Cannot open image picker - see log");
+    }
+    CloseHandle(pi.hThread);
+    s.graphic_process = pi.hProcess;
+    flash("Select a PNG or JPG in Windows");
+}
+
+void check_graphic_picker() {
+    State& s = S();
+    if (!s.graphic_process || WaitForSingleObject(s.graphic_process, 0) == WAIT_TIMEOUT) return;
+    DWORD code = 1;
+    GetExitCodeProcess(s.graphic_process, &code);
+    CloseHandle(s.graphic_process);
+    s.graphic_process = nullptr;
+    logf(VISE_LOG_INFO, "Deck image picker exit %lu (0 next launch, 2 cancelled, 11-18 live)", code);
+    if (code > 10 && code <= 10 + static_cast<DWORD>(board::live_graphic_slots())) {
+        const int slot = static_cast<int>(code) - 10;
+        board::select_graphic_slot(slot);
+        s.graphic_saved = false;
+        if (board::model_selected() != 0) flash("Saved - select Skateboard to view");
+        else flash("Image loaded - %d live changes left", board::live_graphic_slots() - slot);
+    } else if (!code) {
+        s.graphic_saved = true;
+        flash("Image saved - restart game to apply");
+    } else if (code == 2) flash("Image selection cancelled");
+    else flash("Image import failed");
+}
+
 Item* add(List& l, Kind k, int arg, int8_t check, const char* fmt, ...) {
     if (l.n >= kMaxItems) return nullptr;
     Item& it = l.items[l.n++];
@@ -218,6 +268,12 @@ void build(List& l, int page, int level, bool view_on) {
             std::snprintf(l.title, sizeof(l.title), "Skate menu");
             std::snprintf(l.hint, sizeof(l.hint), "A open   B close");
             add(l, Kind::open_page, kBoards, -1, "Board: %s  >", board::model_display(board::model_selected()));
+            if (!s.graphic_script.empty()) {
+                add(l, Kind::graphic_pick, 0, -1, "%s",
+                    s.graphic_process ? "Custom image: picker open" : "Load custom image...");
+                add(l, Kind::graphic_show, 0, board::graphic_enabled() ? 1 : 0, "Show deck graphic");
+                if (s.graphic_saved) std::snprintf(l.hint, sizeof(l.hint), "Image saved - restart game to apply");
+            }
             add(l, Kind::open_page, kTeleport, -1, "Teleport  >");
             add(l, Kind::open_page, kSettings, -1, "Settings  >");
             if (forge::enabled()) add(l, Kind::forge_open, 0, -1, "Park editor (free camera)");
@@ -365,6 +421,14 @@ Host activate(const Item& it, bool view_on) {
     ++s.picks;
     switch (it.kind) {
         case Kind::rate: ride_rates::adjust(it.arg,0); return Host::none;
+        case Kind::graphic_pick:
+            open_graphic_picker();
+            return Host::none;
+        case Kind::graphic_show:
+            board::set_graphic_enabled(!board::graphic_enabled());
+            if (board::graphic_enabled() && board::model_selected() != 0) flash("Select Skateboard to see graphic");
+            else flash("Deck graphic %s", board::graphic_enabled() ? "on" : "off");
+            return Host::none;
         case Kind::board_group: {
             s.board_group = it.arg;
             s.level[kBoards] = 1;
@@ -589,6 +653,14 @@ void close_menu(const char* why) {
 void init(const vise_host_api_v1* host, const std::wstring& ini) {
     State& s = S();
     s.host = host;
+    wchar_t python[1024]{};
+    GetPrivateProfileStringW(L"skate", L"board_graphic_python", L"", python,
+                             static_cast<DWORD>(std::size(python)), ini.c_str());
+    if (*python) {
+        s.graphic_python = python;
+        s.graphic_script = (std::filesystem::path(ini).parent_path() / L"skate/graphics/deck_image.py").wstring();
+        logf(VISE_LOG_INFO, "Load custom image + Show deck graphic on Skate menu; picker: %ls", s.graphic_script.c_str());
+    }
     s.on = ini_num(ini, L"pad_menu", 1) != 0;
     const std::string gate = ini_str(ini, L"pad_menu_gate", L"lb");
     s.gate_on_foot = gate != "lb_riding";
@@ -633,6 +705,7 @@ bool review_open() {
 
 TickOut tick(const TickIn& in) {
     State& s = S();
+    check_graphic_picker();
     TickOut out;
     const ULONGLONG now = GetTickCount64();
     const uint16_t b = in.buttons, rise = static_cast<uint16_t>(b & ~s.prev);
@@ -809,6 +882,10 @@ void legend(hud_overlay::LegendIn& li) {
     else std::snprintf(c.hint, sizeof(c.hint), "%s", l.hint);
 }
 
-void shutdown() { logf(VISE_LOG_INFO, "shutdown: %u picks", S().picks); }
+void shutdown() {
+    if (S().graphic_process) CloseHandle(S().graphic_process);
+    S().graphic_process = nullptr;
+    logf(VISE_LOG_INFO, "shutdown: %u picks", S().picks);
+}
 
 }  // namespace pad_menu

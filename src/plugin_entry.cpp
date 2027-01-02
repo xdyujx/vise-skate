@@ -67,6 +67,7 @@
 #include <Xinput.h>
 
 #include <skatev_runtime.h>
+#include "dismount_exit.hpp"
 
 #include "audio_out.hpp"  // 2026-12-08: Skate 3 sounds through our own WASAPI / XAudio2 output
 #include "board.hpp"
@@ -817,6 +818,7 @@ struct Plugin {
     // (read every tick while the runtime is live, logged on every change)
     bool life_session = false;
     bool life_have = false;
+    DismountExit exit_ride{};
     SvLifecycleState life{};
     char life_out_state[64] = "";
     bool life_prepared_logged = false;
@@ -2117,6 +2119,7 @@ bool g_goto_teleported = false;  // 2026-12-09: set when the marker return lands
 // put away (hidden, kept) instead of dropped on the ground; every other stop (bail, fall guard, error) leaves it to
 // board_on_stop as before.
 void stop_skating(const char* why, bool put_away = false) {
+    g->exit_ride = {};
     rideclip::flight={};
     rideclip::clear();
     photo_guard::live={};
@@ -5428,6 +5431,7 @@ void tick_body() {
     // 2026-12-09 lifecycle: the user's own start during the handoff is a remount, not an abort (vise.log 2026-12-09
     // bail #1 "aborted" at 7875 ms was this chord)
     if (r & kRStart) bail::cancel("the user started skating (LB + d-pad right / menu)", false);
+    const bool was_bailing = bail::active();
     if (r & (kRStop | kRPark | kRHold)) bail::cancel("user stop / teleport / hold");  // 2026-12-09 bail handoff
     // Observe only user dismounts. Never intervene during bail, teleport or editor handoffs.
     static rideclip::PhoneRecovery recovery;
@@ -5437,6 +5441,35 @@ void tick_body() {
         !photo_guard::live.active && !rideclip::handed_off && !forge::wants_pad() &&
         !skate_ui::park_busy() && !bail::active() && !audio_out::game_paused();
     if(manualRescue && p.skate!=SkateState::off) r|=kRStop;
+    // Intercept only ordinary put-away requests. A second stop skips the
+    // animation. Faults, rescue and other handoffs retain immediate cleanup.
+    auto& exit = p.exit_ride;
+    if ((r & kRStop) || exit.pending) {
+        const bool eligible = !emergency && !manualRescue && !was_bailing && !flight.on &&
+            !rideclip::playing && !rideclip::handed_off && !photo_guard::live.active &&
+            !forge::enter_pending() && !forge::wants_pad() && !skate_ui::park_busy() &&
+            !(r & (kRStart | kRPark | kRHold | kRRelease)) &&
+            p.skate == SkateState::active && p.run.live() && p.life_have && p.hold.held &&
+            same(p.hold.ped, player_ped());
+        if (eligible && !exit.pending && exit.begin(p.life, now)) {
+            LOGI("exit: waiting for Skate dismount (%s)", skate_state_name(p.life.skate_state));
+            r &= ~kRStop;
+        }
+        if (exit.pending) {
+            const auto action = eligible && !(r & kRStop) ? exit.advance(p.life, now) : DismountExit::Action::fallback;
+            if (action == DismountExit::Action::finished || action == DismountExit::Action::fallback) {
+                LOGI("exit: dismount %s after %llu ms (%s)", action == DismountExit::Action::finished ?
+                     "settled" : "bypassed", now - exit.started, skate_state_name(p.life.skate_state));
+                r |= kRStop;
+            } else {
+                // Runtime input only: Triangle/Y never reaches GTA or the card.
+                run_pad = {};
+                run_pad.connected = 1;
+                run_pad.packet = ++p.pad.packet;
+                if (action == DismountExit::Action::press) run_pad.buttons = kXY;
+            }
+        }
+    }
     const bool dismount=(r&kRStop) && p.skate!=SkateState::off && p.hold.held &&
         same(p.hold.ped,player_ped()) && !photo_guard::live.active && !rideclip::handed_off;
     if (r & kRStop) stop_skating("menu", true);

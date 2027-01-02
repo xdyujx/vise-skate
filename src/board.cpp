@@ -7,6 +7,7 @@
 #include "board.hpp"
 
 #include "pose.hpp"
+#include <vise_game.hpp>
 
 #include <psapi.h>  // 2026-12-09 lifecycle: K32EnumProcessModules (kernel32) for the image lookup
 
@@ -16,6 +17,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -85,6 +87,16 @@ constexpr uint64_t GET_MODEL_DIMENSIONS = 0x2FAB58182347222Aull;
 // archetype lives in levels.rpf/.../am_shop_fixings_metadata.rpf (2026-12-08, hash found in the entry).
 constexpr uint64_t kModel = 0x6EFFD188BE34A35Cull;
 constexpr const char* kModelName = "mint_skateboards_dsp_01a";
+// Separately streamed, non-colliding test graphic. No game-owned drawable is edited.
+constexpr uint64_t kGraphicModel = 0xFA3AC08265DC848Aull;  // vise_skate_graphic_overlay
+constexpr int kGraphicSlots = 8;
+constexpr uint64_t graphic_key(int slot) {
+    if (!slot) return kGraphicModel;
+    char name[] = "vise_skate_graphic_live_0";
+    name[sizeof(name) - 2] = static_cast<char>('0' + slot);
+    return vise::game::model_hash64(name);
+}
+static_assert(graphic_key(1) == 0x59D67FF4A253FF19ull);
 // Deck centre (mid thickness) in model space, from gen_skateboard_zdr.py's log: the generator keeps the rack's middle
 // deck where it was, so the model origin is not the deck centre.
 constexpr float kDeckCentre[3] = {-0.0222f, -0.0405f, -0.0017f};
@@ -213,6 +225,7 @@ constexpr float kPi = 3.14159265358979f;
 
 struct Cfg {
     bool enabled = true;
+    bool graphic_test = false;
     float up = 0.0f, fwd = 0.0f, side = 0.0f;  // metres, board frame: along the deck's up / long axis / across
     float test_distance = 1.5f;
     float ped_z_offset = 1.0f;
@@ -285,6 +298,18 @@ struct State {
     St st = St::none;
     Mode want = Mode::off;  // what the board should be doing
     vise::NativeHandle ent{};
+    vise::NativeHandle graphic{}, graphic_parent{};
+    SpawnJob graphic_job{};
+    enum class GraphicStage { idle, loading, submitting, waiting, live, failed };
+    GraphicStage graphic_stage = GraphicStage::idle;
+    ULONGLONG graphic_since = 0, graphic_next_request = 0;
+    int graphic_retries = 0;
+    bool graphic_visible = false;
+    bool graphic_requested = false;
+    int live_slots = 0;
+    using TextureMask = unsigned (*)();
+    TextureMask texture_mask = nullptr;
+    uint64_t graphic_model = kGraphicModel, graphic_choice = kGraphicModel;
     std::string why;
     // spawn
     ULONGLONG model_since = 0, next_request = 0;
@@ -640,6 +665,8 @@ bool nat(uint64_t hash, vise::NativeCall& c, const char* what) {
 const ModelDef& cur_model() { return kModels[S().cur]; }
 
 bool known_model(uint64_t key) {
+    for (int i = 0; i <= kGraphicSlots; ++i)
+        if (key == graphic_key(i)) return true;
     for (const ModelDef& m : kModels)
         if (m.key == key) return true;
     return false;
@@ -839,23 +866,27 @@ M3 rot_z(float a) {
     return {{{c, -sn, 0}, {sn, c, 0}, {0, 0, 1}}};
 }
 
-void place() {
-    State& s = S();
-    if (!s.have_target) return;
+bool place_entity(const vise::NativeHandle& h, const vise::Vec3& at, const vise::Vec3& rot) {
     vise::NativeCall c;
-    c.push_handle(s.ent);
-    c.push_vec3(s.target);
+    c.push_handle(h);
+    c.push_vec3(at);
     c.push_bool(false);
     c.push_bool(false);
     c.push_bool(false);
     c.push_f32(-1.0f);
-    nat(nh::SET_ENTITY_COORDS_NO_OFFSET, c, "SET_ENTITY_COORDS_NO_OFFSET");
+    const bool moved = nat(nh::SET_ENTITY_COORDS_NO_OFFSET, c, "SET_ENTITY_COORDS_NO_OFFSET");
     vise::NativeCall r;
-    r.push_handle(s.ent);
-    r.push_vec3(s.target_rot);
+    r.push_handle(h);
+    r.push_vec3(rot);
     r.push_i32(2);
     r.push_bool(true);
-    nat(nh::SET_ENTITY_ROTATION, r, "SET_ENTITY_ROTATION");
+    return nat(nh::SET_ENTITY_ROTATION, r, "SET_ENTITY_ROTATION") && moved;
+}
+
+void place() {
+    State& s = S();
+    if (!s.have_target) return;
+    place_entity(s.ent, s.target, s.target_rot);
     ++s.placed;
 }
 
@@ -933,9 +964,26 @@ void delete_entity(const vise::NativeHandle& h, const char* why) {
     s.pending.push_back({h, 0, why});
 }
 
+void release_graphic_model() {
+    if (!S().graphic_requested) return;
+    vise::NativeCall release;
+    release.push_u64(S().graphic_model);
+    nat(nh::SET_MODEL_AS_NO_LONGER_NEEDED, release, "SET_MODEL_AS_NO_LONGER_NEEDED (graphic)");
+    S().graphic_requested = false;
+}
+
 void delete_board(const char* why) {
     State& s = S();
     if (!s.ent.valid()) return;
+    if (s.graphic.valid()) {
+        delete_entity(s.graphic, "graphic with board");
+        s.graphic = {};
+    }
+    s.graphic_parent = {};
+    if (s.graphic_stage != State::GraphicStage::waiting) {
+        release_graphic_model();
+        s.graphic_stage = State::GraphicStage::idle;
+    }
     delete_entity(s.ent, why);
     s.ent = {};
     s.st = St::none;
@@ -992,7 +1040,14 @@ void delete_all() {
         }
         ++live;
         if (s.ent.valid() && sp.h.hi == s.ent.hi && sp.h.lo == s.ent.lo) delete_board("delete all");
-        else delete_entity(sp.h, "delete all");
+        else {
+            if (sp.h.hi == s.graphic.hi && sp.h.lo == s.graphic.lo) {
+                s.graphic = {};
+                s.graphic_parent = {};
+                if (s.graphic_stage != State::GraphicStage::waiting) s.graphic_stage = State::GraphicStage::idle;
+            }
+            delete_entity(sp.h, "delete all");
+        }
     }
     if (s.st == St::live && s.ent.valid()) delete_board("delete all (current)");
     BLOGI("delete all: %zu boards spawned this session, %zu still existed (deleting; readback next tick), %zu handles "
@@ -1646,6 +1701,39 @@ void init(const vise_host_api_v1* host, const std::wstring& ini) {
         return end == buf || !std::isfinite(v) ? def : v;
     };
     s.cfg.enabled = num(L"board", 1) != 0;
+    s.cfg.graphic_test = num(L"board_graphic_test", 0) != 0;
+    // Fallback for older loaders without early startup.
+    const auto runner = std::filesystem::path(ini).parent_path().parent_path();
+    const auto game = runner.parent_path();
+    std::error_code ec;
+    if (!GetEnvironmentVariableW(L"VISE_GAME_DIR", nullptr, 0) && game.is_absolute() &&
+        std::filesystem::is_regular_file(runner / L"mods/textures/vise_skate_graphic_test.dgtex", ec) &&
+        std::filesystem::is_directory(game / L"data/ttdb", ec)) {
+        if (SetEnvironmentVariableW(L"VISE_GAME_DIR", game.c_str()))
+            BLOGI("deck graphic: VISE_GAME_DIR=%ls (process only)", game.c_str());
+        else BLOGW("deck graphic: cannot set game folder, error %lu", GetLastError());
+    }
+    // The early texture worker resets the slots before scanning. Never overwrite
+    // them while it's staging. Legacy builds still need the reset here.
+    const auto textures = GetModuleHandleW(L"vise-textures.asi");
+    s.texture_mask = textures ? reinterpret_cast<State::TextureMask>(GetProcAddress(textures, "vise_skate_texture_mask")) : nullptr;
+    const bool managed = s.texture_mask != nullptr;
+    const auto blanks = runner / L"plugins/skate/graphics/slots";
+    const auto live = runner / L"mods/textures/vise_skate_live";
+    if (std::filesystem::is_directory(blanks, ec)) {
+        std::filesystem::create_directories(live, ec);
+        for (int i = 1; !ec && i <= kGraphicSlots; ++i) {
+            const auto name = L"vise_skate_graphic_live_" + std::to_wstring(i);
+            const auto prop = runner / L"mods/stream/addon";
+            if (!std::filesystem::is_regular_file(prop / (name + L".zdr"), ec) ||
+                !std::filesystem::is_regular_file(prop / (name + L".ztyp"), ec) ||
+                !std::filesystem::is_regular_file(blanks / (name + L".blank"), ec) ||
+                (!managed && !CopyFileW((blanks / (name + L".blank")).c_str(), (live / (name + L".dgtex")).c_str(), FALSE)))
+                break;
+            s.live_slots = i;
+        }
+        BLOGI("deck graphic: %d live slots, reset by %s", s.live_slots, managed ? "texture loader" : "Skate");
+    }
     s.cfg.up = std::clamp(static_cast<float>(num(L"board_offset_up", 0.0)), -1.0f, 1.0f);
     s.cfg.fwd = std::clamp(static_cast<float>(num(L"board_offset_forward", 0.0)), -1.0f, 1.0f);
     s.cfg.side = std::clamp(static_cast<float>(num(L"board_offset_side", 0.0)), -1.0f, 1.0f);
@@ -2175,6 +2263,10 @@ void on_put_away(const char* why) {
     hand_detach(why);  // no-op unless attached
     s.carry = State::Carry::none;
     if (!s.hidden) set_visible(s.ent, false);
+    if (s.graphic_visible && exists(s.graphic)) {
+        set_visible(s.graphic, false);
+        s.graphic_visible = false;
+    }
     s.hidden = true;
     s.want = Mode::off;
     const bool vis = ent_bool(nh::IS_ENTITY_VISIBLE, s.ent, "IS_ENTITY_VISIBLE");
@@ -2224,6 +2316,139 @@ void prewarm() {
     if (loaded != s.prewarm_loaded) {
         s.prewarm_loaded = loaded;
         BLOGI("prewarm: model '%s' requested while idle: loaded %d", kModels[m].id, loaded ? 1 : 0);
+    }
+}
+
+// The engine refuses to attach the overlay to this frozen prop. Use the exact
+// board transform each frame instead, including the hand-attachment fallback.
+void graphic_tick() {
+    State& s = S();
+    // Never discard an outstanding async create. Complete it before changing
+    // models; the board itself does not need to be deleted or respawned.
+    if (s.graphic_model != s.graphic_choice && s.graphic_stage != State::GraphicStage::waiting) {
+        release_graphic_model();
+        if (exists(s.graphic)) {
+            set_visible(s.graphic, false);
+            delete_entity(s.graphic, "deck image changed");
+        }
+        s.graphic = {};
+        s.graphic_parent = {};
+        s.graphic_visible = false;
+        s.graphic_model = s.graphic_choice;
+        s.graphic_stage = State::GraphicStage::idle;
+    }
+    if (!s.cfg.graphic_test && s.graphic_stage == State::GraphicStage::idle) return;
+    const bool parent_ok = s.st == St::live && s.cur == 0 && s.ent.valid();
+    const char* why = "";
+    if (s.graphic_stage == State::GraphicStage::waiting) {
+        vise::NativeHandle h{};
+        const SpawnRes result = spawn_poll(s.graphic_job, h, why);
+        if (result == SpawnRes::pending) return;
+        release_graphic_model();
+        if (result == SpawnRes::failed) {
+            BLOGW("graphic test: create failed: %s (board remains usable)", why);
+            s.graphic_stage = State::GraphicStage::failed;
+            return;
+        }
+        s.spawned.push_back({h, s.graphic_job.program});
+        if (!parent_ok || s.graphic_parent.hi != s.ent.hi || s.graphic_parent.lo != s.ent.lo) {
+            delete_entity(h, "graphic's board was replaced while spawning");
+            s.graphic_stage = State::GraphicStage::idle;
+            return;
+        }
+        s.graphic = h;
+        ent_set(nh::SET_ENTITY_AS_MISSION_ENTITY, h, {true, true}, "SET_ENTITY_AS_MISSION_ENTITY (graphic)");
+        ent_set(nh::SET_ENTITY_COLLISION, h, {false, false, false}, "SET_ENTITY_COLLISION (graphic)");
+        ent_set(nh::FREEZE_ENTITY_POSITION, h, {true}, "FREEZE_ENTITY_POSITION (graphic)");
+        set_visible(h, false);
+        s.graphic_stage = State::GraphicStage::live;
+        s.graphic_retries = 0;
+        s.graphic_visible = false;
+        BLOGI("deck graphic: spawned, following board transform");
+    }
+    if (s.graphic_stage == State::GraphicStage::live) {
+        if (!parent_ok || s.graphic_parent.hi != s.ent.hi || s.graphic_parent.lo != s.ent.lo ||
+            !exists(s.graphic)) {
+            if (exists(s.graphic)) delete_entity(s.graphic, "graphic board disappeared");
+            s.graphic = {};
+            s.graphic_parent = {};
+            s.graphic_stage = State::GraphicStage::idle;
+            return;
+        }
+        bool show = s.cfg.graphic_test && !s.hidden && s.want != Mode::off;
+        if (show) {
+            const bool measured = s.attached || s.far_stay || !s.have_target;
+            const auto at = measured ? ent_coords(s.ent) : s.target;
+            const auto rot = measured ? ent_rot(s.ent) : s.target_rot;
+            show = finite(at) && finite(rot) && place_entity(s.graphic, at, rot);
+        }
+        if (show != s.graphic_visible) {
+            set_visible(s.graphic, show);
+            s.graphic_visible = show;
+            s.graphic_retries = 0;
+        }
+        if (show && s.graphic_retries < 3 && ++s.graphic_retries == 3) {
+            BLOGI("deck graphic: visible %d, origin error %.4f m, up-axis point error %.4f m",
+                  ent_bool(nh::IS_ENTITY_VISIBLE, s.graphic, "IS_ENTITY_VISIBLE (graphic)") ? 1 : 0,
+                  dist(ent_coords(s.ent), ent_coords(s.graphic)),
+                  dist(ent_offset(s.ent, {0, 1, 0}), ent_offset(s.graphic, {0, 1, 0})));
+        }
+        return;
+    }
+    if (s.graphic_stage == State::GraphicStage::loading ||
+        s.graphic_stage == State::GraphicStage::submitting) {
+        if (!s.cfg.graphic_test || !parent_ok || s.want == Mode::off ||
+            s.graphic_parent.hi != s.ent.hi || s.graphic_parent.lo != s.ent.lo) {
+            release_graphic_model();
+            s.graphic_stage = State::GraphicStage::idle;
+            return;
+        }
+    }
+    if (!s.cfg.graphic_test || !parent_ok || s.want == Mode::off || s.graphic_stage == State::GraphicStage::failed) return;
+    const ULONGLONG now = GetTickCount64();
+    if (s.graphic_stage == State::GraphicStage::idle) {
+        // Never spawn an untextured overlay over the original deck. The two
+        // pools are loaded independently and can become ready on later ticks.
+        if (!graphic_textures_ready()) return;
+        s.graphic_parent = s.ent;
+        s.graphic_since = now;
+        s.graphic_next_request = 0;
+        s.graphic_retries = 0;
+        s.graphic_stage = State::GraphicStage::loading;
+        BLOGI("graphic test: requesting separate prop (key 0x%016llX)",
+              static_cast<unsigned long long>(s.graphic_model));
+    }
+    if (s.graphic_stage == State::GraphicStage::loading) {
+        if (now - s.graphic_since >= 10000) {
+            BLOGW("graphic test: prop not loaded after 10 s; board remains usable");
+            release_graphic_model();
+            s.graphic_stage = State::GraphicStage::failed;
+            return;
+        }
+        if (now >= s.graphic_next_request) {
+            s.graphic_next_request = now + 500;
+            vise::NativeCall request;
+            request.push_u64(s.graphic_model);
+            nat(nh::REQUEST_MODEL, request, "REQUEST_MODEL (graphic)");
+            s.graphic_requested = true;
+        }
+        vise::NativeCall loaded;
+        loaded.push_u64(s.graphic_model);
+        if (!nat(nh::HAS_MODEL_LOADED, loaded, "HAS_MODEL_LOADED (graphic)") || !loaded.return_bool(0)) return;
+        s.graphic_stage = State::GraphicStage::submitting;
+        BLOGI("graphic test: prop model loaded in %llu ms", now - s.graphic_since);
+    }
+    if (s.graphic_stage == State::GraphicStage::submitting) {
+        const auto at = ent_coords(s.ent);
+        if (!finite(at)) return;
+        if (!spawn_submit(s.graphic_model, at, s.graphic_job, why)) {
+            if (++s.graphic_retries < 300 && std::strncmp(why, "no_", 3) == 0) return;
+            BLOGW("graphic test: could not submit create: %s (board remains usable)", why);
+            release_graphic_model();
+            s.graphic_stage = State::GraphicStage::failed;
+            return;
+        }
+        s.graphic_stage = State::GraphicStage::waiting;
     }
 }
 // ---- end 2026-12-09 lifecycle ----
@@ -2351,6 +2576,7 @@ void tick(const SvOutput* out, HMODULE rt_mod, const void* rt) {
             }
         }
     }
+    graphic_tick();
 }
 
 void VISE_CALL menu_action(void*) { S().menu_req.store(true); }
@@ -2373,6 +2599,21 @@ int model_count() { return kModelCount; }
 const char* model_display(int i) { return i >= 0 && i < kModelCount ? kModels[i].display : "?"; }
 const char* model_id(int i) { return i >= 0 && i < kModelCount ? kModels[i].id : "?"; }
 int model_selected() { return S().sel; }
+bool graphic_enabled() { return S().cfg.graphic_test; }
+int live_graphic_slots() { return S().live_slots; }
+bool graphic_textures_ready() { return !S().texture_mask || S().texture_mask() == 3u; }
+void select_graphic_slot(int slot) {
+    if (slot < 1 || slot > S().live_slots) return;
+    S().graphic_choice = graphic_key(slot);
+    set_graphic_enabled(true);
+    BLOGI("deck graphic: switching to live slot %d", slot);
+}
+void set_graphic_enabled(bool on) {
+    State& s = S();
+    s.cfg.graphic_test = on;
+    if (on && s.graphic_stage == State::GraphicStage::failed) s.graphic_stage = State::GraphicStage::idle;
+    BLOGI("deck graphic: %s (Skate menu)", on ? "enabled" : "disabled");
+}
 bool drop_stays() { return S().cfg.hand_rule.load() != 0; }
 void set_drop_stays(bool on) {
     State& s = S();
@@ -2419,7 +2660,8 @@ bool spawn_ready() { return S().host && engine_ready(); }
 
 bool owns_entity(const vise::NativeHandle& h) {
     const vise::NativeHandle& e = S().ent;
-    return h.valid() && e.valid() && e.lo == h.lo && e.hi == h.hi;
+    const vise::NativeHandle& g = S().graphic;
+    return h.valid() && ((e.lo == h.lo && e.hi == h.hi) || (g.lo == h.lo && g.hi == h.hi));
 }
 
 bool spawn_submit(uint64_t model, const vise::Vec3& at, SpawnJob& j, const char*& why) {
