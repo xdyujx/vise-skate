@@ -1,0 +1,87 @@
+--- a/plugins/vise-textures/src/plugin_entry.cpp
++++ b/plugins/vise-textures/src/plugin_entry.cpp
+@@ -79,6 +79,9 @@
+ }  // namespace
+
+ // The game opens its texture pools before vise_plugin_init, which then only adds the tick.
++#ifndef VISE_PLUGIN_START_EARLY
++#define VISE_PLUGIN_START_EARLY VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_start_early
++#endif
+ VISE_PLUGIN_START_EARLY(const vise_target_image_info_v1* image) {
+     try {
+         vise_textures::start(resolve_base_dir(current_module_dir()), target_from(*image), true);
+--- a/plugins/vise-textures/src/runtime.cpp
++++ b/plugins/vise-textures/src/runtime.cpp
+@@ -1816,6 +1816,27 @@
+     }
+ }
+
++static std::atomic<unsigned> skate_ready{0};
++extern "C" __declspec(dllexport) unsigned vise_skate_texture_mask() {
++    return skate_ready.load(std::memory_order_acquire);
++}
++
++static void reset_skate_slots(const std::filesystem::path& base_dir) {
++    const auto blanks = base_dir / L"plugins/skate/graphics/slots";
++    const auto live = base_dir / L"mods/textures/vise_skate_live";
++    std::error_code ec;
++    if (!std::filesystem::is_directory(blanks, ec)) return;
++    std::filesystem::create_directories(live, ec);
++    int copied = 0;
++    for (int i = 1; !ec && i <= 8; ++i) {
++        const auto name = L"vise_skate_graphic_live_" + std::to_wstring(i);
++        if (!CopyFileW((blanks / (name + L".blank")).c_str(), (live / (name + L".dgtex")).c_str(), FALSE))
++            break;
++        ++copied;
++    }
++    log_line(format("Skate: reset %d live slots before texture scan", copied));
++}
++
+ void start(const std::filesystem::path& base_dir, const TargetImage& target, bool before_game) {
+     const bool stopped = g_stop.load(std::memory_order_acquire);
+     if (before_game && stopped) {
+@@ -1874,6 +1895,7 @@
+                 ~OpenOnExit() { g_ready.open(); }
+             } open_on_exit;
+             try {
++                reset_skate_slots(base_dir);
+                 const auto paths = find_dgtex(base_dir);
+                 if (paths.empty() || g_stop.load(std::memory_order_acquire)) {
+                     return;
+@@ -1916,6 +1938,7 @@
+         return;
+     }
+     // Empty installs never inspect game data, touch DirectStorage, or launch a worker.
++    reset_skate_slots(base_dir);
+     const auto paths = find_dgtex(base_dir);
+     if (paths.empty()) {
+         if (const auto* bridge = find_native_file_bridge(base_dir)) (void)bridge->bind(nullptr, nullptr);
+@@ -2094,6 +2117,7 @@
+     // The manager destroys its pools at 0x3E43250. Handles are indices
+     // into that instance and cannot be polled or released in another one.
+     if (g_set_owner && game_word(kSetPool) != g_set_owner) {
++        skate_ready.store(0, std::memory_order_release);
+         for_each_set_list([](const PoolPlan&, std::vector<BaseMipSet>& sets, bool) {
+             for (auto& set : sets) {
+                 set = BaseMipSet{set.keys};
+@@ -2127,6 +2151,12 @@
+                 return;
+             }
+             if (set.resident || (!pending && set.requested())) {
++                if (set.resident) {
++                    for (const auto key : set.keys) {
++                        if (key == 0xFFFF113743D6F8C7ull) skate_ready.fetch_or(1u, std::memory_order_release);
++                        if (key == 0xFFFFCBA09074E954ull) skate_ready.fetch_or(2u, std::memory_order_release);
++                    }
++                }
+                 log_line(format("base mips %s for %zu added texture(s) in %s",
+                                 set.resident ? "loaded" : "requested", set.keys.size(), plan.rel.c_str()));
+             }
+@@ -2135,6 +2165,7 @@
+ }
+
+ void stop() {
++    skate_ready.store(0, std::memory_order_release);
+     g_stop.store(true, std::memory_order_release);
+     g_ready.open();
+     try {

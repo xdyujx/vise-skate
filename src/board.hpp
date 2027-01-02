@@ -59,6 +59,12 @@ int model_count();
 const char* model_display(int i);  // menu text, e.g. "Surfboard (short)"
 const char* model_id(int i);       // ini / json name, e.g. "surf_short"
 int model_selected();
+// Tick only: show/hide the loaded underside image without replacing the board.
+bool graphic_enabled();
+void set_graphic_enabled(bool on);
+int live_graphic_slots();
+bool graphic_textures_ready();
+void select_graphic_slot(int slot);
 // 2026-12-09 board picker: menu sub-lists (0 Boards, 1 Jokes, 2 Weapons); model_group(i) = the list of model i.
 int group_count();
 const char* group_name(int g);
